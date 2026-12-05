@@ -15,7 +15,6 @@ export default function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  // Безопасно определяем страницу, на которую нужно вернуться
   function getNextPath() {
     const params = new URLSearchParams(window.location.search);
     const next = params.get("next");
@@ -27,34 +26,52 @@ export default function AuthPage() {
     return "/";
   }
 
-  // Проверяем, не авторизован ли пользователь уже
+  async function getUserMembership(userId: string) {
+    const { data, error } = await supabase
+      .from("couple_members")
+      .select("couple_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+
+    return data;
+  }
+
   useEffect(() => {
     let active = true;
 
     async function checkExistingSession() {
-      const { data, error } = await supabase.auth.getUser();
-
-      if (!active) return;
-
-      if (data.user && !error) {
-        const { data: membership, error: membershipError } =
-          await supabase
-            .from("couple_members")
-            .select("couple_id")
-            .maybeSingle();
+      try {
+        const { data, error } = await supabase.auth.getUser();
 
         if (!active) return;
 
-        if (!membershipError && membership) {
-          router.replace("/");
+        if (error || !data.user) {
+          setCheckingAuth(false);
           return;
         }
 
-        router.replace(getNextPath());
-        return;
-      }
+        const membership = await getUserMembership(data.user.id);
 
-      setCheckingAuth(false);
+        if (!active) return;
+
+        if (membership) {
+          router.replace("/");
+        } else {
+          router.replace(
+            getNextPath() === "/" ? "/setup" : getNextPath()
+          );
+        }
+      } catch (error) {
+        console.error("Ошибка проверки сессии TWO:", error);
+
+        if (active) {
+          setCheckingAuth(false);
+        }
+      }
     }
 
     checkExistingSession();
@@ -66,6 +83,7 @@ export default function AuthPage() {
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+
     setMessage("");
     setLoading(true);
 
@@ -82,41 +100,52 @@ export default function AuthPage() {
           },
         });
 
-        if (error) throw error;
+        if (error) {
+          throw error;
+        }
 
         setMessage(
-          "Аккаунт создан. Проверь почту и подтверди email. После подтверждения ты автоматически попадёшь в TWO."
+          "Аккаунт создан. Проверь почту и подтверди email. После подтверждения войди в TWO."
         );
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
 
-        if (error) throw error;
+        if (error) {
+          throw error;
+        }
 
-        const { data: membership, error: membershipError } =
-          await supabase
-            .from("couple_members")
-            .select("couple_id")
-            .maybeSingle();
+        if (!data.user) {
+          throw new Error("Не удалось получить данные пользователя.");
+        }
 
-        if (membershipError) throw membershipError;
+        const membership = await getUserMembership(data.user.id);
 
         if (membership) {
           router.replace("/");
         } else {
-          router.replace(getNextPath() === "/" ? "/setup" : getNextPath());
+          const nextPath = getNextPath();
+
+          router.replace(
+            nextPath === "/" ? "/setup" : nextPath
+          );
         }
 
         router.refresh();
       }
     } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Что-то пошло не так. Попробуй ещё раз."
-      );
+      console.error("Ошибка авторизации TWO:", error);
+
+      const errorMessage =
+        error &&
+        typeof error === "object" &&
+        "message" in error
+          ? String(error.message)
+          : "Неизвестная ошибка авторизации.";
+
+      setMessage(errorMessage);
     } finally {
       setLoading(false);
     }
