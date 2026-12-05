@@ -2,6 +2,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { supabase } from "@/lib/supabase";
 
 const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
@@ -12,23 +14,73 @@ const tabs = [
 ];
 
 export default function Home() {
+  const router = useRouter();
+
   const [activeTab, setActiveTab] = useState("home");
   const [daysTogether, setDaysTogether] = useState(0);
+  const [checkingAuth, setCheckingAuth] = useState(true);
 
-useEffect(() => {
-  const startDate = Date.UTC(2026, 1, 20);
-  const now = new Date();
+  useEffect(() => {
+    let active = true;
 
-  const today = Date.UTC(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate()
-  );
+    async function checkAccess() {
+      const { data: { user }, error } = await supabase.auth.getUser();
 
-  setDaysTogether(
-    Math.floor((today - startDate) / 86400000) + 1
-  );
-}, []);
+      if (!active) return;
+
+      if (error || !user) {
+        router.replace("/auth?next=/");
+        return;
+      }
+
+      const { data: membership, error: membershipError } = await supabase
+        .from("couple_members")
+        .select("couple_id")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (!active) return;
+
+      if (membershipError || !membership) {
+        router.replace("/setup");
+        return;
+      }
+
+      setCheckingAuth(false);
+    }
+
+    checkAccess();
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  useEffect(() => {
+    const startDate = Date.UTC(2026, 1, 20);
+    const now = new Date();
+
+    const today = Date.UTC(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate()
+    );
+
+    setDaysTogether(
+      Math.floor((today - startDate) / 86400000) + 1
+    );
+  }, []);
+
+  if (checkingAuth) {
+    return (
+      <main className="app-shell">
+        <div className="content">
+          <p className="eyebrow">TWO · ВАШ ОБЩИЙ МИР</p>
+          <p>Загружаем ваше пространство...</p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="app-shell">
@@ -102,12 +154,12 @@ useEffect(() => {
             </h1>
 
             <div className="couple-photo">
-  <img
-    src="/couple.jpg"
-    alt="Саша и Настя"
-    className="couple-image"
-  />
-</div>
+              <img
+                src="/couple.jpg"
+                alt="Саша и Настя"
+                className="couple-image"
+              />
+            </div>
 
             <div className="couple-names">
               <h2>Саша <span>&</span> Настя</h2>
@@ -161,24 +213,19 @@ useEffect(() => {
         )}
       </div>
 
-      
-<nav className="bottom-nav">
-  {tabs.map((tab) => (
-    <button
-      type="button"
-      key={tab.id}
-      className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
-      onClick={() => {
-        console.log("Выбрана вкладка:", tab.id);
-        setActiveTab(tab.id);
-      }}
-    >
-      <span className="nav-icon">{tab.icon}</span>
-      <span>{tab.label}</span>
-    </button>
-  ))}
-</nav>
-
+      <nav className="bottom-nav">
+        {tabs.map((tab) => (
+          <button
+            type="button"
+            key={tab.id}
+            className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            <span className="nav-icon">{tab.icon}</span>
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </nav>
     </main>
   );
 }
