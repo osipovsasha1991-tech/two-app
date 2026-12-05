@@ -236,8 +236,7 @@ export default function AuthPage() {
             
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
-                  Email
-                  <input
+                    <input
                     type="email"
                     required
                     autoComplete="email"
