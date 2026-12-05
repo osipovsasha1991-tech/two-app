@@ -233,10 +233,7 @@ export default function AuthPage() {
                 Начнём с email
               </h2>
 
-              <p className="mb-6 text-sm text-[#77776F]">
-                Введи свою почту. TWO автоматически определит, нужно ли войти или создать аккаунт.
-              </p>
-
+            
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
                   Email
