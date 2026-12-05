@@ -278,7 +278,6 @@ export default function AuthPage() {
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <label className="block text-sm">
-                  {mode === "login" ? "Пароль" : "Новый пароль"}
 
                   <input
                     type="password"
