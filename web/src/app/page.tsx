@@ -19,7 +19,22 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState("home");
   const [daysTogether, setDaysTogether] = useState(0);
   const [checkingAuth, setCheckingAuth] = useState(true);
+const [signingOut, setSigningOut] = useState(false);
 
+async function handleSignOut() {
+  setSigningOut(true);
+
+  const { error } = await supabase.auth.signOut();
+
+  if (error) {
+    alert("Не удалось выйти из аккаунта. Попробуй ещё раз.");
+    setSigningOut(false);
+    return;
+  }
+
+  router.replace("/auth");
+  router.refresh();
+}
   useEffect(() => {
     let active = true;
 
@@ -85,9 +100,26 @@ export default function Home() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div className="brand">TWO<span>.</span></div>
-        <button className="avatar" aria-label="Профиль">T</button>
-      </header>
+  <div className="brand">TWO<span>.</span></div>
+
+  <button
+    type="button"
+    onClick={handleSignOut}
+    disabled={signingOut}
+    aria-label="Выйти из аккаунта"
+    style={{
+      border: "1px solid #d8d2c5",
+      borderRadius: "20px",
+      padding: "9px 16px",
+      background: "transparent",
+      cursor: signingOut ? "wait" : "pointer",
+      color: "inherit",
+      fontSize: "13px",
+    }}
+  >
+    {signingOut ? "Выходим..." : "Выйти"}
+  </button>
+</header>
 
       <div className="content">
         {activeTab === "home" ? (
