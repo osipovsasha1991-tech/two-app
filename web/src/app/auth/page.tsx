@@ -1,11 +1,11 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
-type Step = "email" | "choice" | "password";
+type Step = "email" | "password";
 type Mode = "login" | "signup";
 
 export default function AuthPage() {
@@ -76,27 +76,46 @@ export default function AuthPage() {
     };
   }, []);
 
-  function continueWithEmail(e: React.FormEvent<HTMLFormElement>) {
+  async function continueWithEmail(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setMessage("");
-    setStep("choice");
-  }
+    setLoading(true);
 
-  function chooseMode(selectedMode: Mode) {
-    setMode(selectedMode);
-    setPassword("");
-    setMessage("");
-    setStep("password");
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+
+      const response = await fetch("/api/auth/check-email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email: normalizedEmail }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Не удалось проверить email.");
+      }
+
+      setEmail(normalizedEmail);
+      setMode(result.exists ? "login" : "signup");
+      setPassword("");
+      setStep("password");
+    } catch (error) {
+      console.error("Ошибка проверки email TWO:", error);
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось проверить email. Попробуй ещё раз."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function handleForgotPassword() {
     setMessage("");
-
-    if (!email.trim()) {
-      setMessage("Сначала введи email.");
-      return;
-    }
-
     setLoading(true);
 
     try {
@@ -111,11 +130,10 @@ export default function AuthPage() {
       if (error) throw error;
 
       setMessage(
-        "Если аккаунт с таким email существует, мы отправили письмо для восстановления пароля. Проверь почту."
+        "Если аккаунт с таким email существует, письмо для восстановления пароля отправлено. Проверь почту."
       );
     } catch (error) {
       console.error("Ошибка восстановления пароля TWO:", error);
-
       setMessage(
         error instanceof Error
           ? error.message
@@ -126,7 +144,7 @@ export default function AuthPage() {
     }
   }
 
-  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setMessage("");
     setLoading(true);
@@ -165,13 +183,12 @@ export default function AuthPage() {
           await goAfterAuth(data.user.id);
         } else {
           setMessage(
-            "Мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке."
+            "Мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке, чтобы завершить регистрацию."
           );
         }
       }
     } catch (error) {
       console.error("Ошибка авторизации TWO:", error);
-
       setMessage(
         error instanceof Error
           ? error.message
@@ -217,7 +234,7 @@ export default function AuthPage() {
               </h2>
 
               <p className="mb-6 text-sm text-[#77776F]">
-                Введи свою почту, чтобы продолжить.
+                Введи свою почту. TWO автоматически определит, нужно ли войти или создать аккаунт.
               </p>
 
               <form onSubmit={continueWithEmail} className="space-y-4">
@@ -236,72 +253,36 @@ export default function AuthPage() {
 
                 <button
                   type="submit"
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E]"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
                 >
-                  Продолжить
+                  {loading ? "Проверяем..." : "Продолжить"}
                 </button>
               </form>
-            </>
-          )}
-
-          {step === "choice" && (
-            <>
-              <h2 className="mb-2 font-serif text-2xl">
-                Рады тебя видеть
-              </h2>
-
-              <p className="mb-2 text-sm text-[#77776F]">
-                Продолжаем с адресом:
-              </p>
-
-              <p className="mb-6 break-all text-sm font-medium">
-                {email}
-              </p>
-
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => chooseMode("login")}
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white"
-                >
-                  У меня уже есть аккаунт
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => chooseMode("signup")}
-                  className="w-full rounded-xl border border-[#E7E4DC] py-3.5 text-sm text-[#29483A]"
-                >
-                  Я впервые в TWO
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep("email");
-                    setMessage("");
-                  }}
-                  className="w-full py-2 text-sm text-[#77776F]"
-                >
-                  Изменить email
-                </button>
-              </div>
             </>
           )}
 
           {step === "password" && (
             <>
               <h2 className="mb-2 font-serif text-2xl">
-                {mode === "login" ? "С возвращением!" : "Создадим аккаунт"}
+                {mode === "login"
+                  ? "С возвращением!"
+                  : "Создадим аккаунт"}
               </h2>
 
-              <p className="mb-6 break-all text-sm text-[#77776F]">
+              <p className="mb-2 text-sm text-[#77776F]">
+                {mode === "login"
+                  ? "Введи пароль для входа:"
+                  : "Придумай пароль для TWO:"}
+              </p>
+
+              <p className="mb-6 break-all text-sm font-medium">
                 {email}
               </p>
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <label className="block text-sm">
-                  {mode === "login" ? "Пароль" : "Придумай пароль"}
+                  {mode === "login" ? "Пароль" : "Новый пароль"}
 
                   <input
                     type="password"
@@ -333,10 +314,10 @@ export default function AuthPage() {
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white disabled:opacity-50"
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
                 >
                   {loading
-                    ? "Подожди..."
+                    ? "Подождите..."
                     : mode === "login"
                       ? "Войти"
                       : "Создать аккаунт"}
@@ -346,13 +327,13 @@ export default function AuthPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setStep("choice");
+                  setStep("email");
                   setPassword("");
                   setMessage("");
                 }}
                 className="mt-4 w-full py-2 text-sm text-[#77776F]"
               >
-                Назад
+                Изменить email
               </button>
             </>
           )}
