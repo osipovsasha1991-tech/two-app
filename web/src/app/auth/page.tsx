@@ -5,11 +5,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
+type Step = "email" | "choice" | "password";
 type Mode = "login" | "signup";
 
 export default function AuthPage() {
   const router = useRouter();
 
+  const [step, setStep] = useState<Step>("email");
   const [mode, setMode] = useState<Mode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -18,8 +20,7 @@ export default function AuthPage() {
   const [checkingAuth, setCheckingAuth] = useState(true);
 
   function getNextPath() {
-    const params = new URLSearchParams(window.location.search);
-    const next = params.get("next");
+    const next = new URLSearchParams(window.location.search).get("next");
 
     if (next && next.startsWith("/") && !next.startsWith("//")) {
       return next;
@@ -28,7 +29,7 @@ export default function AuthPage() {
     return "/";
   }
 
-  async function getUserMembership(userId: string) {
+  async function goAfterAuth(userId: string) {
     const { data, error } = await supabase
       .from("couple_members")
       .select("couple_id")
@@ -37,17 +38,11 @@ export default function AuthPage() {
 
     if (error) throw error;
 
-    return data;
-  }
-
-  async function goAfterAuth(userId: string) {
-    const membership = await getUserMembership(userId);
-
-    if (membership) {
+    if (data) {
       router.replace("/");
     } else {
-      const nextPath = getNextPath();
-      router.replace(nextPath === "/" ? "/setup" : nextPath);
+      const next = getNextPath();
+      router.replace(next === "/" ? "/setup" : next);
     }
 
     router.refresh();
@@ -56,7 +51,7 @@ export default function AuthPage() {
   useEffect(() => {
     let active = true;
 
-    async function checkExistingSession() {
+    async function checkSession() {
       try {
         const { data, error } = await supabase.auth.getUser();
 
@@ -67,39 +62,38 @@ export default function AuthPage() {
           return;
         }
 
-        const membership = await getUserMembership(data.user.id);
-
-        if (!active) return;
-
-        if (membership) {
-          router.replace("/");
-        } else {
-          const nextPath = getNextPath();
-          router.replace(nextPath === "/" ? "/setup" : nextPath);
-        }
+        await goAfterAuth(data.user.id);
       } catch (error) {
         console.error("Ошибка проверки сессии TWO:", error);
-
-        if (active) {
-          setCheckingAuth(false);
-        }
+        if (active) setCheckingAuth(false);
       }
     }
 
-    checkExistingSession();
+    checkSession();
 
     return () => {
       active = false;
     };
-  }, [router]);
+  }, []);
+
+  function continueWithEmail(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setMessage("");
+    setStep("choice");
+  }
+
+  function chooseMode(selectedMode: Mode) {
+    setMode(selectedMode);
+    setPassword("");
+    setMessage("");
+    setStep("password");
+  }
 
   async function handleForgotPassword() {
     setMessage("");
 
-    const normalizedEmail = email.trim().toLowerCase();
-
-    if (!normalizedEmail) {
-      setMessage("Сначала введи свой email.");
+    if (!email.trim()) {
+      setMessage("Сначала введи email.");
       return;
     }
 
@@ -107,7 +101,7 @@ export default function AuthPage() {
 
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(
-        normalizedEmail,
+        email.trim().toLowerCase(),
         {
           redirectTo:
             "https://two-app-production.up.railway.app/auth/reset-password",
@@ -151,31 +145,27 @@ export default function AuthPage() {
         }
 
         if (!data.user) {
-          throw new Error("Не удалось получить данные пользователя.");
+          throw new Error("Не удалось получить данные аккаунта.");
         }
 
         await goAfterAuth(data.user.id);
       } else {
-        const redirectPath = getNextPath();
-
         const { data, error } = await supabase.auth.signUp({
           email: normalizedEmail,
           password,
           options: {
             emailRedirectTo:
-              `https://two-app-production.up.railway.app/auth?next=${encodeURIComponent(redirectPath)}`,
+              `https://two-app-production.up.railway.app/auth?next=${encodeURIComponent(getNextPath())}`,
           },
         });
 
-        if (error) {
-          throw error;
-        }
+        if (error) throw error;
 
         if (data.session && data.user) {
           await goAfterAuth(data.user.id);
         } else {
           setMessage(
-            "Если регистрация прошла успешно, мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке."
+            "Мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке."
           );
         }
       }
@@ -220,109 +210,152 @@ export default function AuthPage() {
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">
-          <div className="mb-6 grid grid-cols-2 rounded-xl bg-[#F4F2EC] p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("login");
-                setMessage("");
-                setPassword("");
-              }}
-              className={`rounded-lg py-3 text-sm transition ${
-                mode === "login"
-                  ? "bg-white text-[#29483A] shadow-sm"
-                  : "text-[#77776F]"
-              }`}
-            >
-              Войти
-            </button>
+          {step === "email" && (
+            <>
+              <h2 className="mb-2 font-serif text-2xl">
+                Начнём с email
+              </h2>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signup");
-                setMessage("");
-                setPassword("");
-              }}
-              className={`rounded-lg py-3 text-sm transition ${
-                mode === "signup"
-                  ? "bg-white text-[#29483A] shadow-sm"
-                  : "text-[#77776F]"
-              }`}
-            >
-              Регистрация
-            </button>
-          </div>
+              <p className="mb-6 text-sm text-[#77776F]">
+                Введи свою почту, чтобы продолжить.
+              </p>
 
-          <h2 className="mb-2 font-serif text-2xl">
-            {mode === "login" ? "С возвращением!" : "Создадим аккаунт"}
-          </h2>
+              <form onSubmit={continueWithEmail} className="space-y-4">
+                <label className="block text-sm">
+                  Email
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  />
+                </label>
 
-          <p className="mb-6 text-sm text-[#77776F]">
-            {mode === "login"
-              ? "Войди, чтобы вернуться в ваше пространство."
-              : "Создай аккаунт, чтобы начать пользоваться TWO."}
-          </p>
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E]"
+                >
+                  Продолжить
+                </button>
+              </form>
+            </>
+          )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <label className="block text-sm">
-              Email
+          {step === "choice" && (
+            <>
+              <h2 className="mb-2 font-serif text-2xl">
+                Рады тебя видеть
+              </h2>
 
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-              />
-            </label>
+              <p className="mb-2 text-sm text-[#77776F]">
+                Продолжаем с адресом:
+              </p>
 
-            <label className="block text-sm">
-              Пароль
+              <p className="mb-6 break-all text-sm font-medium">
+                {email}
+              </p>
 
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete={
-                  mode === "login" ? "current-password" : "new-password"
-                }
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={
-                  mode === "login" ? "Введи пароль" : "Минимум 6 символов"
-                }
-                className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-              />
-            </label>
-
-            {mode === "login" && (
-              <div className="text-right">
+              <div className="space-y-3">
                 <button
                   type="button"
-                  onClick={handleForgotPassword}
-                  disabled={loading}
-                  className="text-sm text-[#718477] hover:text-[#29483A] disabled:opacity-50"
+                  onClick={() => chooseMode("login")}
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white"
                 >
-                  Забыли пароль?
+                  У меня уже есть аккаунт
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => chooseMode("signup")}
+                  className="w-full rounded-xl border border-[#E7E4DC] py-3.5 text-sm text-[#29483A]"
+                >
+                  Я впервые в TWO
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep("email");
+                    setMessage("");
+                  }}
+                  className="w-full py-2 text-sm text-[#77776F]"
+                >
+                  Изменить email
                 </button>
               </div>
-            )}
+            </>
+          )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
-            >
-              {loading
-                ? "Подожди..."
-                : mode === "login"
-                  ? "Войти"
-                  : "Создать аккаунт"}
-            </button>
-          </form>
+          {step === "password" && (
+            <>
+              <h2 className="mb-2 font-serif text-2xl">
+                {mode === "login" ? "С возвращением!" : "Создадим аккаунт"}
+              </h2>
+
+              <p className="mb-6 break-all text-sm text-[#77776F]">
+                {email}
+              </p>
+
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <label className="block text-sm">
+                  {mode === "login" ? "Пароль" : "Придумай пароль"}
+
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={
+                      mode === "login" ? "current-password" : "new-password"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Минимум 6 символов"
+                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  />
+                </label>
+
+                {mode === "login" && (
+                  <div className="text-right">
+                    <button
+                      type="button"
+                      onClick={handleForgotPassword}
+                      disabled={loading}
+                      className="text-sm text-[#718477] hover:text-[#29483A] disabled:opacity-50"
+                    >
+                      Забыли пароль?
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white disabled:opacity-50"
+                >
+                  {loading
+                    ? "Подожди..."
+                    : mode === "login"
+                      ? "Войти"
+                      : "Создать аккаунт"}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("choice");
+                  setPassword("");
+                  setMessage("");
+                }}
+                className="mt-4 w-full py-2 text-sm text-[#77776F]"
+              >
+                Назад
+              </button>
+            </>
+          )}
 
           {message && (
             <p className="mt-5 rounded-xl bg-[#F4F2EC] p-4 text-sm leading-relaxed">
