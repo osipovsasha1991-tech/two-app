@@ -8,7 +8,7 @@ import { supabase } from "@/lib/supabase";
 export default function AuthPage() {
   const router = useRouter();
 
-  const [mode, setMode] = useState<"signup" | "login">("signup");
+  const [mode, setMode] = useState<"signup" | "login">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
