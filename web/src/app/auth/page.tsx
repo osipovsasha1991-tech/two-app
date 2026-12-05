@@ -1,17 +1,68 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
 export default function AuthPage() {
   const router = useRouter();
+
   const [mode, setMode] = useState<"signup" | "login">("signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+
+  // Безопасно определяем страницу, на которую нужно вернуться
+  function getNextPath() {
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get("next");
+
+    if (next && next.startsWith("/") && !next.startsWith("//")) {
+      return next;
+    }
+
+    return "/";
+  }
+
+  // Проверяем, не авторизован ли пользователь уже
+  useEffect(() => {
+    let active = true;
+
+    async function checkExistingSession() {
+      const { data, error } = await supabase.auth.getUser();
+
+      if (!active) return;
+
+      if (data.user && !error) {
+        const { data: membership, error: membershipError } =
+          await supabase
+            .from("couple_members")
+            .select("couple_id")
+            .maybeSingle();
+
+        if (!active) return;
+
+        if (!membershipError && membership) {
+          router.replace("/");
+          return;
+        }
+
+        router.replace(getNextPath());
+        return;
+      }
+
+      setCheckingAuth(false);
+    }
+
+    checkExistingSession();
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -20,18 +71,21 @@ export default function AuthPage() {
 
     try {
       if (mode === "signup") {
+        const redirectPath = getNextPath();
+
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/`,
+            emailRedirectTo:
+              `${window.location.origin}/auth?next=${encodeURIComponent(redirectPath)}`,
           },
         });
 
         if (error) throw error;
 
         setMessage(
-          "Аккаунт создан. Проверь почту и подтверди email. Затем вернись сюда и войди."
+          "Аккаунт создан. Проверь почту и подтверди email. После подтверждения ты автоматически попадёшь в TWO."
         );
       } else {
         const { error } = await supabase.auth.signInWithPassword({
@@ -41,14 +95,21 @@ export default function AuthPage() {
 
         if (error) throw error;
 
-        const { data: membership, error: membershipError } = await supabase
-          .from("couple_members")
-          .select("couple_id")
-          .maybeSingle();
+        const { data: membership, error: membershipError } =
+          await supabase
+            .from("couple_members")
+            .select("couple_id")
+            .maybeSingle();
 
         if (membershipError) throw membershipError;
 
-        router.replace(membership ? "/" : "/setup");
+        if (membership) {
+          router.replace("/");
+        } else {
+          router.replace(getNextPath() === "/" ? "/setup" : getNextPath());
+        }
+
+        router.refresh();
       }
     } catch (error) {
       setMessage(
@@ -61,6 +122,16 @@ export default function AuthPage() {
     }
   }
 
+  if (checkingAuth) {
+    return (
+      <main className="min-h-screen bg-[#F7F5EF] flex items-center justify-center px-6 text-[#263B32]">
+        <p className="text-sm text-[#77776F]">
+          Проверяем авторизацию...
+        </p>
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">
@@ -68,9 +139,11 @@ export default function AuthPage() {
           <div className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">
             TWO
           </div>
+
           <h1 className="font-serif text-4xl">
             Пространство для вас двоих
           </h1>
+
           <p className="mt-3 text-sm text-[#77776F]">
             Ваши планы, фотографии и общие воспоминания — в одном месте.
           </p>
@@ -85,11 +158,14 @@ export default function AuthPage() {
                 setMessage("");
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
-                mode === "signup" ? "bg-white shadow-sm" : "text-[#77776F]"
+                mode === "signup"
+                  ? "bg-white shadow-sm"
+                  : "text-[#77776F]"
               }`}
             >
               Регистрация
             </button>
+
             <button
               type="button"
               onClick={() => {
@@ -97,7 +173,9 @@ export default function AuthPage() {
                 setMessage("");
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
-                mode === "login" ? "bg-white shadow-sm" : "text-[#77776F]"
+                mode === "login"
+                  ? "bg-white shadow-sm"
+                  : "text-[#77776F]"
               }`}
             >
               Вход
@@ -107,6 +185,7 @@ export default function AuthPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <label className="block text-sm">
               Email
+
               <input
                 type="email"
                 required
@@ -120,12 +199,15 @@ export default function AuthPage() {
 
             <label className="block text-sm">
               Пароль
+
               <input
                 type="password"
                 required
                 minLength={6}
                 autoComplete={
-                  mode === "signup" ? "new-password" : "current-password"
+                  mode === "signup"
+                    ? "new-password"
+                    : "current-password"
                 }
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
