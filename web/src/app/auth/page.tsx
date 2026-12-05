@@ -5,12 +5,15 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
+type Step = "email" | "password";
+
 export default function AuthPage() {
   const router = useRouter();
 
-  const [mode, setMode] = useState<"signup" | "login">("login");
+  const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [isExistingUser, setIsExistingUser] = useState(false);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -33,11 +36,22 @@ export default function AuthPage() {
       .eq("user_id", userId)
       .maybeSingle();
 
-    if (error) {
-      throw error;
-    }
+    if (error) throw error;
 
     return data;
+  }
+
+  function goAfterAuth(userId: string) {
+    return getUserMembership(userId).then((membership) => {
+      if (membership) {
+        router.replace("/");
+      } else {
+        const nextPath = getNextPath();
+        router.replace(nextPath === "/" ? "/setup" : nextPath);
+      }
+
+      router.refresh();
+    });
   }
 
   useEffect(() => {
@@ -61,9 +75,8 @@ export default function AuthPage() {
         if (membership) {
           router.replace("/");
         } else {
-          router.replace(
-            getNextPath() === "/" ? "/setup" : getNextPath()
-          );
+          const nextPath = getNextPath();
+          router.replace(nextPath === "/" ? "/setup" : nextPath);
         }
       } catch (error) {
         console.error("Ошибка проверки сессии TWO:", error);
@@ -81,71 +94,97 @@ export default function AuthPage() {
     };
   }, [router]);
 
-  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+  async function handleEmailSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
     setMessage("");
     setLoading(true);
 
     try {
-      if (mode === "signup") {
-        const redirectPath = getNextPath();
+      const normalizedEmail = email.trim().toLowerCase();
 
-        const { error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            emailRedirectTo:
-              `${window.location.origin}/auth?next=${encodeURIComponent(redirectPath)}`,
-          },
-        });
+      const response = await fetch("/api/auth/check-email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email: normalizedEmail }),
+      });
 
-        if (error) {
-          throw error;
-        }
+      const result = await response.json();
 
-        setMessage(
-          "Аккаунт создан. Проверь почту и подтверди email. После подтверждения войди в TWO."
-        );
-      } else {
+      if (!response.ok) {
+        throw new Error(result.error || "Не удалось проверить email.");
+      }
+
+      setEmail(normalizedEmail);
+      setIsExistingUser(result.exists);
+      setPassword("");
+      setStep("password");
+    } catch (error) {
+      console.error("Ошибка проверки email TWO:", error);
+
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось проверить email. Попробуй ещё раз."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handlePasswordSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+
+    setMessage("");
+    setLoading(true);
+
+    try {
+      if (isExistingUser) {
         const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+          email,
           password,
         });
 
-        if (error) {
-          throw error;
-        }
+        if (error) throw error;
 
         if (!data.user) {
           throw new Error("Не удалось получить данные пользователя.");
         }
 
-        const membership = await getUserMembership(data.user.id);
+        await goAfterAuth(data.user.id);
+      } else {
+        const redirectPath = getNextPath();
 
-        if (membership) {
-          router.replace("/");
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+  emailRedirectTo: `https://two-app-production.up.railway.app/auth?next=${encodeURIComponent(redirectPath)}`,
+},
+        });
+
+        if (error) throw error;
+
+        if (data.session) {
+          if (data.user) {
+            await goAfterAuth(data.user.id);
+          }
         } else {
-          const nextPath = getNextPath();
-
-          router.replace(
-            nextPath === "/" ? "/setup" : nextPath
+          setMessage(
+            "Почти готово! Мы отправили письмо для подтверждения email. Перейди по ссылке в письме, чтобы активировать аккаунт."
           );
         }
-
-        router.refresh();
       }
     } catch (error) {
       console.error("Ошибка авторизации TWO:", error);
 
-      const errorMessage =
-        error &&
-        typeof error === "object" &&
-        "message" in error
-          ? String(error.message)
-          : "Неизвестная ошибка авторизации.";
-
-      setMessage(errorMessage);
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Что-то пошло не так. Попробуй ещё раз."
+      );
     } finally {
       setLoading(false);
     }
@@ -179,84 +218,104 @@ export default function AuthPage() {
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">
-          <div className="mb-6 flex rounded-xl bg-[#F4F2EC] p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signup");
-                setMessage("");
-              }}
-              className={`flex-1 rounded-lg py-3 text-sm ${
-                mode === "signup"
-                  ? "bg-white shadow-sm"
-                  : "text-[#77776F]"
-              }`}
-            >
-              Регистрация
-            </button>
+          {step === "email" ? (
+            <>
+              <h2 className="mb-2 font-serif text-2xl">
+                Добро пожаловать в TWO
+              </h2>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMode("login");
-                setMessage("");
-              }}
-              className={`flex-1 rounded-lg py-3 text-sm ${
-                mode === "login"
-                  ? "bg-white shadow-sm"
-                  : "text-[#77776F]"
-              }`}
-            >
-              Вход
-            </button>
-          </div>
+              <p className="mb-6 text-sm text-[#77776F]">
+                Введи свою почту, чтобы продолжить.
+              </p>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <label className="block text-sm">
-              Email
+              <form onSubmit={handleEmailSubmit} className="space-y-4">
+                <label className="block text-sm">
+                  Email
 
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-              />
-            </label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  />
+                </label>
 
-            <label className="block text-sm">
-              Пароль
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
+                >
+                  {loading ? "Проверяем..." : "Продолжить"}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("email");
+                  setPassword("");
+                  setMessage("");
+                }}
+                className="mb-5 text-sm text-[#77776F] hover:text-[#29483A]"
+              >
+                ← Изменить email
+              </button>
 
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete={
-                  mode === "signup"
-                    ? "new-password"
-                    : "current-password"
-                }
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Минимум 6 символов"
-                className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-              />
-            </label>
+              <h2 className="mb-2 font-serif text-2xl">
+                {isExistingUser ? "С возвращением!" : "Создадим аккаунт"}
+              </h2>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
-            >
-              {loading
-                ? "Подожди..."
-                : mode === "signup"
-                  ? "Создать аккаунт"
-                  : "Войти"}
-            </button>
-          </form>
+              <p className="mb-2 text-sm text-[#77776F]">
+                {email}
+              </p>
+
+              <p className="mb-6 text-sm text-[#77776F]">
+                {isExistingUser
+                  ? "Введи пароль для входа."
+                  : "Придумай пароль для регистрации."}
+              </p>
+
+              <form onSubmit={handlePasswordSubmit} className="space-y-4">
+                <label className="block text-sm">
+                  Пароль
+
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={
+                      isExistingUser ? "current-password" : "new-password"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      isExistingUser
+                        ? "Введи пароль"
+                        : "Минимум 6 символов"
+                    }
+                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
+                >
+                  {loading
+                    ? "Подожди..."
+                    : isExistingUser
+                      ? "Войти"
+                      : "Создать аккаунт"}
+                </button>
+              </form>
+            </>
+          )}
 
           {message && (
             <p className="mt-5 rounded-xl bg-[#F4F2EC] p-4 text-sm leading-relaxed">
