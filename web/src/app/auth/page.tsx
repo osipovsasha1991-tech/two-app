@@ -65,7 +65,10 @@ export default function AuthPage() {
         await goAfterAuth(data.user.id);
       } catch (error) {
         console.error("Ошибка проверки сессии TWO:", error);
-        if (active) setCheckingAuth(false);
+
+        if (active) {
+          setCheckingAuth(false);
+        }
       }
     }
 
@@ -104,6 +107,7 @@ export default function AuthPage() {
       setStep("password");
     } catch (error) {
       console.error("Ошибка проверки email TWO:", error);
+
       setMessage(
         error instanceof Error
           ? error.message
@@ -134,11 +138,19 @@ export default function AuthPage() {
       );
     } catch (error) {
       console.error("Ошибка восстановления пароля TWO:", error);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось отправить письмо. Попробуй ещё раз."
-      );
+
+      const errorText =
+        error instanceof Error ? error.message : "";
+
+      if (/rate limit exceeded/i.test(errorText)) {
+        setMessage(
+          "Сейчас превышен лимит отправки писем. Подожди немного и попробуй снова. Письмо пока не отправлено."
+        );
+      } else {
+        setMessage(
+          errorText || "Не удалось отправить письмо. Попробуй ещё раз."
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -189,15 +201,35 @@ export default function AuthPage() {
       }
     } catch (error) {
       console.error("Ошибка авторизации TWO:", error);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Что-то пошло не так. Попробуй ещё раз."
-      );
+
+      const errorText =
+        error instanceof Error ? error.message : "";
+
+      if (/rate limit exceeded/i.test(errorText)) {
+        setMessage(
+          "Сейчас превышен лимит отправки писем. Подожди немного и попробуй снова. Письмо пока не отправлено."
+        );
+      } else {
+        setMessage(
+          errorText || "Что-то пошло не так. Попробуй ещё раз."
+        );
+      }
     } finally {
       setLoading(false);
     }
   }
+
+  const isRateLimit = /превышен лимит/i.test(message);
+
+  const isEmailMessage =
+    message.startsWith("Мы отправили письмо") ||
+    message.startsWith("Если аккаунт с таким email");
+
+  const modalTitle = isRateLimit
+    ? "Не удалось отправить письмо"
+    : isEmailMessage
+      ? "Проверь почту"
+      : "Сообщение TWO";
 
   if (checkingAuth) {
     return (
@@ -233,10 +265,9 @@ export default function AuthPage() {
                 Начнём с email
               </h2>
 
-            
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
-                    <input
+                  <input
                     type="email"
                     required
                     autoComplete="email"
@@ -266,11 +297,11 @@ export default function AuthPage() {
                   : "Создадим аккаунт"}
               </h2>
 
-              <p className="mb-2 text-sm text-[#77776F]">
-                {mode === "login"
-                  ? "Введи пароль для входа:"
-                  : "Придумай пароль для TWO:"}
-              </p>
+              {mode === "login" && (
+                <p className="mb-2 text-sm text-[#77776F]">
+                  Введи пароль для входа:
+                </p>
+              )}
 
               <p className="mb-6 break-all text-sm font-medium">
                 {email}
@@ -278,13 +309,14 @@ export default function AuthPage() {
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <label className="block text-sm">
-
                   <input
                     type="password"
                     required
                     minLength={6}
                     autoComplete={
-                      mode === "login" ? "current-password" : "new-password"
+                      mode === "login"
+                        ? "current-password"
+                        : "new-password"
                     }
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -332,18 +364,48 @@ export default function AuthPage() {
               </button>
             </>
           )}
-
-          {message && (
-            <p className="mt-5 rounded-xl bg-[#F4F2EC] p-4 text-sm leading-relaxed">
-              {message}
-            </p>
-          )}
         </div>
 
         <p className="mt-6 text-center text-xs text-[#8A8981]">
           Личное пространство, созданное для двоих.
         </p>
       </div>
+
+      {message && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="two-modal-title"
+            className="w-full max-w-sm rounded-2xl bg-white p-7 text-center shadow-xl"
+          >
+            <div className="mb-4 flex justify-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#F4F2EC]">
+                <span className="text-2xl">✉</span>
+              </div>
+            </div>
+
+            <h2
+              id="two-modal-title"
+              className="mb-3 font-serif text-2xl text-[#263B32]"
+            >
+              {modalTitle}
+            </h2>
+
+            <p className="mb-6 text-sm leading-relaxed text-[#77776F]">
+              {message}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setMessage("")}
+              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E]"
+            >
+              Понятно
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
