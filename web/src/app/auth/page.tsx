@@ -3,7 +3,6 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
 
 type Step = "email" | "password";
 type Mode = "login" | "signup";
@@ -18,6 +17,7 @@ export default function AuthPage() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [canResend, setCanResend] = useState(false);
 
   function getNextPath() {
     const next = new URLSearchParams(window.location.search).get("next");
@@ -29,17 +29,19 @@ export default function AuthPage() {
     return "/";
   }
 
-  async function goAfterAuth(userId: string) {
-    const { data, error } = await supabase
-      .from("couple_members")
-      .select("couple_id")
-      .eq("user_id", userId)
-      .maybeSingle();
+  async function goAfterAuth() {
+    const response = await fetch("/api/couples/mine", {
+      cache: "no-store",
+    });
 
-    if (error) throw error;
+    if (!response.ok) {
+      throw new Error("Не удалось проверить общее пространство.");
+    }
 
-    if (data) {
-      router.replace("/");
+    const data = await response.json();
+
+    if (data.couple) {
+      router.replace("/space");
     } else {
       const next = getNextPath();
       router.replace(next === "/" ? "/setup" : next);
@@ -53,16 +55,30 @@ export default function AuthPage() {
 
     async function checkSession() {
       try {
-        const { data, error } = await supabase.auth.getUser();
+        const verified = new URLSearchParams(
+          window.location.search
+        ).get("verified");
+
+        if (verified === "1") {
+          setMessage(
+            "Email подтверждён! Теперь войди в аккаунт, используя свой пароль."
+          );
+          setMode("login");
+          setStep("email");
+        }
+
+        const response = await fetch("/api/auth/me", {
+          cache: "no-store",
+        });
 
         if (!active) return;
 
-        if (error || !data.user) {
+        if (!response.ok) {
           setCheckingAuth(false);
           return;
         }
 
-        await goAfterAuth(data.user.id);
+        await goAfterAuth();
       } catch (error) {
         console.error("Ошибка проверки сессии TWO:", error);
 
@@ -123,15 +139,23 @@ export default function AuthPage() {
     setLoading(true);
 
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(
-        email.trim().toLowerCase(),
-        {
-          redirectTo:
-            "https://two-app-production.up.railway.app/auth/reset-password",
-        }
-      );
+      const response = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+        }),
+      });
 
-      if (error) throw error;
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Не удалось отправить письмо."
+        );
+      }
 
       setMessage(
         "Если аккаунт с таким email существует, письмо для восстановления пароля отправлено. Проверь почту."
@@ -139,18 +163,49 @@ export default function AuthPage() {
     } catch (error) {
       console.error("Ошибка восстановления пароля TWO:", error);
 
-      const errorText =
-        error instanceof Error ? error.message : "";
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось отправить письмо. Попробуй ещё раз."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
 
-      if (/rate limit exceeded/i.test(errorText)) {
-        setMessage(
-          "Сейчас превышен лимит отправки писем. Подожди немного и попробуй снова. Письмо пока не отправлено."
-        );
-      } else {
-        setMessage(
-          errorText || "Не удалось отправить письмо. Попробуй ещё раз."
+  async function handleResendVerification() {
+    setLoading(true);
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Не удалось отправить письмо."
         );
       }
+
+      setMessage(
+        result.message ||
+          "Если аккаунт ожидает подтверждения, письмо отправлено повторно. Проверь почту."
+      );
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось отправить письмо. Попробуй ещё раз."
+      );
     } finally {
       setLoading(false);
     }
@@ -165,71 +220,74 @@ export default function AuthPage() {
 
     try {
       if (mode === "login") {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: normalizedEmail,
-          password,
-        });
-
-        if (error) {
-          throw new Error("Не удалось войти. Проверь email и пароль.");
-        }
-
-        if (!data.user) {
-          throw new Error("Не удалось получить данные аккаунта.");
-        }
-
-        await goAfterAuth(data.user.id);
-      } else {
-        const { data, error } = await supabase.auth.signUp({
-          email: normalizedEmail,
-          password,
-          options: {
-            emailRedirectTo:
-              `https://two-app-production.up.railway.app/auth?next=${encodeURIComponent(getNextPath())}`,
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
           },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            password,
+          }),
         });
 
-        if (error) throw error;
+        const result = await response.json();
 
-        if (data.session && data.user) {
-          await goAfterAuth(data.user.id);
-        } else {
-          setMessage(
-            "Мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке, чтобы завершить регистрацию."
+        if (!response.ok) {
+          throw new Error(
+            result.error || "Не удалось войти. Проверь email и пароль."
           );
         }
+
+        await goAfterAuth();
+      } else {
+        const response = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            password,
+          }),
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            result.error || "Не удалось создать аккаунт."
+          );
+        }
+
+        setCanResend(true);
+        setMessage(
+          result.message ||
+            "Аккаунт создан! Мы отправили письмо для подтверждения email. Проверь почту и перейди по ссылке из письма."
+        );
       }
     } catch (error) {
       console.error("Ошибка авторизации TWO:", error);
 
-      const errorText =
-        error instanceof Error ? error.message : "";
-
-      if (/rate limit exceeded/i.test(errorText)) {
-        setMessage(
-          "Сейчас превышен лимит отправки писем. Подожди немного и попробуй снова. Письмо пока не отправлено."
-        );
-      } else {
-        setMessage(
-          errorText || "Что-то пошло не так. Попробуй ещё раз."
-        );
-      }
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Что-то пошло не так. Попробуй ещё раз."
+      );
     } finally {
       setLoading(false);
     }
   }
 
-  const isRateLimit = /превышен лимит/i.test(message);
-
   const isEmailMessage =
     message.startsWith("Мы отправили письмо") ||
-    message.startsWith("Если аккаунт с таким email");
+    message.startsWith("Если аккаунт") ||
+    message.startsWith("Аккаунт создан") ||
+    message.startsWith("Email подтверждён");
 
-  const modalTitle = isRateLimit
-    ? "Не удалось отправить письмо"
-    : isEmailMessage
-      ? "Проверь почту"
-      : "Сообщение TWO";
+  const modalTitle = isEmailMessage
+    ? "Проверь почту"
+    : "Сообщение TWO";
 
   if (checkingAuth) {
     return (
@@ -312,7 +370,8 @@ export default function AuthPage() {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={mode === "login" ? 1 : 10}
+                    maxLength={72}
                     autoComplete={
                       mode === "login"
                         ? "current-password"
@@ -320,7 +379,11 @@ export default function AuthPage() {
                     }
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Минимум 6 символов"
+                    placeholder={
+                      mode === "login"
+                        ? "Введите пароль"
+                        : "Минимум 10 символов"
+                    }
                     className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
                   />
                 </label>
@@ -357,6 +420,7 @@ export default function AuthPage() {
                   setStep("email");
                   setPassword("");
                   setMessage("");
+                  setCanResend(false);
                 }}
                 className="mt-4 w-full py-2 text-sm text-[#77776F]"
               >
@@ -395,6 +459,17 @@ export default function AuthPage() {
             <p className="mb-6 text-sm leading-relaxed text-[#77776F]">
               {message}
             </p>
+
+            {canResend && (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={loading}
+                className="mb-3 w-full rounded-xl border border-[#29483A] py-3.5 text-sm font-medium text-[#29483A] disabled:opacity-50"
+              >
+                {loading ? "Отправляем..." : "Отправить письмо ещё раз"}
+              </button>
+            )}
 
             <button
               type="button"

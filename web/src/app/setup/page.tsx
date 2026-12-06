@@ -3,7 +3,12 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
+
+type ApiResponse = {
+  error?: string;
+  couple?: { id: string; name: string } | null;
+  code?: string;
+};
 
 export default function SetupPage() {
   const router = useRouter();
@@ -20,16 +25,39 @@ export default function SetupPage() {
     let active = true;
 
     async function checkAuth() {
-      const { data, error } = await supabase.auth.getUser();
+      try {
+        const authResponse = await fetch("/api/auth/me", {
+          cache: "no-store",
+        });
 
-      if (!active) return;
+        if (!authResponse.ok) {
+          router.replace("/auth?next=/setup");
+          return;
+        }
 
-      if (error || !data.user) {
-        router.replace("/auth?next=/setup");
-        return;
+        const coupleResponse = await fetch("/api/couples/mine", {
+          cache: "no-store",
+        });
+
+        if (!coupleResponse.ok) {
+          throw new Error("Не удалось проверить общее пространство.");
+        }
+
+        const data = await coupleResponse.json();
+
+        if (!active) return;
+
+        if (data.couple) {
+          router.replace("/space");
+          return;
+        }
+
+        setCheckingAuth(false);
+      } catch {
+        if (!active) return;
+        setMessage("Не удалось проверить аккаунт. Обновите страницу.");
+        setCheckingAuth(false);
       }
-
-      setCheckingAuth(false);
     }
 
     checkAuth();
@@ -44,26 +72,34 @@ export default function SetupPage() {
     setMessage("");
 
     try {
-      const { data: coupleId, error: createError } =
-        await supabase.rpc("create_couple", {
-          p_name: coupleName.trim() || "Наш TWO",
-        });
+      const createResponse = await fetch("/api/couples/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: coupleName.trim() || "Наш TWO",
+        }),
+      });
 
-      if (createError) throw createError;
+      const createData: ApiResponse = await createResponse.json();
 
-      const { data: code, error: inviteError } =
-        await supabase.rpc("create_couple_invite", {
-          p_couple_id: coupleId,
-        });
+      if (!createResponse.ok) {
+        throw new Error(createData.error || "Не удалось создать пространство.");
+      }
 
-      if (inviteError) {
+      const inviteResponse = await fetch("/api/couples/invite", {
+        method: "POST",
+      });
+
+      const inviteData: ApiResponse = await inviteResponse.json();
+
+      if (!inviteResponse.ok || !inviteData.code) {
         throw new Error(
-          "Пространство создано, но приглашение не получилось создать: " +
-            inviteError.message
+          inviteData.error ||
+            "Пространство создано, но приглашение не удалось создать."
         );
       }
 
-      setCreatedCode(code);
+      setCreatedCode(inviteData.code);
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -80,11 +116,19 @@ export default function SetupPage() {
     setMessage("");
 
     try {
-      const { error } = await supabase.rpc("redeem_couple_invite", {
-        p_code: inviteCode.trim().toUpperCase(),
+      const response = await fetch("/api/couples/join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: inviteCode.trim().toUpperCase(),
+        }),
       });
 
-      if (error) throw error;
+      const data: ApiResponse = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Не удалось принять приглашение.");
+      }
 
       router.replace("/space");
       router.refresh();

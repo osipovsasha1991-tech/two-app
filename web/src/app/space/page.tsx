@@ -3,7 +3,6 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
 
 const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
@@ -13,55 +12,92 @@ const tabs = [
   { id: "us", icon: "∞", label: "Мы" },
 ];
 
+type CoupleMember = {
+  user_id: string;
+  role: string;
+  display_name: string | null;
+  avatar_url: string | null;
+};
+
+type CoupleData = {
+  id: string;
+  name: string;
+  role: string;
+};
+
 export default function Home() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState("home");
   const [daysTogether, setDaysTogether] = useState(0);
   const [checkingAuth, setCheckingAuth] = useState(true);
-const [signingOut, setSigningOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [couple, setCouple] = useState<CoupleData | null>(null);
+  const [members, setMembers] = useState<CoupleMember[]>([]);
 
-async function handleSignOut() {
-  setSigningOut(true);
+  const firstName = members[0]?.display_name || "Вы";
+  const secondName = members[1]?.display_name || "Ваша пара";
+  const coupleNames = `${firstName} & ${secondName}`;
 
-  const { error } = await supabase.auth.signOut();
+  async function handleSignOut() {
+    setSigningOut(true);
 
-  if (error) {
-    alert("Не удалось выйти из аккаунта. Попробуй ещё раз.");
-    setSigningOut(false);
-    return;
+    try {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        throw new Error("Не удалось выйти из аккаунта.");
+      }
+
+      router.replace("/auth");
+      router.refresh();
+    } catch {
+      alert("Не удалось выйти из аккаунта. Попробуй ещё раз.");
+      setSigningOut(false);
+    }
   }
 
-  router.replace("/auth");
-  router.refresh();
-}
   useEffect(() => {
     let active = true;
 
     async function checkAccess() {
-      const { data: { user }, error } = await supabase.auth.getUser();
+      try {
+        const authResponse = await fetch("/api/auth/me", {
+          cache: "no-store",
+        });
 
-      if (!active) return;
+        if (!authResponse.ok) {
+          router.replace("/auth?next=/");
+          return;
+        }
 
-      if (error || !user) {
-        router.replace("/auth?next=/");
-        return;
+        const coupleResponse = await fetch("/api/couples/mine", {
+          cache: "no-store",
+        });
+
+        if (!coupleResponse.ok) {
+          router.replace("/setup");
+          return;
+        }
+
+        const data = await coupleResponse.json();
+
+        if (!active) return;
+
+        if (!data.couple) {
+          router.replace("/setup");
+          return;
+        }
+
+        setCouple(data.couple);
+        setMembers(data.members || []);
+        setCheckingAuth(false);
+      } catch {
+        if (!active) return;
+        router.replace("/auth");
       }
-
-      const { data: membership, error: membershipError } = await supabase
-        .from("couple_members")
-        .select("couple_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (!active) return;
-
-      if (membershipError || !membership) {
-        router.replace("/setup");
-        return;
-      }
-
-      setCheckingAuth(false);
     }
 
     checkAccess();
@@ -100,26 +136,26 @@ async function handleSignOut() {
   return (
     <main className="app-shell">
       <header className="topbar">
-  <div className="brand">TWO<span>.</span></div>
+        <div className="brand">TWO<span>.</span></div>
 
-  <button
-    type="button"
-    onClick={handleSignOut}
-    disabled={signingOut}
-    aria-label="Выйти из аккаунта"
-    style={{
-      border: "1px solid #d8d2c5",
-      borderRadius: "20px",
-      padding: "9px 16px",
-      background: "transparent",
-      cursor: signingOut ? "wait" : "pointer",
-      color: "inherit",
-      fontSize: "13px",
-    }}
-  >
-    {signingOut ? "Выходим..." : "Выйти"}
-  </button>
-</header>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          disabled={signingOut}
+          aria-label="Выйти из аккаунта"
+          style={{
+            border: "1px solid #d8d2c5",
+            borderRadius: "20px",
+            padding: "9px 16px",
+            background: "transparent",
+            cursor: signingOut ? "wait" : "pointer",
+            color: "inherit",
+            fontSize: "13px",
+          }}
+        >
+          {signingOut ? "Выходим..." : "Выйти"}
+        </button>
+      </header>
 
       <div className="content">
         {activeTab === "home" ? (
@@ -127,12 +163,12 @@ async function handleSignOut() {
             <section className="welcome">
               <p className="eyebrow">ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО</p>
               <h1>
-                Саша <span className="gold-amp">&</span> Настя
+                {firstName} <span className="gold-amp">&</span> {secondName}
                 <br />
                 <em>Всё самое важное — вместе.</em>
               </h1>
               <p className="subtitle">
-                Маленький мир, который принадлежит только вам двоим.
+                {couple?.name || "Маленький мир, который принадлежит только вам двоим."}
               </p>
             </section>
 
@@ -188,13 +224,13 @@ async function handleSignOut() {
             <div className="couple-photo">
               <img
                 src="/couple.jpg"
-                alt="Саша и Настя"
+                alt={coupleNames}
                 className="couple-image"
               />
             </div>
 
             <div className="couple-names">
-              <h2>Саша <span>&</span> Настя</h2>
+              <h2>{coupleNames}</h2>
               <p>Два человека. Один общий мир.</p>
             </div>
 

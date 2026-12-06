@@ -3,50 +3,40 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
 
+  const [token, setToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
-  const [validSession, setValidSession] = useState(false);
+  const [validToken, setValidToken] = useState(false);
 
   useEffect(() => {
-    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const resetToken = params.get("token");
 
-    async function checkSession() {
-      const { data, error } = await supabase.auth.getSession();
-
-      if (!active) return;
-
-      if (error || !data.session) {
-        setMessage(
-          "Ссылка недействительна или устарела. Запроси новое письмо для восстановления пароля."
-        );
-      } else {
-        setValidSession(true);
-      }
-
-      setChecking(false);
+    if (resetToken) {
+      setToken(resetToken);
+      setValidToken(true);
+    } else {
+      setMessage(
+        "Ссылка недействительна или устарела. Запроси новое письмо для восстановления пароля."
+      );
     }
 
-    checkSession();
-
-    return () => {
-      active = false;
-    };
+    setChecking(false);
   }, []);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setMessage("");
 
-    if (password.length < 6) {
-      setMessage("Пароль должен содержать минимум 6 символов.");
+    if (password.length < 10 || password.length > 72) {
+      setMessage("Пароль должен содержать от 10 до 72 символов.");
       return;
     }
 
@@ -58,15 +48,27 @@ export default function ResetPasswordPage() {
     setLoading(true);
 
     try {
-      const { error } = await supabase.auth.updateUser({
-        password,
+      const response = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          token,
+          password,
+        }),
       });
 
-      if (error) throw error;
+      const data = await response.json();
 
-      setMessage("Пароль успешно изменён! Сейчас перенаправим тебя на вход.");
+      if (!response.ok) {
+        throw new Error(data.error || "Не удалось изменить пароль.");
+      }
 
-      await supabase.auth.signOut();
+      setMessage(
+        "Пароль успешно изменён! Сейчас перенаправим тебя на вход."
+      );
+      setValidToken(false);
 
       setTimeout(() => {
         router.replace("/auth");
@@ -112,48 +114,48 @@ export default function ResetPasswordPage() {
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">
-          {validSession ? (
-            <>
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <label className="block text-sm">
-                  Новый пароль
+          {validToken ? (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <label className="block text-sm">
+                Новый пароль
 
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Минимум 6 символов"
-                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-                  />
-                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  maxLength={72}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="От 10 до 72 символов"
+                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                />
+              </label>
 
-                <label className="block text-sm">
-                  Повтори новый пароль
+              <label className="block text-sm">
+                Повтори новый пароль
 
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Повтори пароль"
-                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
-                  />
-                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  maxLength={72}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Повтори пароль"
+                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                />
+              </label>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
-                >
-                  {loading ? "Сохраняем..." : "Сохранить новый пароль"}
-                </button>
-              </form>
-            </>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
+              >
+                {loading ? "Сохраняем..." : "Сохранить новый пароль"}
+              </button>
+            </form>
           ) : (
             <button
               type="button"
