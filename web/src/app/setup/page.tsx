@@ -16,7 +16,6 @@ export default function SetupPage() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Проверка авторизации при открытии страницы
   useEffect(() => {
     let active = true;
 
@@ -87,7 +86,7 @@ export default function SetupPage() {
 
       if (error) throw error;
 
-      router.replace("/");
+      router.replace("/space");
       router.refresh();
     } catch (error) {
       setMessage(
@@ -111,7 +110,6 @@ export default function SetupPage() {
     }
   }
 
-  // Экран проверки авторизации
   if (checkingAuth) {
     return (
       <main className="min-h-screen bg-[#F7F5EF] flex items-center justify-center px-6 text-[#263B32]">
@@ -122,7 +120,6 @@ export default function SetupPage() {
     );
   }
 
-  // Экран с созданным приглашением
   if (createdCode) {
     return (
       <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
@@ -169,7 +166,7 @@ export default function SetupPage() {
 
             <button
               type="button"
-              onClick={() => router.replace("/")}
+              onClick={() => router.replace("/space")}
               className="mt-6 text-sm text-[#29483A] underline"
             >
               Перейти в TWO
@@ -180,7 +177,6 @@ export default function SetupPage() {
     );
   }
 
-  // Основная страница создания или подключения
   return (
     <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">

@@ -1,263 +1,188 @@
 
-"use client";
+import Link from "next/link";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
-
-const tabs = [
-  { id: "home", icon: "⌂", label: "Главная" },
-  { id: "plans", icon: "▦", label: "Планы" },
-  { id: "memories", icon: "♡", label: "Фото" },
-  { id: "collection", icon: "◇", label: "Коллекция" },
-  { id: "us", icon: "∞", label: "Мы" },
+const features = [
+  {
+    number: "01",
+    icon: "▦",
+    title: "Общие планы",
+    description:
+      "Свидания, путешествия, важные события и маленькие идеи на каждый день.",
+  },
+  {
+    number: "02",
+    icon: "♡",
+    title: "Ваши воспоминания",
+    description:
+      "Фотографии, особенные даты и моменты, к которым захочется возвращаться.",
+  },
+  {
+    number: "03",
+    icon: "◇",
+    title: "Коллекция желаний",
+    description:
+      "Места, подарки, фильмы, рестораны и всё, что хочется попробовать вместе.",
+  },
+  {
+    number: "04",
+    icon: "∞",
+    title: "Ваш общий мир",
+    description:
+      "Личное пространство, в котором ваша история собирается в одном месте.",
+  },
 ];
 
-export default function Home() {
-  const router = useRouter();
-
-  const [activeTab, setActiveTab] = useState("home");
-  const [daysTogether, setDaysTogether] = useState(0);
-  const [checkingAuth, setCheckingAuth] = useState(true);
-const [signingOut, setSigningOut] = useState(false);
-
-async function handleSignOut() {
-  setSigningOut(true);
-
-  const { error } = await supabase.auth.signOut();
-
-  if (error) {
-    alert("Не удалось выйти из аккаунта. Попробуй ещё раз.");
-    setSigningOut(false);
-    return;
-  }
-
-  router.replace("/auth");
-  router.refresh();
-}
-  useEffect(() => {
-    let active = true;
-
-    async function checkAccess() {
-      const { data: { user }, error } = await supabase.auth.getUser();
-
-      if (!active) return;
-
-      if (error || !user) {
-        router.replace("/auth?next=/");
-        return;
-      }
-
-      const { data: membership, error: membershipError } = await supabase
-        .from("couple_members")
-        .select("couple_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (!active) return;
-
-      if (membershipError || !membership) {
-        router.replace("/setup");
-        return;
-      }
-
-      setCheckingAuth(false);
-    }
-
-    checkAccess();
-
-    return () => {
-      active = false;
-    };
-  }, [router]);
-
-  useEffect(() => {
-    const startDate = Date.UTC(2026, 1, 20);
-    const now = new Date();
-
-    const today = Date.UTC(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate()
-    );
-
-    setDaysTogether(
-      Math.floor((today - startDate) / 86400000) + 1
-    );
-  }, []);
-
-  if (checkingAuth) {
-    return (
-      <main className="app-shell">
-        <div className="content">
-          <p className="eyebrow">TWO · ВАШ ОБЩИЙ МИР</p>
-          <p>Загружаем ваше пространство...</p>
-        </div>
-      </main>
-    );
-  }
-
+export default function LandingPage() {
   return (
-    <main className="app-shell">
-      <header className="topbar">
-  <div className="brand">TWO<span>.</span></div>
+    <main className="landing">
+      <header className="landing-header">
+        <Link href="/" className="landing-logo">
+          TWO<span>.</span>
+        </Link>
 
-  <button
-    type="button"
-    onClick={handleSignOut}
-    disabled={signingOut}
-    aria-label="Выйти из аккаунта"
-    style={{
-      border: "1px solid #d8d2c5",
-      borderRadius: "20px",
-      padding: "9px 16px",
-      background: "transparent",
-      cursor: signingOut ? "wait" : "pointer",
-      color: "inherit",
-      fontSize: "13px",
-    }}
-  >
-    {signingOut ? "Выходим..." : "Выйти"}
-  </button>
-</header>
+        <nav className="landing-nav">
+          <a href="#about">О TWO</a>
+          <a href="#features">Возможности</a>
+        </nav>
 
-      <div className="content">
-        {activeTab === "home" ? (
-          <>
-            <section className="welcome">
-              <p className="eyebrow">ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО</p>
-              <h1>
-                Саша <span className="gold-amp">&</span> Настя
-                <br />
-                <em>Всё самое важное — вместе.</em>
-              </h1>
-              <p className="subtitle">
-                Маленький мир, который принадлежит только вам двоим.
-              </p>
-            </section>
+        <Link href="/auth" className="header-login">
+          Войти <span>↗</span>
+        </Link>
+      </header>
 
-            <section className="days-card">
-              <p className="eyebrow light">ВАША ИСТОРИЯ</p>
-              <div className="days-number">{daysTogether}</div>
-              <h2>Дней вместе</h2>
-              <p>Ваша история началась 20 февраля 2026</p>
-              <div className="card-decoration">TWO</div>
-            </section>
+      <section className="landing-hero">
+        <div className="hero-copy">
+          <p className="landing-eyebrow">
+            A PRIVATE WORLD FOR TWO
+          </p>
 
-            <section className="quick-section">
-              <div className="section-heading">
-                <p className="eyebrow">ВАШ МИР</p>
-                <h2>Что создадим сегодня?</h2>
+          <h1>
+            Двое.
+            <br />
+            Один <em>общий мир.</em>
+          </h1>
+
+          <p className="hero-description">
+            Место, где живёт ваша история. Планы, воспоминания,
+            мечты и всё самое важное — в одном пространстве.
+          </p>
+
+          <div className="hero-actions">
+            <Link href="/auth" className="primary-cta">
+              Создать наше пространство <span>→</span>
+            </Link>
+
+            <Link href="/auth" className="secondary-cta">
+              Уже есть аккаунт? Войти
+            </Link>
+          </div>
+
+          <div className="hero-note">
+            <span>♡</span>
+            Только для вас двоих
+          </div>
+        </div>
+
+        <div className="hero-visual">
+          <img
+            src="/landing-couple.png"
+            alt="Двое вместе"
+            className="hero-photo"
+          />
+          <div className="photo-caption">
+            <span>YOUR STORY</span>
+            <span>01 — ∞</span>
+          </div>
+          <div className="hero-stamp">together<br />is a place</div>
+        </div>
+
+        <div className="hero-bottom">
+          <span>ВАША ИСТОРИЯ НАЧИНАЕТСЯ ЗДЕСЬ</span>
+                  </div>
+      </section>
+
+      <section className="landing-intro" id="about">
+        <p className="landing-eyebrow">MORE THAN AN APP</p>
+
+        <h2>
+          Не просто приложение.
+          <br />
+          <em>Ваше место быть вместе.</em>
+        </h2>
+
+        <p>
+          У каждой пары есть свой маленький мир. Свои шутки,
+          планы, любимые места и воспоминания. TWO помогает
+          сохранить всё это — в одном красивом и личном пространстве.
+        </p>
+      </section>
+
+      <section className="landing-features" id="features">
+        <div className="features-heading">
+          <div>
+            <p className="landing-eyebrow">MADE FOR TWO</p>
+            <h2>
+              Всё ваше.
+              <br />
+              <em>В одном месте.</em>
+            </h2>
+          </div>
+
+          <p>
+            Пространство, которое вы наполняете вместе —
+            день за днём, момент за моментом.
+          </p>
+        </div>
+
+        <div className="features-grid">
+          {features.map((feature) => (
+            <article className="feature-card" key={feature.number}>
+              <div className="feature-top">
+                <span>{feature.number}</span>
+                <span className="feature-icon">{feature.icon}</span>
               </div>
 
-              <div className="quick-grid">
-                <button onClick={() => setActiveTab("plans")} className="quick-card">
-                  <span>▦</span>
-                  <strong>Планы</strong>
-                  <small>Ваши общие идеи</small>
-                </button>
+              <h3>{feature.title}</h3>
+              <p>{feature.description}</p>
+            </article>
+          ))}
+        </div>
+      </section>
 
-                <button onClick={() => setActiveTab("memories")} className="quick-card">
-                  <span>♡</span>
-                  <strong>Воспоминания</strong>
-                  <small>Моменты вместе</small>
-                </button>
+      <section className="landing-quote">
+        <span className="quote-mark">“</span>
+        <h2>
+          Самое ценное —
+          <br />
+          то, что <em>создаётся вместе.</em>
+        </h2>
+        <p>TWO — YOUR WORLD, JUST FOR TWO.</p>
+      </section>
 
-                <button onClick={() => setActiveTab("collection")} className="quick-card">
-                  <span>◇</span>
-                  <strong>Коллекция</strong>
-                  <small>То, что нравится</small>
-                </button>
+      <section className="landing-final">
+        <p className="landing-eyebrow">YOUR TWO STARTS HERE</p>
+        <h2>
+          Создайте
+          <br />
+          <em>ваш общий мир.</em>
+        </h2>
+        <p>
+          Это пространство начинается с вас двоих.
+          Остальное вы создадите вместе.
+        </p>
 
-                <button onClick={() => setActiveTab("us")} className="quick-card">
-                  <span>∞</span>
-                  <strong>Мы</strong>
-                  <small>Всё о вас двоих</small>
-                </button>
-              </div>
-            </section>
-          </>
-        ) : activeTab === "us" ? (
-          <section className="couple-page">
-            <p className="eyebrow">ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО</p>
+        <Link href="/auth" className="primary-cta final-cta">
+          Начать вашу историю <span>→</span>
+        </Link>
+      </section>
 
-            <h1 className="couple-title">
-              Это <em>мы.</em>
-            </h1>
-
-            <div className="couple-photo">
-              <img
-                src="/couple.jpg"
-                alt="Саша и Настя"
-                className="couple-image"
-              />
-            </div>
-
-            <div className="couple-names">
-              <h2>Саша <span>&</span> Настя</h2>
-              <p>Два человека. Один общий мир.</p>
-            </div>
-
-            <div className="couple-counter">
-              <p className="eyebrow light">КАЖДЫЙ ДЕНЬ — ВАШ</p>
-              <div className="couple-number">{daysTogether}</div>
-              <h3>дней вместе</h3>
-              <p>С 20 февраля 2026 года</p>
-            </div>
-
-            <section className="story-section">
-              <p className="eyebrow">ВАША ИСТОРИЯ</p>
-              <h2>Важные даты</h2>
-
-              <div className="date-row">
-                <div className="date-symbol">♡</div>
-                <div>
-                  <strong>Начало отношений</strong>
-                  <small>День, с которого всё началось</small>
-                </div>
-                <span>20.02.2026</span>
-              </div>
-
-              <div className="date-row">
-                <div className="date-symbol">✧</div>
-                <div>
-                  <strong>Первая годовщина</strong>
-                  <small>Ваш первый год вместе</small>
-                </div>
-                <span>20.02.2027</span>
-              </div>
-            </section>
-
-            <div className="couple-note">
-              <span>∞</span>
-              <p>Самые важные моменты ещё впереди.</p>
-            </div>
-          </section>
-        ) : (
-          <section className="placeholder">
-            <p className="eyebrow">TWO · ВАШ ОБЩИЙ МИР</p>
-            <h1>{tabs.find((tab) => tab.id === activeTab)?.label}</h1>
-            <p>Здесь скоро появится что-то особенное.</p>
-            <button className="back-button" onClick={() => setActiveTab("home")}>
-              На главную
-            </button>
-          </section>
-        )}
-      </div>
-
-      <nav className="bottom-nav">
-        {tabs.map((tab) => (
-          <button
-            type="button"
-            key={tab.id}
-            className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            <span className="nav-icon">{tab.icon}</span>
-            <span>{tab.label}</span>
-          </button>
-        ))}
-      </nav>
+      <footer className="landing-footer">
+        <Link href="/" className="landing-logo">
+          TWO<span>.</span>
+        </Link>
+        <p>Два человека. Один общий мир.</p>
+        <span>© TWO 2026</span>
+      </footer>
     </main>
   );
 }
