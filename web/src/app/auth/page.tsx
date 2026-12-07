@@ -370,7 +370,7 @@ export default function AuthPage() {
                   <input
                     type="password"
                     required
-                    minLength={mode === "login" ? 1 : 10}
+                    minLength={mode === "login" ? 1 : 6}
                     maxLength={72}
                     autoComplete={
                       mode === "login"
@@ -382,7 +382,7 @@ export default function AuthPage() {
                     placeholder={
                       mode === "login"
                         ? "Введите пароль"
-                        : "Минимум 10 символов"
+                        : "Минимум 6 символов"
                     }
                     className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
                   />

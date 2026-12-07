@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, createToken, hashToken } from "@/lib/auth";
@@ -29,9 +30,9 @@ export async function POST(request: Request) {
       );
     }
 
-    if (password.length < 10 || password.length > 72) {
+    if (password.length < 6 || password.length > 72) {
       return NextResponse.json(
-        { error: "Пароль должен содержать от 10 до 72 символов" },
+        { error: "Пароль должен содержать от 6 до 72 символов" },
         { status: 400 }
       );
     }
