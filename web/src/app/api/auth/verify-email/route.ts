@@ -1,15 +1,26 @@
+
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/auth";
 
 export async function GET(request: Request) {
+  const appUrl = process.env.APP_URL;
+
+  if (!appUrl) {
+    console.error("APP_URL is not configured");
+
+    return NextResponse.json(
+      { error: "Настройки приложения не заданы" },
+      { status: 500 }
+    );
+  }
+
   const url = new URL(request.url);
   const token = url.searchParams.get("token");
 
   if (!token || token.length > 200) {
-    return NextResponse.json(
-      { error: "Недействительная ссылка подтверждения" },
-      { status: 400 }
+    return NextResponse.redirect(
+      new URL("/auth?verification=invalid", appUrl)
     );
   }
 
@@ -22,8 +33,7 @@ export async function GET(request: Request) {
     const result = await client.query(
       `SELECT user_id
        FROM email_verification_tokens
-       WHERE token_hash = $1
-         AND expires_at > NOW()
+       WHERE token_hash = $1 AND expires_at > NOW()
        FOR UPDATE`,
       [tokenHash]
     );
@@ -31,9 +41,8 @@ export async function GET(request: Request) {
     if (result.rows.length === 0) {
       await client.query("ROLLBACK");
 
-      return NextResponse.json(
-        { error: "Ссылка недействительна или срок её действия истёк" },
-        { status: 400 }
+      return NextResponse.redirect(
+        new URL("/auth?verification=expired", appUrl)
       );
     }
 
@@ -56,15 +65,15 @@ export async function GET(request: Request) {
     await client.query("COMMIT");
 
     return NextResponse.redirect(
-      new URL("/auth?verified=1", url.origin)
+      new URL("/auth?verified=1", appUrl)
     );
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
+
     console.error("Email verification error:", error);
 
-    return NextResponse.json(
-      { error: "Не удалось подтвердить email" },
-      { status: 500 }
+    return NextResponse.redirect(
+      new URL("/auth?verification=error", appUrl)
     );
   } finally {
     client.release();
