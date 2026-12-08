@@ -1,5 +1,7 @@
 
 import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { checkEmailAccountExists } from "@/lib/auth-flow-core.mjs";
 import { consumeRequestRateLimit, isSameOriginRequest, isValidEmail, jsonTooManyRequests, normalizeEmail } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 
@@ -21,8 +23,10 @@ export async function POST(request: Request) {
 
     if (!(await consumeRequestRateLimit(request, "email-check", { globalLimit: 5000, ipLimit: 200, identity: email, identityLimit: 30, windowSeconds: 3600 }))) return jsonTooManyRequests();
 
+    const accountExists = await checkEmailAccountExists(db, email);
+
     return NextResponse.json(
-      { success: true },
+      { success: true, accountExists },
       {
         headers: {
           "Cache-Control": "no-store",

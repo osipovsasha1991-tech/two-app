@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/auth";
+import { createSession } from "@/lib/session";
 import { rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
 import { consumeRateLimit, getApplicationOrigin, isSameOriginRequest, jsonTooManyRequests, safeInternalPath } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
@@ -30,9 +31,11 @@ export async function POST(request: Request) {
 
   let client;
   let clientReleased = false;
+  let transactionOpen = false;
   try {
     client = await db.connect();
     await client.query("BEGIN");
+    transactionOpen = true;
     const found = await client.query(
       `SELECT user_id FROM email_verification_tokens
        WHERE token_hash = $1 AND expires_at > NOW() FOR UPDATE`,
@@ -40,15 +43,18 @@ export async function POST(request: Request) {
     );
     if (!found.rows.length) {
       await client.query("ROLLBACK");
+      transactionOpen = false;
       return NextResponse.json({ error: "Ссылка недействительна, уже использована или устарела." }, { status: 400 });
     }
     const userId = found.rows[0].user_id;
     await client.query("UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()), updated_at = NOW() WHERE id = $1", [userId]);
     await client.query("DELETE FROM email_verification_tokens WHERE user_id = $1", [userId]);
     await client.query("COMMIT");
+    transactionOpen = false;
+    await createSession(userId);
     return NextResponse.json({ success: true });
   } catch {
-    if (client) {
+    if (client && transactionOpen) {
       await rollbackAndReleaseClient(client);
       clientReleased = true;
     }

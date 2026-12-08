@@ -22,6 +22,63 @@ export function logVerificationEmailFailure(_error, logger = console.error) {
   logger("Verification email delivery failed.");
 }
 
+const REGISTRATION_FAILURE_STAGES = new Set([
+  "request_input",
+  "rate_limit",
+  "password_hash",
+  "database_connect",
+  "transaction_begin_context",
+  "insert_user",
+  "set_signup_context",
+  "insert_profile",
+  "insert_verification_token",
+  "transaction_commit",
+  "verification_url",
+]);
+
+function safeErrorProperty(error, property) {
+  if (!error || typeof error !== "object") return null;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(error, property);
+    return descriptor && "value" in descriptor && typeof descriptor.value === "string"
+      ? descriptor.value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Log only bounded diagnostic metadata; never log exception messages or request data. */
+export function logRegistrationFailure(error, stage, rollbackFailed = false, logger = console.error) {
+  const rawCode = safeErrorProperty(error, "code");
+  const pgCode = rawCode && /^[0-9A-Z]{5}$/u.test(rawCode) ? rawCode : null;
+  const rawConstraint = safeErrorProperty(error, "constraint");
+  const constraint = pgCode && rawConstraint && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(rawConstraint)
+    ? rawConstraint
+    : null;
+
+  let errorType = "NonErrorThrow";
+  if (error instanceof Error) {
+    errorType = pgCode ? "DatabaseError" : "Error";
+    try {
+      const constructorName = error.constructor?.name;
+      if (!pgCode && ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"].includes(constructorName)) {
+        errorType = constructorName;
+      }
+    } catch {
+      // Keep the safe generic type when an unusual thrown object cannot be inspected.
+    }
+  }
+
+  logger("Registration request could not be completed.", {
+    stage: REGISTRATION_FAILURE_STAGES.has(stage) ? stage : "unknown",
+    errorType,
+    pgCode,
+    constraint,
+    rollbackFailed: rollbackFailed === true,
+  });
+}
+
 /** Roll back and release a client, destroying it if rollback fails. */
 export async function rollbackAndReleaseClient(client) {
   let destroy = false;

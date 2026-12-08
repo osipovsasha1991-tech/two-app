@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { buildRateLimitKeys, getPublicOrigin, getTrustedOrigins, isSameOriginRequest, isValidEmail, isValidPassword, normalizeEmail, parseTrustedClientIp, safeInternalPath } from "../src/lib/security-core.mjs";
-import { createLoginFailureAcknowledgement, createRegistrationAcknowledgement, logVerificationEmailFailure, planCoupleDeparture, rollbackAndReleaseClient } from "../src/lib/api-safety-core.mjs";
+import { checkEmailAccountExists, getEmailAuthMode } from "../src/lib/auth-flow-core.mjs";
+import { createLoginFailureAcknowledgement, createRegistrationAcknowledgement, logRegistrationFailure, logVerificationEmailFailure, planCoupleDeparture, rollbackAndReleaseClient } from "../src/lib/api-safety-core.mjs";
 
 test("password policy respects character and bcrypt byte limits", () => {
   assert.equal(isValidPassword("abc123"), true);
@@ -37,6 +38,75 @@ test("email normalization and validation are shared and byte bounded", () => {
   assert.equal(isValidEmail(normalizeEmail(" USER@Example.COM ")), true);
   assert.equal(isValidEmail("not-an-email"), false);
   assert.equal(isValidEmail(`${"a".repeat(245)}@example.com`), false);
+});
+
+test("email-first lookup selects sign-in or registration without returning account data", async () => {
+  const seenQueries = [];
+  const existing = await checkEmailAccountExists({
+    async query(sql, values) {
+      seenQueries.push({ sql, values });
+      return { rows: [{ account_exists: true }] };
+    },
+  }, "known@example.test");
+  const newAddress = await checkEmailAccountExists({
+    async query() { return { rows: [{ account_exists: false }] }; },
+  }, "new@example.test");
+
+  assert.equal(existing, true);
+  assert.equal(newAddress, false);
+  assert.deepEqual(seenQueries[0].values, ["known@example.test"]);
+  assert.match(seenQueries[0].sql, /SELECT EXISTS/);
+  assert.equal(getEmailAuthMode(existing), "login");
+  assert.equal(getEmailAuthMode(newAddress), "signup");
+  assert.equal(getEmailAuthMode("true"), null);
+});
+
+test("email-first API and UI keep one email entry point and preserve both auth branches", async () => {
+  const checkRoute = await readFile(new URL("../src/app/api/auth/check-email/route.ts", import.meta.url), "utf8");
+  const authPage = await readFile(new URL("../src/app/auth/page.tsx", import.meta.url), "utf8");
+  const loginRoute = await readFile(new URL("../src/app/api/auth/login/route.ts", import.meta.url), "utf8");
+  const registerRoute = await readFile(new URL("../src/app/api/auth/register/route.ts", import.meta.url), "utf8");
+
+  assert.match(checkRoute, /checkEmailAccountExists\(db, email\)/);
+  assert.match(checkRoute, /consumeRequestRateLimit\(request, "email-check"/);
+  assert.match(checkRoute, /accountExists/);
+  assert.match(checkRoute, /isSameOriginRequest\(request\)/);
+  assert.match(checkRoute, /Cache-Control[\s\S]*no-store/);
+  assert.doesNotMatch(checkRoute, /email:\s*email|display_name|password_hash/);
+  assert.match(authPage, /fetch\("\/api\/auth\/check-email"/);
+  assert.match(authPage, /setMode\(nextMode\)/);
+  assert.doesNotMatch(authPage, /onClick=\{\(\) => setMode\("signup"\)\}/);
+  assert.doesNotMatch(authPage, /onClick=\{\(\) => setMode\("login"\)\}/);
+  assert.match(authPage, /fetch\("\/api\/auth\/login"/);
+  assert.match(authPage, /new URL\("\/api\/auth\/register"/);
+  assert.match(loginRoute, /await createSession\(user\.id\)/);
+  assert.match(registerRoute, /INSERT INTO users \(email, password_hash\)/);
+  assert.match(registerRoute, /INSERT INTO email_verification_tokens/);
+  assert.match(registerRoute, /rollbackAndReleaseClient\(client\)/);
+});
+
+test("email verification creates the existing HTTP-only session and preserves invite return path", async () => {
+  const verifyRoute = await readFile(new URL("../src/app/api/auth/verify-email/route.ts", import.meta.url), "utf8");
+  const verifyForm = await readFile(new URL("../src/app/auth/verify-email/verify-email-form.tsx", import.meta.url), "utf8");
+  const session = await readFile(new URL("../src/lib/session.ts", import.meta.url), "utf8");
+  const authPage = await readFile(new URL("../src/app/auth/page.tsx", import.meta.url), "utf8");
+
+  assert.ok(verifyRoute.indexOf('client.query("COMMIT")') < verifyRoute.indexOf("createSession(userId)"));
+  assert.match(verifyRoute, /UPDATE users SET email_verified_at/);
+  assert.match(verifyForm, /new URLSearchParams\(\{ verified: "1", next \}\)/);
+  assert.match(session, /httpOnly: true/);
+  assert.match(session, /secure: process\.env\.NODE_ENV === "production"/);
+  assert.match(session, /sameSite: "lax"/);
+  assert.match(authPage, /if \(next\.startsWith\("\/join\/"\)\)/);
+  assert.match(authPage, /router\.replace\("\/space"\)/);
+  assert.match(authPage, /router\.replace\(next === "\/" \? "\/setup" : next\)/);
+});
+
+test("the auth implementation has no Supabase package or SDK dependency", async () => {
+  const packageJson = await readFile(new URL("../package.json", import.meta.url), "utf8");
+  const packageLock = await readFile(new URL("../package-lock.json", import.meta.url), "utf8");
+  assert.doesNotMatch(packageJson, /supabase/i);
+  assert.doesNotMatch(packageLock, /@supabase\/|supabase-js/i);
 });
 
 test("identity rate limits are scoped to a trusted client address", () => {
@@ -96,6 +166,39 @@ test("registration acknowledges all valid attempts identically", async () => {
   assert.equal((route.match(/return createRegistrationAcknowledgement\(\)/g) ?? []).length, 4);
   assert.match(route, /isStagingRecipientAllowed\(email/);
   assert.match(route, /error\.code === "23505"[\s\S]*?return createRegistrationAcknowledgement\(\)/);
+  assert.match(route, /registrationStage = "insert_profile"/);
+  assert.match(route, /registrationStage = "insert_verification_token"/);
+  assert.match(route, /logRegistrationFailure\(error, registrationStage/);
+});
+
+test("registration diagnostics expose only safe stage and PostgreSQL metadata", () => {
+  const records = [];
+  const error = Object.assign(new Error("email=person@example.test password=sentinel token=private"), {
+    code: "23502",
+    constraint: "profiles_display_name_check",
+    detail: "private row data",
+  });
+
+  logRegistrationFailure(error, "insert_profile", true, (...args) => records.push(args));
+
+  assert.deepEqual(records, [["Registration request could not be completed.", {
+    stage: "insert_profile",
+    errorType: "DatabaseError",
+    pgCode: "23502",
+    constraint: "profiles_display_name_check",
+    rollbackFailed: true,
+  }]]);
+  assert.doesNotMatch(JSON.stringify(records), /person@example\.test|sentinel|private row data/);
+
+  const unsafe = [];
+  logRegistrationFailure({ code: "password=secret", constraint: "email=private@example.test" }, "password=secret", false, (...args) => unsafe.push(args));
+  assert.deepEqual(unsafe, [["Registration request could not be completed.", {
+    stage: "unknown",
+    errorType: "NonErrorThrow",
+    pgCode: null,
+    constraint: null,
+    rollbackFailed: false,
+  }]]);
 });
 
 test("login failures do not reveal whether an account exists or is verified", async () => {

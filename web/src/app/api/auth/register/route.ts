@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, createToken, hashToken } from "@/lib/auth";
 import { sendEmail } from "@/lib/mailer";
-import { createRegistrationAcknowledgement, logVerificationEmailFailure, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { createRegistrationAcknowledgement, logRegistrationFailure, logVerificationEmailFailure, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
 import { consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, isValidPassword, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { isStagingRecipientAllowed, parseStagingEmailAllowlist } from "@/lib/staging-config-core.mjs";
@@ -12,6 +12,9 @@ export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   let client;
   let clientReleased = false;
+  let transactionOpen = false;
+  let rollbackFailed = false;
+  let registrationStage = "request_input";
 
   try {
     const body = await readBoundedJson(request, 16 * 1024);
@@ -35,6 +38,7 @@ export async function POST(request: Request) {
       );
     }
 
+    registrationStage = "rate_limit";
     if (!(await consumeRequestRateLimit(request, "register", { globalLimit: 1000, ipLimit: 30, identity: email, identityLimit: 5, windowSeconds: 3600 }))) return jsonTooManyRequests();
     if (process.env.TWO_DEPLOYMENT_ENV === "staging" &&
         !isStagingRecipientAllowed(email, parseStagingEmailAllowlist(process.env.STAGING_SMTP_ALLOWED_RECIPIENTS))) {
@@ -55,13 +59,18 @@ export async function POST(request: Request) {
       );
     }
 
+    registrationStage = "password_hash";
     const passwordHash = await hashPassword(password);
     const token = createToken();
     const tokenHash = hashToken(token);
 
+    registrationStage = "database_connect";
     client = await db.connect();
+    registrationStage = "transaction_begin_context";
     await client.query("BEGIN");
+    transactionOpen = true;
 
+    registrationStage = "insert_user";
     const userResult = await client.query(
       `INSERT INTO users (email, password_hash)
        VALUES ($1, $2)
@@ -71,14 +80,17 @@ export async function POST(request: Request) {
 
     const userId = userResult.rows[0].id;
 
+    registrationStage = "set_signup_context";
     await client.query("SELECT set_config('app.signup_user_id', $1, true)", [userId]);
 
+    registrationStage = "insert_profile";
     await client.query(
       `INSERT INTO profiles (user_id, display_name)
        VALUES ($1, $2)`,
       [userId, displayName || null]
     );
 
+    registrationStage = "insert_verification_token";
     await client.query(
       `INSERT INTO email_verification_tokens
        (user_id, token_hash, expires_at)
@@ -86,8 +98,11 @@ export async function POST(request: Request) {
       [userId, tokenHash]
     );
 
+    registrationStage = "transaction_commit";
     await client.query("COMMIT");
+    transactionOpen = false;
 
+    registrationStage = "verification_url";
     const verificationUrl = new URL("/auth/verify-email", getApplicationOrigin());
     verificationUrl.searchParams.set("token", token);
     verificationUrl.searchParams.set("next", next);
@@ -118,8 +133,11 @@ export async function POST(request: Request) {
 
     return createRegistrationAcknowledgement();
   } catch (error: unknown) {
-    if (client) {
-      await rollbackAndReleaseClient(client);
+    if (client && transactionOpen) {
+      rollbackFailed = await rollbackAndReleaseClient(client);
+      clientReleased = true;
+    } else if (client) {
+      client.release();
       clientReleased = true;
     }
 
@@ -132,7 +150,7 @@ export async function POST(request: Request) {
       return createRegistrationAcknowledgement();
     }
 
-    console.error("Registration request could not be completed.");
+    logRegistrationFailure(error, registrationStage, rollbackFailed);
 
     return NextResponse.json(
       { error: "Не удалось создать аккаунт" },

@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { getEmailAuthMode } from "@/lib/auth-flow-core.mjs";
 
 type Step = "email" | "password";
 type Mode = "login" | "signup";
@@ -99,10 +100,34 @@ export default function AuthPage() {
 
   async function continueWithEmail(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    setEmail(email.trim().toLowerCase());
+    const normalizedEmail = email.trim().toLowerCase();
+    setEmail(normalizedEmail);
     setPassword("");
     setMessage("");
-    setStep("password");
+    setCanResend(false);
+    setLoading(true);
+
+    try {
+      const response = await fetch("/api/auth/check-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: normalizedEmail }),
+        cache: "no-store",
+      });
+      const result = await response.json();
+      const nextMode = getEmailAuthMode(result?.accountExists);
+
+      if (!response.ok || !nextMode) {
+        throw new Error(result.error || "Не удалось проверить email. Попробуйте ещё раз.");
+      }
+
+      setMode(nextMode);
+      setStep("password");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось проверить email. Попробуйте ещё раз.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function handleForgotPassword() {
@@ -295,14 +320,7 @@ export default function AuthPage() {
         <div className="rounded-2xl bg-white p-6 shadow-sm">
           {step === "email" && (
             <>
-              <h2 className="mb-2 font-serif text-2xl">
-                {mode === "login" ? "Войти в TWO" : "Создать аккаунт"}
-              </h2>
-
-              <div className="mb-5 grid grid-cols-2 gap-2 rounded-xl bg-[#F4F2EC] p-1">
-                <button type="button" onClick={() => setMode("login")} className={`rounded-lg py-2 text-sm ${mode === "login" ? "bg-white text-[#29483A] shadow-sm" : "text-[#77776F]"}`}>Войти</button>
-                <button type="button" onClick={() => setMode("signup")} className={`rounded-lg py-2 text-sm ${mode === "signup" ? "bg-white text-[#29483A] shadow-sm" : "text-[#77776F]"}`}>Регистрация</button>
-              </div>
+              <h2 className="mb-2 font-serif text-2xl">Продолжить с email</h2>
 
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
@@ -339,6 +357,11 @@ export default function AuthPage() {
               {mode === "login" && (
                 <p className="mb-2 text-sm text-[#77776F]">
                   Введи пароль для входа:
+                </p>
+              )}
+              {mode === "signup" && (
+                <p className="mb-2 text-sm text-[#77776F]">
+                  Придумай пароль. После подтверждения email ты войдёшь автоматически.
                 </p>
               )}
 
