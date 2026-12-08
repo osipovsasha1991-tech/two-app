@@ -1,0 +1,24 @@
+# Local-only credentials and user backups; keep them out of Git.
+/Pass/
+/auth-page.backup.tsx
+*.backup.*
+*.bak
+*.old
+*.orig
+**/.env.local
+**/Pass/
+**/backup/
+**/backups/
+**/*-backup.*
+**/*_backup.*
+
+# Private key containers (public CA certificates such as .crt remain trackable).
+*.key
+*.pem
+*.p12
+*.pfx
+*.ppk
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*

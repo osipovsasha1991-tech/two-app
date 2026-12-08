@@ -8,6 +8,11 @@ const SESSION_DURATION_DAYS = 30;
 export async function createSession(userId: string): Promise<void> {
   const token = createToken();
   const tokenHash = hashToken(token);
+  const cookieStore = await cookies();
+  const previousToken = cookieStore.get(COOKIE_NAME)?.value;
+  if (previousToken) {
+    await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(previousToken)]);
+  }
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + SESSION_DURATION_DAYS);
@@ -17,8 +22,6 @@ export async function createSession(userId: string): Promise<void> {
      VALUES ($1, $2, $3)`,
     [userId, tokenHash, expiresAt]
   );
-
-  const cookieStore = await cookies();
 
   cookieStore.set(COOKIE_NAME, token, {
     httpOnly: true,
@@ -58,16 +61,19 @@ export async function getCurrentUser() {
   return result.rows[0] ?? null;
 }
 
+export async function getCurrentSessionTokenHash(): Promise<string | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(COOKIE_NAME)?.value;
+  return token ? hashToken(token) : null;
+}
+
 export async function deleteCurrentSession(): Promise<void> {
   const cookieStore = await cookies();
   const token = cookieStore.get(COOKIE_NAME)?.value;
 
-  if (token) {
-    await db.query(
-      "DELETE FROM sessions WHERE token_hash = $1",
-      [hashToken(token)]
-    );
+  try {
+    if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
+  } finally {
+    cookieStore.delete(COOKIE_NAME);
   }
-
-  cookieStore.delete(COOKIE_NAME);
 }

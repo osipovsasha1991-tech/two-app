@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 type Step = "email" | "password";
@@ -19,17 +19,17 @@ export default function AuthPage() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [canResend, setCanResend] = useState(false);
 
-  function getNextPath() {
+  const getNextPath = useCallback(() => {
     const next = new URLSearchParams(window.location.search).get("next");
 
-    if (next && next.startsWith("/") && !next.startsWith("//")) {
-      return next;
-    }
+    if (!next || !next.startsWith("/") || next.startsWith("//")) return "/";
+    try {
+      const parsed = new URL(next, window.location.origin);
+      return parsed.origin === window.location.origin ? `${parsed.pathname}${parsed.search}${parsed.hash}` : "/";
+    } catch { return "/"; }
+  }, []);
 
-    return "/";
-  }
-
-  async function goAfterAuth() {
+  const goAfterAuth = useCallback(async () => {
     const response = await fetch("/api/couples/mine", {
       cache: "no-store",
     });
@@ -40,15 +40,17 @@ export default function AuthPage() {
 
     const data = await response.json();
 
-    if (data.couple) {
+    const next = getNextPath();
+    if (next.startsWith("/join/")) {
+      router.replace(next);
+    } else if (data.couple) {
       router.replace("/space");
     } else {
-      const next = getNextPath();
       router.replace(next === "/" ? "/setup" : next);
     }
 
     router.refresh();
-  }
+  }, [getNextPath, router]);
 
   useEffect(() => {
     let active = true;
@@ -93,45 +95,14 @@ export default function AuthPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [goAfterAuth]);
 
   async function continueWithEmail(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    setEmail(email.trim().toLowerCase());
+    setPassword("");
     setMessage("");
-    setLoading(true);
-
-    try {
-      const normalizedEmail = email.trim().toLowerCase();
-
-      const response = await fetch("/api/auth/check-email", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email: normalizedEmail }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Не удалось проверить email.");
-      }
-
-      setEmail(normalizedEmail);
-      setMode(result.exists ? "login" : "signup");
-      setPassword("");
-      setStep("password");
-    } catch (error) {
-      console.error("Ошибка проверки email TWO:", error);
-
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось проверить email. Попробуй ещё раз."
-      );
-    } finally {
-      setLoading(false);
-    }
+    setStep("password");
   }
 
   async function handleForgotPassword() {
@@ -185,6 +156,7 @@ export default function AuthPage() {
         },
         body: JSON.stringify({
           email: email.trim().toLowerCase(),
+          next: getNextPath(),
         }),
       });
 
@@ -234,6 +206,7 @@ export default function AuthPage() {
         const result = await response.json();
 
         if (!response.ok) {
+          if (response.status === 401) setCanResend(true);
           throw new Error(
             result.error || "Не удалось войти. Проверь email и пароль."
           );
@@ -241,7 +214,10 @@ export default function AuthPage() {
 
         await goAfterAuth();
       } else {
-        const response = await fetch("/api/auth/register", {
+        const next = getNextPath();
+        const registerUrl = new URL("/api/auth/register", window.location.origin);
+        registerUrl.searchParams.set("next", next);
+        const response = await fetch(registerUrl.toString(), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -320,8 +296,13 @@ export default function AuthPage() {
           {step === "email" && (
             <>
               <h2 className="mb-2 font-serif text-2xl">
-                Начнём с email
+                {mode === "login" ? "Войти в TWO" : "Создать аккаунт"}
               </h2>
+
+              <div className="mb-5 grid grid-cols-2 gap-2 rounded-xl bg-[#F4F2EC] p-1">
+                <button type="button" onClick={() => setMode("login")} className={`rounded-lg py-2 text-sm ${mode === "login" ? "bg-white text-[#29483A] shadow-sm" : "text-[#77776F]"}`}>Войти</button>
+                <button type="button" onClick={() => setMode("signup")} className={`rounded-lg py-2 text-sm ${mode === "signup" ? "bg-white text-[#29483A] shadow-sm" : "text-[#77776F]"}`}>Регистрация</button>
+              </div>
 
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
@@ -341,7 +322,7 @@ export default function AuthPage() {
                   disabled={loading}
                   className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
                 >
-                  {loading ? "Проверяем..." : "Продолжить"}
+                  {loading ? "Продолжаем..." : "Продолжить"}
                 </button>
               </form>
             </>

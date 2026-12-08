@@ -1,0 +1,144 @@
+# TWO: эксплуатация и выпуск
+
+## Среды и секреты
+
+Храните секреты только в менеджере переменных среды соответствующего приложения Timeweb. Не добавляйте их в Git, `.env.example`, клиентский код или логи.
+
+| Настройка | Значение / правило |
+| --- | --- |
+| `APP_URL` | `https://only-two.ru` для production; тестовая среда должна иметь свой HTTPS origin |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Параметры PostgreSQL; приложение проверяет TLS по `certs/root.crt` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Учетные данные почтового сервера |
+| `S3_ENDPOINT` | `https://s3.twcstorage.ru` |
+| `S3_REGION` | `ru-1` |
+| `S3_BUCKET` | `two-photos` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Ключи выделенной учётной записи хранения |
+| `STORAGE_CLEANUP_SECRET` | Случайное значение не короче 32 байт для планировщика очистки |
+| `TRUST_PROXY_IP_HEADER` | Необязательная настройка; задавать только после проверки, что edge proxy переписывает `X-Real-IP` |
+
+Все переменные выше уже распознаются кодом приложения. Для Timeweb необходимо добавить их в серверную конфигурацию окружения тестового приложения; значения S3 и `STORAGE_CLEANUP_SECRET` сейчас остаются необязательными и требуют отдельного созданного владельцем ресурса. Для PostgreSQL-тестов требуются отдельные `TWO_TEST_DB_*`; для S3-тестов — отдельные `TWO_TEST_S3_*`. Ни одна из тестовых переменных не должна совпадать с рабочими целями.
+
+Для production укажите `APP_URL=https://only-two.ru`. CSRF проверка принимает только этот origin и его фиксированный sibling `https://www.only-two.ru`; тестовые среды принимают только собственный `APP_URL`. Публичные DNS/TLS записи для обоих доменов должны вести к приложению. Не передавайте origin из `Host` или forwarded-заголовков.
+
+## PostgreSQL и миграции
+
+Для тестирования создайте отдельную непроизводственную PostgreSQL-базу и заполните только `TWO_TEST_DB_*`. Не используйте production `DB_*` как тестовую цель. Интеграционный тест включается явным `TWO_ENABLE_PG_INTEGRATION_TESTS=1`; он проверяет точный тестовый target и откатывает fixture-транзакцию. Перед применением миграций на любой целевой базе сначала просмотрите все файлы очереди и выполните проверку на отдельной одноразовой базе.
+
+Миграция `2026120804_couple_rls.sql` включает и принудительно применяет RLS для `profiles`, `couples`, `couple_members`, `couple_invites`, `couple_entries`, `couple_photos` и `object_storage_deletions`. Runtime роль не должна иметь `SUPERUSER` или `BYPASSRLS`; миграция откажется работать при наличии таких полномочий. Каждый запрос приложения выполняется в транзакции с контекстом, полученным из проверенной серверной сессии, а `set_config(..., true)` сбрасывает значения при завершении транзакции. Не выдавайте runtime-пользователю новые обходные права. Перед применением миграции проверьте реальную роль через отдельную тестовую базу и протестируйте все основные сценарии.
+
+Миграции выполняются вручную; `build`, `start` и deploy не применяют SQL. `2026120803_storage_deletion_outbox.sql` добавляет таблицу очереди удаления без удаления существующих строк. Runner записывает примененные версии в `schema_migrations`. Для изменений с данными заранее подготовьте резервную копию PostgreSQL и план восстановления; автоматического down-runner нет.
+
+## Настройка Timeweb S3
+
+Создайте приватный bucket `two-photos` и выделите отдельные S3 credentials для TWO. Учитывайте, что ключи Timeweb могут давать доступ ко всем бакетам аккаунта; не переиспользуйте аккаунт с пользовательскими резервными копиями. Задайте перечисленные выше переменные в серверном окружении. Код принимает только HTTPS endpoint `s3.twcstorage.ru` и region `ru-1`; он возвращает service unavailable, если параметры неполны или неверны.
+
+Настройте CORS bucket так:
+
+- Allowed origins: `https://only-two.ru`, `https://www.only-two.ru`;
+- Allowed methods: `POST`;
+- Allowed headers: `Content-Type` (и только дополнительные заголовки, которые реально потребует браузер/SDK при проверке);
+- публичный ACL и публичный website hosting не включать.
+
+Добавьте lifecycle expiration только для `pending/` с запасом на завершение загрузки (рекомендуемый начальный срок — 7 дней). Не применяйте lifecycle к `avatars/` или `couples/`: эти объекты управляются outbox.
+
+## Очистка S3 outbox
+
+После применения `2026120803_storage_deletion_outbox.sql` задайте `STORAGE_CLEANUP_SECRET` как случайный секрет не менее 32 байт. Настройте доверенный внешний scheduler вызывать `POST https://only-two.ru/api/internal/storage-cleanup` без тела и с заголовком `Authorization: Bearer <secret>`. Не помещайте secret в URL, логи scheduler или клиентское приложение. Запускайте периодически, например раз в 5 минут. Ответ содержит только количество удалённых объектов и количество объектов, отложенных на повтор; объектные ключи и данные пользователей не возвращаются.
+
+При временном сбое S3 задача остаётся в `object_storage_deletions`; повторные попытки используют ограниченный exponential backoff до часа. Успешное удаление повторяемо. Проверяйте очередь только read-only способом и не удаляйте строки вручную, пока соответствующий объект не подтверждён как удалённый.
+
+В актуальном роадмапе Timeweb создание cron job в App Platform указано как запланированная функция, поэтому не считайте встроенный scheduler доступным, пока он не появился в панели. До этого используйте отдельный Timeweb VPS/сервер с cron либо внешний scheduler. На сервере cron создайте закрытый файл конфигурации curl, доступный только владельцу (`chmod 600`), например `/etc/two/storage-cleanup.curl`:
+
+```text
+request = "POST"
+url = "https://<тестовый-домен>/api/internal/storage-cleanup"
+header = "Authorization: Bearer <случайный STORAGE_CLEANUP_SECRET>"
+header = "Content-Length: 0"
+```
+
+Сгенерируйте secret с алфавитом hex/base64url, задайте то же значение в переменной `STORAGE_CLEANUP_SECRET` тестового приложения и в этом закрытом файле. В cron на сервере Timeweb задайте выражение `*/5 * * * *` и команду `/usr/bin/curl --config /etc/two/storage-cleanup.curl --fail --silent --show-error --output /dev/null`. Не включайте `--verbose`, не помещайте secret в URL/аргументы командной строки/обычный лог. Сначала вручную выполните эту же команду с тестовым доменом; она не должна печатать ответ или секрет, а код завершения должен быть нулевым. При `401` проверьте значения в двух secret-хранилищах; при `503` — настройки приватного тестового S3. Не запускайте scheduler до применения migration outbox и настройки bucket.
+
+## Выпуск приложения на Timeweb
+
+1. Проверьте незакоммиченные изменения, затем создайте проверяемый release в принятом владельцем процессе Git; этот документ не выполняет commit/push.
+2. Установите Node.js согласно `package.json`/lockfile и выполните `npm ci` в CI/build environment.
+3. Команда сборки: `npm run build`. Команда запуска: `npm run start`. Не добавляйте миграции или очистку БД в build/start hooks.
+4. Настройте серверные переменные среды, домены и TLS; сначала используйте тестовое приложение и отдельную базу.
+5. Проверьте публичную главную страницу, вход и выход тестовой учетной записи, пару из двух тестовых участников, отрицательный доступ к чужой паре, загрузку/просмотр/удаление тестового изображения и загрузку offline page.
+6. После deploy проверьте HTTPS для обоих доменов, формы на соответствующих origin, redirect после входа, почтовые ссылки на canonical `APP_URL`, корректную работу service worker и отсутствие API/авторизованных ответов в Cache Storage.
+7. Ручное применение production-миграций является отдельным решением владельца и не входит в release/deploy команду. Сначала подтвердите тестовый результат, точную цель и backup/restore.
+
+## Проверка после выпуска и восстановление
+
+- Сборка/статические проверки: `npm.cmd test`, `npx.cmd tsc --noEmit`, `npm.cmd run lint`, `npm.cmd run build`, `git diff --check`.
+- PostgreSQL-интеграция и API smoke должны быть запущены отдельно с выделенной тестовой базой/тестовым приложением; пропуск теста не считается успешным прогоном.
+- Если вход/сессии не работают: проверьте `APP_URL`, HTTPS, cookies и часы серверов; не отключайте CSRF или cookie-флаги.
+- Если почтовые ссылки указывают не туда: исправьте `APP_URL` в окружении и повторите тест регистрации на тестовом адресе.
+- Если S3 временно недоступен: не удаляйте строки outbox вручную; восстановите соединение/credentials и проверьте повторный вызов cleanup endpoint.
+- Если migration runner сообщил ошибку: остановите очередь, сохраните текст ошибки без секретов, проверьте `schema_migrations` read-only и восстановитесь по заранее подготовленному backup/runbook. Не повторяйте миграцию вслепую.
+- После выхода пользователя приватные API-ответы не должны присутствовать в Cache Storage. При подозрении на утечку остановите релиз, отключите публикацию приватного контента и сохраните диагностические журналы без cookies, токенов, email и S3 URL.
+
+## Переменные окружения и готовность Timeweb
+
+Проект уже читает следующие имена; наличие значения в кабинете Timeweb этим аудитом не проверялось.
+
+| Переменная | Поддерживается кодом | Требование к тестовой среде Timeweb |
+| --- | --- | --- |
+| `APP_URL` | Да | HTTPS URL именно тестового домена; задаёт origin CSRF, metadata и ссылки в письмах |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Да | Отдельная тестовая БД и роль без `SUPERUSER`/`BYPASSRLS`; TLS CA должен соответствовать серверу |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Да | Тестовый отправитель/почтовый ящик; реальные пользователи не должны получать тестовые письма |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Да | Отдельный приватный тестовый bucket и изолированные ключи; код принимает только HTTPS endpoint Timeweb S3 и регион `ru-1` |
+| `TWO_DEPLOYMENT_ENV` | Да | `staging` включает fail-closed staging конфигурацию и внешний Basic Auth gate |
+| `STAGING_DB_HOST`, `STAGING_DB_PORT`, `STAGING_DB_NAME`, `STAGING_DB_TARGETS`, `STAGING_DB_SSL`, `STAGING_DB_CA_FILE` | Да, staging tools/runtime | Только `two_stage`, exact target list, `verify-full` и CA-файл внутри `certs/` |
+| `STAGING_DB_RUNTIME_ROLE`, `STAGING_DB_MIGRATOR_ROLE` | Да | Разные роли; runtime без ownership, `SUPERUSER`, `BYPASSRLS`, `CREATEDB` и membership в migrator |
+| `STAGING_S3_ENDPOINT`, `STAGING_S3_REGION`, `STAGING_S3_BUCKET`, `STAGING_S3_ACCESS_KEY_ID`, `STAGING_S3_SECRET_ACCESS_KEY` | Да, только staging | Фиксированный bucket `two-test-integration`; отдельный S3 additional user должен иметь No access к `two-photos` |
+| `STAGING_SMTP_HOST`, `STAGING_SMTP_PORT`, `STAGING_SMTP_USER`, `STAGING_SMTP_PASSWORD`, `STAGING_SMTP_SANDBOX`, `STAGING_SMTP_ALLOWED_RECIPIENTS` | Да, только staging | Отдельный sandbox sender; non-empty normalized JSON allowlist адресов владельца; generic `SMTP_*` отвергаются |
+| `STAGING_ACCESS_USER`, `STAGING_ACCESS_PASSWORD` | Да, только staging | Basic Auth для всех путей/API; пароль не менее 24 байт UTF-8 |
+| `STAGING_DB_ADMIN_*`, `STAGING_DB_MIGRATOR_PASSWORD`, `STAGING_DB_RUNTIME_PASSWORD`, `ALLOW_STAGING_DATABASE_OPERATION`, `STAGING_DATABASE_CONFIRM` | Только одноразовый operator process | Не хранить в Timeweb app и `.env.local`; разрешено передавать staging runner только после подтверждения цели |
+| `TWO_STAGING_PREFLIGHT_DB_READONLY` | Только одноразовый read-only preflight process | Позволяет staging preflight выполнить SELECT-only проверки; не хранить в app |
+| `ALLOW_STAGING_S3_PREFLIGHT`, `STAGING_S3_PREFLIGHT_CONFIRM`, `STAGING_S3_BUCKET_SCOPE_CONFIRM`, `ALLOW_STAGING_S3_WRITE`, `STAGING_S3_WRITE_CONFIRM` | Только одноразовый процесс оператора | Panel-confirmed no read/write on other buckets; visible names are WARN; one synthetic object only in `two-test-integration` after separate write confirmation |
+| `STORAGE_CLEANUP_SECRET` | Да | Случайный секрет не менее 32 байт; установить в приложении и в secret store scheduler |
+| `TRUST_PROXY_IP_HEADER` | Да, необязательная | Пустое значение безопасно оставляет IP bucket выключенным; включать `x-real-ip` только после проверки прокси |
+| `TWO_TEST_DB_*`, `TWO_ENABLE_PG_INTEGRATION_TESTS`, `TWO_TEST_DB_DISPOSABLE` | Только тестовый runner | Не добавлять в постоянное окружение приложения; передавать только тестовому процессу |
+| `TWO_TEST_S3_*`, `TWO_ENABLE_S3_INTEGRATION_TESTS` | Только тестовый runner | Не добавлять в постоянное окружение приложения; использовать только bucket с префиксом `two-test-` |
+
+Приложение не читает отдельные env-переменные для CORS. TLS сайта обеспечивается доменом/сертификатом Timeweb и security headers Next.js; staging PostgreSQL uses `STAGING_DB_CA_FILE` with verify-full, while other app modes use `certs/root.crt`. CORS для браузерной загрузки настраивается на приватном S3 bucket и разрешает только точный HTTPS origin и POST upload. Для staging создать S3 additional user: Read/Write на `two-test-integration`, No access на `two-photos` и все остальные bucket. Приложение не обращается к production bucket; операторский preflight выполняет только немодифицирующий `HeadBucket`, а панель Timeweb должна подтвердить фактическую изоляцию ключа.
+
+### Staging DB runner
+
+| Command | Purpose |
+| --- | --- |
+| `npm run staging:preflight` | Unified local PASS/FAIL/BLOCKED report; PostgreSQL is local-only unless the one-time read-only flag is set |
+
+Staging DB commands use a separate fixed runner and do not load `.env.local`:
+
+| Command | Purpose |
+| --- | --- |
+| `npm run db:staging:connection` | Confirm database identity, runtime role and `SELECT 1` |
+| `npm run db:staging:diagnose` | Stage DNS, TCP, PostgreSQL SSLRequest, verified TLS, runtime authentication and read-only SQL |
+| `npm run db:staging:permissions` | Check role attributes, table ownership and migration-role separation |
+| `npm run db:staging:state` | Read-only check of public-schema emptiness, baseline marker and migration journal |
+| `npm run db:staging:init` | Apply baseline to an empty staging schema, then the migration queue transactionally |
+| `npm run db:staging:schema` | Verify required tables/columns and runtime grants |
+| `npm run db:staging:rls` | Verify forced RLS, policies, member-capacity trigger and role separation |
+
+Every command requires `TWO_DEPLOYMENT_ENV=staging`, exact target/production lists, `STAGING_DB_SSL=verify-full`, CA file, `ALLOW_STAGING_DATABASE_OPERATION=1` and `STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY`. Set these flags only in the short-lived operator process. `db:staging:init` requires an already provisioned `two_stage` plus distinct admin, migrator and runtime roles; it does not create a database or credentials. It rejects a production host/database, any DB other than `two_stage`, and a non-empty public schema without its own matching baseline marker. It holds the shared migration advisory lock, verifies a baseline digest, applies migrations one at a time, skips recorded versions, rolls back failures, and grants the runtime role no ownership or schema CREATE. Never run this runner on `default_db` or production.
+
+The staging app requires `TWO_DEPLOYMENT_ENV=staging`, exact `APP_URL=https://stage.only-two.ru`, `two_stage`, staging-only S3/SMTP variables, a 32-byte cleanup secret and a strong Basic Auth gate. Basic Auth protects every route except the empty `204` health check on `GET/HEAD /api/health` and the cleanup endpoint with its valid bearer on the exact `POST /api/internal/storage-cleanup` path. Responses are noindex/no-store and `/robots.txt` disallows crawling. The mailer refuses addresses outside `STAGING_SMTP_ALLOWED_RECIPIENTS`, and registration avoids creating accounts for non-allowlisted addresses. `STAGING_SMTP_SANDBOX=1` is an explicit configuration attestation; the owner still verifies the provider sandbox/test sink. `npm run staging:preflight` runs the unified local checks and only performs PostgreSQL SELECTs when its one-off `TWO_STAGING_PREFLIGHT_DB_READONLY=1` flag is present; it never migrates or writes. For S3, run `scripts/check-staging-s3.ps1`: it requires an operator confirmation that Timeweb shows no read/write access to any other bucket, then prompts for endpoint/region and dedicated staging credentials. The production-bucket check is a non-modifying `HeadBucket` that must return HTTP 403; network errors and 404 fail, and that response does not prove full object isolation. If `ListBuckets` shows other names, the stage is WARN after the panel confirmation and names are suppressed; this is acceptable for closed staging only. After a separate write confirmation, the preflight uploads, reads, and deletes one uniquely named synthetic object only in fixed `two-test-integration`. Do not put staging operation flags, credentials, or integration test flags in the app environment.
+
+### Ручная проверка PWA на телефонах
+
+После публикации тестовой сборки по HTTPS выполните отдельно:
+
+1. iPhone/iPad: открыть сайт в Safari, проверить `Поделиться → На экран Домой`, запустить установленную и обычную вкладки, войти тестовым аккаунтом.
+2. Android: открыть сайт в Chrome, установить через системную подсказку/меню, проверить запуск установленной версии.
+3. В обоих браузерах: открыть приватные страницы, в DevTools/удалённой инспекции убедиться, что Cache Storage содержит только `/_next/static/*`, manifest/icon и общий `offline.html`; нет `/api/*`, страниц аккаунта или фотографий.
+4. Перезагрузить страницу онлайн, затем включить авиарежим и проверить только общее offline-сообщение; закрыть и заново открыть приложение.
+5. Восстановить сеть, проверить запросы и вход, выйти из аккаунта и убедиться, что закрытые API возвращают авторизационный отказ и старые данные не отображаются.
+6. Выпустить новую тестовую сборку; проверить предложение обновления и обновление только после нажатия кнопки. Проверить, что после активации не появляется закешированная страница прежнего пользователя.
+
+Эмуляция в локальной сборке не подтверждает системный install UX и поведение iOS/Android; эти пункты должны быть выполнены владельцем на реальных устройствах.
+
+## Ограничения текущей проверки
+
+Физическая установка PWA на iOS/Android, настройки Timeweb App Platform, CORS/lifecycle бакета и интеграция с реальными PostgreSQL/S3 требуют отдельной тестовой инфраструктуры и владельца. Успешная локальная сборка не подтверждает их работу и не означает Production Ready.

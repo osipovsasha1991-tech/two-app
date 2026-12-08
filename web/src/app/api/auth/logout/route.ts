@@ -1,8 +1,10 @@
 
 import { NextResponse } from "next/server";
 import { deleteCurrentSession } from "@/lib/session";
+import { isSameOriginRequest } from "@/lib/security";
 
-export async function POST() {
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   try {
     await deleteCurrentSession();
 
@@ -10,8 +12,8 @@ export async function POST() {
       success: true,
       message: "Вы вышли из аккаунта",
     });
-  } catch (error) {
-    console.error("Logout error:", error);
+  } catch {
+    console.error("Logout request failed.");
 
     return NextResponse.json(
       { error: "Не удалось выйти из аккаунта" },

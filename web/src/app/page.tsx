@@ -1,5 +1,6 @@
 
 import Link from "next/link";
+import Image from "next/image";
 
 const features = [
   {
@@ -14,7 +15,7 @@ const features = [
     icon: "♡",
     title: "Ваши воспоминания",
     description:
-      "Фотографии, особенные даты и моменты, к которым захочется возвращаться.",
+      "Особенные даты, маленькие истории и моменты, к которым захочется возвращаться.",
   },
   {
     number: "03",
@@ -84,10 +85,14 @@ export default function LandingPage() {
         </div>
 
         <div className="hero-visual">
-          <img
+          <Image
             src="/landing-couple.png"
             alt="Двое вместе"
             className="hero-photo"
+            width={1000}
+            height={1200}
+            sizes="(max-width: 900px) 100vw, 45vw"
+            priority
           />
           <div className="photo-caption">
             <span>YOUR STORY</span>

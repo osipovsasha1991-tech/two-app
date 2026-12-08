@@ -1,0 +1,343 @@
+import assert from "node:assert/strict";
+import { randomUUID, createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { test } from "node:test";
+import { Pool } from "pg";
+import { runMigrationQueueOnClient, sortMigrationFiles } from "../../scripts/migration-queue-core.mjs";
+import { processObjectDeletionBatch } from "../../src/lib/storage-cleanup-core.mjs";
+
+const enabled = process.env.TWO_ENABLE_PG_INTEGRATION_TESTS === "1";
+const confirmDisposable = "I_UNDERSTAND_THIS_DATABASE_IS_FOR_TESTS_ONLY";
+
+function parseTargets(name, raw) {
+  if (!raw) throw new Error(`${name} must be explicitly configured for PostgreSQL integration tests.`);
+  let value;
+  try { value = JSON.parse(raw); } catch { throw new Error(`${name} must be valid JSON.`); }
+  if (!Array.isArray(value) || value.length === 0) throw new Error(`${name} must contain at least one exact target.`);
+  return value.map((target) => {
+    if (!target || typeof target.host !== "string" || !target.host || typeof target.database !== "string" || !target.database || !/^[1-9]\d{0,4}$/u.test(String(target.port)) || Number(target.port) > 65535) throw new Error(`${name} contains a malformed target.`);
+    if (target.host !== target.host.trim() || target.database !== target.database.trim()) throw new Error(`${name} cannot contain surrounding whitespace.`);
+    return { host: target.host, port: Number(target.port), database: target.database };
+  });
+}
+
+function getTestConfig() {
+  if (process.env.TWO_TEST_DB_DISPOSABLE !== confirmDisposable) throw new Error("TWO_TEST_DB_DISPOSABLE must explicitly confirm a disposable test database.");
+  const required = ["TWO_TEST_DB_HOST", "TWO_TEST_DB_PORT", "TWO_TEST_DB_NAME", "TWO_TEST_DB_USER", "TWO_TEST_DB_PASSWORD"];
+  for (const name of required) if (!process.env[name]) throw new Error(`${name} is required when PostgreSQL integration tests are enabled.`);
+  if (!/^[1-9]\d{0,4}$/u.test(process.env.TWO_TEST_DB_PORT) || Number(process.env.TWO_TEST_DB_PORT) > 65535) throw new Error("TWO_TEST_DB_PORT must be a canonical port number.");
+  const target = { host: process.env.TWO_TEST_DB_HOST, port: Number(process.env.TWO_TEST_DB_PORT), database: process.env.TWO_TEST_DB_NAME };
+  if (target.host !== target.host.trim() || target.database !== target.database.trim()) throw new Error("The test database target cannot contain surrounding whitespace.");
+  const testTargets = parseTargets("TWO_TEST_DB_ALLOWLIST", process.env.TWO_TEST_DB_ALLOWLIST);
+  const productionTargets = parseTargets("PRODUCTION_DB_TARGETS", process.env.PRODUCTION_DB_TARGETS);
+  const matches = (item) => item.host === target.host && item.port === target.port && item.database === target.database;
+  if (!testTargets.some(matches)) throw new Error("The test database is not in TWO_TEST_DB_ALLOWLIST.");
+  if (productionTargets.some(matches)) throw new Error("The test database matches a production target.");
+  return target;
+}
+
+async function setContext(client, userId, coupleId = "", { owner = false, invitationHash = "", storageWorker = false } = {}) {
+  await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
+  await client.query("SELECT set_config('app.couple_id', $1, true)", [coupleId]);
+  await client.query("SELECT set_config('app.is_owner', $1, true)", [owner ? "1" : "0"]);
+  await client.query("SELECT set_config('app.invitation_hash', $1, true)", [invitationHash]);
+  await client.query("SELECT set_config('app.space_created', '0', true)");
+  await client.query("SELECT set_config('app.signup_user_id', '', true)");
+  await client.query("SELECT set_config('app.storage_worker', $1, true)", [storageWorker ? "1" : "0"]);
+}
+
+async function addInvite(client, coupleId, userId) {
+  const codeHash = createHash("sha256").update(randomUUID()).digest("hex");
+  const tokenHash = createHash("sha256").update(randomUUID()).digest("hex");
+  await client.query(
+    `INSERT INTO couple_invites (couple_id, code_hash, link_token_hash, created_by, expires_at)
+     VALUES ($1, $2, $3, $4, NOW() + INTERVAL '1 hour')`,
+    [coupleId, codeHash, tokenHash, userId]
+  );
+  return codeHash;
+}
+
+async function joinUsingInvite(pool, userId, inviteHash) {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    await client.query("BEGIN");
+    await setContext(client, userId, "", { invitationHash: inviteHash });
+    const found = await client.query(
+      "SELECT id, couple_id FROM couple_invites WHERE code_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()",
+      [inviteHash]
+    );
+    if (!found.rowCount) { await client.query("ROLLBACK"); return false; }
+    const { id: inviteId, couple_id: coupleId } = found.rows[0];
+    await client.query("SELECT set_config('app.couple_id', $1, true)", [coupleId]);
+    await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
+    const count = await client.query("SELECT count(*)::int AS count FROM couple_members WHERE couple_id = $1", [coupleId]);
+    if (count.rows[0].count >= 2) { await client.query("ROLLBACK"); return false; }
+    await client.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'member')", [coupleId, userId]);
+    await client.query("UPDATE couple_invites SET redeemed_by = $1, redeemed_at = NOW() WHERE id = $2", [userId, inviteId]);
+    await client.query("COMMIT");
+    return true;
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch { destroy = true; }
+    throw error;
+  } finally { client.release(destroy); }
+}
+
+test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, and outbox", {
+  skip: !enabled && "Set TWO_ENABLE_PG_INTEGRATION_TESTS=1 and an exact disposable TWO_TEST_DB_* target to run this test.",
+}, async () => {
+  const target = getTestConfig();
+  let ssl = false;
+  if (process.env.TWO_TEST_DB_SSL === "1") {
+    if (!process.env.TWO_TEST_DB_CA_FILE) throw new Error("TWO_TEST_DB_CA_FILE is required when TWO_TEST_DB_SSL=1.");
+    ssl = { ca: await readFile(process.env.TWO_TEST_DB_CA_FILE, "utf8"), rejectUnauthorized: true };
+  } else if (process.env.TWO_TEST_DB_SSL !== undefined && process.env.TWO_TEST_DB_SSL !== "0") {
+    throw new Error("TWO_TEST_DB_SSL must be 0 or 1.");
+  }
+
+  const pool = new Pool({ host: target.host, port: target.port, database: target.database, user: process.env.TWO_TEST_DB_USER, password: process.env.TWO_TEST_DB_PASSWORD, ssl, max: 4, connectionTimeoutMillis: 5000 });
+  const fixtureUsers = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const coupleIds = [randomUUID(), randomUUID()];
+  const outboxKeys = [];
+  let fixtureUsersCreated = false;
+  let firstCoupleOwnerIndex = 0;
+  try {
+    const current = await pool.query("SELECT current_database() AS database");
+    assert.equal(current.rows[0].database, target.database, "Connected database must match the exact allowlisted test target.");
+
+    const journal = await pool.query("SELECT to_regclass('public.schema_migrations') AS name");
+    const publicTables = await pool.query(
+      "SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'schema_migrations'"
+    );
+    if (!journal.rows[0].name) {
+      if (publicTables.rows[0].count !== 0) throw new Error("Refusing to bootstrap a non-empty test database without a migration journal.");
+      const bootstrap = await readFile(new URL("../../database/test-bootstrap.sql", import.meta.url), "utf8");
+      const client = await pool.connect();
+      let lockAcquired = false;
+      let destroy = false;
+      try {
+        await client.query("SELECT pg_advisory_lock(hashtext('two-schema-migrations'))");
+        lockAcquired = true;
+        await client.query("BEGIN");
+        try { await client.query(bootstrap); await client.query("COMMIT"); }
+        catch (error) { try { await client.query("ROLLBACK"); } catch { destroy = true; } throw error; }
+        const directory = new URL("../../database/migrations/", import.meta.url);
+        const entries = await readdir(directory, { withFileTypes: true });
+        const versions = sortMigrationFiles(entries.filter((entry) => entry.isFile() && entry.name.endsWith(".sql")).map((entry) => entry.name));
+        const migrations = await Promise.all(versions.map(async (version) => ({ version, sql: await readFile(new URL(`../../database/migrations/${version}`, import.meta.url), "utf8") })));
+        const outcomes = await runMigrationQueueOnClient(client, migrations);
+        assert.deepEqual(outcomes.map((item) => item.version), versions, "Every migration must be applied in filename order on a fresh test database.");
+      } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
+      finally {
+        if (lockAcquired) {
+          try { await client.query("SELECT pg_advisory_unlock(hashtext('two-schema-migrations'))"); }
+          catch { destroy = true; }
+        }
+        client.release(destroy);
+      }
+    } else {
+      const client = await pool.connect();
+      let lockAcquired = false;
+      let destroy = false;
+      try {
+        await client.query("SELECT pg_advisory_lock(hashtext('two-schema-migrations'))");
+        lockAcquired = true;
+        const directory = new URL("../../database/migrations/", import.meta.url);
+        const entries = await readdir(directory, { withFileTypes: true });
+        const versions = sortMigrationFiles(entries.filter((entry) => entry.isFile() && entry.name.endsWith(".sql")).map((entry) => entry.name));
+        const migrations = await Promise.all(versions.map(async (version) => ({ version, sql: await readFile(new URL(`../../database/migrations/${version}`, import.meta.url), "utf8") })));
+        const outcomes = await runMigrationQueueOnClient(client, migrations);
+        assert.equal(outcomes.length, versions.length, "The queue must account for every migration version.");
+        assert.ok(outcomes.every((item) => item.status === "applied" || item.status === "skipped"));
+      } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
+      finally {
+        if (lockAcquired) {
+          try { await client.query("SELECT pg_advisory_unlock(hashtext('two-schema-migrations'))"); }
+          catch { destroy = true; }
+        }
+        client.release(destroy);
+      }
+    }
+
+    const versions = await pool.query("SELECT version FROM schema_migrations ORDER BY version");
+    const migrationFiles = sortMigrationFiles((await readdir(new URL("../../database/migrations/", import.meta.url))).filter((name) => name.endsWith(".sql")));
+    assert.deepEqual(versions.rows.map((row) => row.version), migrationFiles);
+    const linkCheck = await pool.query(`
+      SELECT a.atttypid::regtype::text AS type, i.indisunique AS is_unique,
+             i.indisvalid AS valid,
+             lower(regexp_replace(pg_get_expr(i.indpred, i.indrelid), '[()]', '', 'g')) AS predicate
+      FROM pg_attribute a
+      JOIN pg_index i ON i.indrelid = 'public.couple_invites'::regclass AND i.indexrelid = 'public.couple_invites_link_token_hash_unique'::regclass
+      WHERE a.attrelid = 'public.couple_invites'::regclass AND a.attname = 'link_token_hash' AND NOT a.attisdropped
+    `);
+    assert.equal(linkCheck.rows[0]?.type, "text");
+    assert.equal(linkCheck.rows[0]?.is_unique, true);
+    assert.equal(linkCheck.rows[0]?.valid, true);
+    assert.match(linkCheck.rows[0]?.predicate ?? "", /link_token_hash is not null/u);
+
+    for (const id of fixtureUsers) await pool.query("INSERT INTO users (id, email, password_hash, email_verified_at) VALUES ($1, $2, 'integration-only', NOW())", [id, `${id}@integration.invalid`]);
+    fixtureUsersCreated = true;
+
+    const setup = await pool.connect();
+    let firstCoupleId;
+    let competingInvites;
+    try {
+      await setup.query("BEGIN");
+      await setContext(setup, fixtureUsers[0]);
+      firstCoupleId = (await setup.query("INSERT INTO couples (id, name) VALUES ($1, 'RLS test A') RETURNING id", [coupleIds[0]])).rows[0].id;
+      await setup.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'owner')", [firstCoupleId, fixtureUsers[0]]);
+      await setup.query("INSERT INTO couple_entries (couple_id, kind, title, created_by) VALUES ($1, 'memory', 'Private A', $2)", [firstCoupleId, fixtureUsers[0]]);
+      await setup.query("INSERT INTO couple_photos (couple_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, 'image/png', 8, $3)", [firstCoupleId, `couples/${firstCoupleId}/${randomUUID()}`, fixtureUsers[0]]);
+      competingInvites = [await addInvite(setup, firstCoupleId, fixtureUsers[0]), await addInvite(setup, firstCoupleId, fixtureUsers[0])];
+      await setContext(setup, fixtureUsers[3]);
+      const otherCouple = (await setup.query("INSERT INTO couples (id, name) VALUES ($1, 'RLS test B') RETURNING id", [coupleIds[1]])).rows[0].id;
+      await setup.query("SELECT set_config('app.couple_id', $1, true)", [otherCouple]);
+      await setup.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'owner')", [otherCouple, fixtureUsers[3]]);
+      await setup.query("INSERT INTO couple_entries (couple_id, kind, title, created_by) VALUES ($1, 'memory', 'Private B', $2)", [otherCouple, fixtureUsers[3]]);
+      await setup.query("INSERT INTO couple_photos (couple_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, 'image/png', 8, $3)", [otherCouple, `couples/${otherCouple}/${randomUUID()}`, fixtureUsers[3]]);
+      await setup.query("COMMIT");
+    } catch (error) {
+      try { await setup.query("ROLLBACK"); } catch { setup.release(true); }
+      throw error;
+    } finally { setup.release(); }
+
+    const joined = await Promise.all([
+      joinUsingInvite(pool, fixtureUsers[1], competingInvites[0]),
+      joinUsingInvite(pool, fixtureUsers[2], competingInvites[1]),
+    ]);
+    assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
+    const partnerIndex = joined[0] ? 1 : 2;
+    for (let index = 0; index < fixtureUsers.length; index += 1) {
+      const profile = await pool.connect();
+      let destroy = false;
+      try {
+        await profile.query("BEGIN");
+        await setContext(profile, fixtureUsers[index], index === 0 || index === partnerIndex ? firstCoupleId : index === 3 ? coupleIds[1] : "");
+        await profile.query("INSERT INTO profiles (user_id, display_name) VALUES ($1, $2)", [fixtureUsers[index], `Fixture ${index}`]);
+        await profile.query("COMMIT");
+      } catch (error) { try { await profile.query("ROLLBACK"); } catch { destroy = true; } throw error; }
+      finally { profile.release(destroy); }
+    }
+
+    const verify = await pool.connect();
+    try {
+      await verify.query("BEGIN");
+      await setContext(verify, fixtureUsers[0], firstCoupleId, { owner: true });
+      const own = await verify.query("SELECT title FROM couple_entries ORDER BY title");
+      assert.deepEqual(own.rows.map((row) => row.title), ["Private A"]);
+      const ownPhotos = await verify.query("SELECT object_key FROM couple_photos");
+      assert.equal(ownPhotos.rowCount, 1, "photo metadata must remain within the active couple");
+      const visibleProfiles = await verify.query("SELECT user_id FROM profiles ORDER BY user_id");
+      assert.deepEqual(visibleProfiles.rows.map((row) => row.user_id).sort(), [fixtureUsers[0], fixtureUsers[partnerIndex]].sort());
+      const hiddenProfile = await verify.query("SELECT user_id FROM profiles WHERE user_id = $1", [fixtureUsers[3]]);
+      assert.equal(hiddenProfile.rowCount, 0, "profiles from another couple must remain hidden");
+      const hiddenUpdate = await verify.query("UPDATE couple_entries SET title = 'stolen' WHERE couple_id = $1", [coupleIds[1]]);
+      assert.equal(hiddenUpdate.rowCount, 0, "An IDOR-style update by another couple id must affect no rows.");
+      const hiddenDelete = await verify.query("DELETE FROM couple_entries WHERE couple_id = $1", [coupleIds[1]]);
+      assert.equal(hiddenDelete.rowCount, 0, "An IDOR-style delete by another couple id must affect no rows.");
+      await assert.rejects(verify.query("INSERT INTO couple_entries (couple_id, kind, title) VALUES ($1, 'note', 'forbidden')", [coupleIds[1]]), (error) => error?.code === "42501");
+      await verify.query("ROLLBACK");
+    } finally { verify.release(); }
+
+    const outboxKey = `couples/${firstCoupleId}/${randomUUID()}`;
+    outboxKeys.push(outboxKey);
+    const enqueue = await pool.connect();
+    try {
+      await enqueue.query("BEGIN");
+      await setContext(enqueue, fixtureUsers[0], firstCoupleId, { owner: true });
+      await enqueue.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [outboxKey]);
+      await enqueue.query("COMMIT");
+    } finally { enqueue.release(); }
+    const worker = await pool.connect();
+    const deletedKeys = [];
+    const deletionResult = await processObjectDeletionBatch(worker, { async deleteStoredImage(key) { deletedKeys.push(key); } }, 10);
+    assert.deepEqual(deletionResult, { deleted: 1, failed: 0 });
+    assert.deepEqual(deletedKeys, [outboxKey]);
+    const outboxCheck = await pool.connect();
+    try { await outboxCheck.query("BEGIN"); await outboxCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const outboxLeft = await outboxCheck.query("SELECT count(*)::int AS count FROM object_storage_deletions WHERE object_key = $1", [outboxKey]); assert.equal(outboxLeft.rows[0].count, 0); await outboxCheck.query("ROLLBACK"); }
+    finally { outboxCheck.release(); }
+
+    const retryKey = `couples/${firstCoupleId}/${randomUUID()}`;
+    outboxKeys.push(retryKey);
+    const retryInsert = await pool.connect();
+    try {
+      await retryInsert.query("BEGIN");
+      await setContext(retryInsert, fixtureUsers[0], firstCoupleId, { owner: true });
+      await retryInsert.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [retryKey]);
+      await retryInsert.query("COMMIT");
+    } finally { retryInsert.release(); }
+    const failedWorker = await pool.connect();
+    const firstAttempt = await processObjectDeletionBatch(failedWorker, { async deleteStoredImage() { throw new Error("simulated temporary failure"); } }, 10);
+    assert.deepEqual(firstAttempt, { deleted: 0, failed: 1 });
+    const delayedCheck = await pool.connect();
+    try { await delayedCheck.query("BEGIN"); await delayedCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const delayed = await delayedCheck.query("SELECT attempts FROM object_storage_deletions WHERE object_key = $1", [retryKey]); assert.equal(delayed.rows[0]?.attempts, 1); await delayedCheck.query("ROLLBACK"); }
+    finally { delayedCheck.release(); }
+    const makeDue = await pool.connect();
+    try { await makeDue.query("BEGIN"); await makeDue.query("SELECT set_config('app.storage_worker', '1', true)"); await makeDue.query("UPDATE object_storage_deletions SET next_attempt_at = NOW() WHERE object_key = $1", [retryKey]); await makeDue.query("COMMIT"); }
+    finally { makeDue.release(); }
+    const retryWorker = await pool.connect();
+    const secondAttempt = await processObjectDeletionBatch(retryWorker, { async deleteStoredImage() {} }, 10);
+    assert.deepEqual(secondAttempt, { deleted: 1, failed: 0 });
+
+    const leave = await pool.connect();
+    try {
+      await leave.query("BEGIN");
+      await setContext(leave, fixtureUsers[0], firstCoupleId, { owner: true });
+      await leave.query("DELETE FROM couple_invites WHERE couple_id = $1", [firstCoupleId]);
+      await leave.query("UPDATE couple_members SET role = 'member' WHERE couple_id = $1 AND user_id = $2", [firstCoupleId, fixtureUsers[0]]);
+      await leave.query("UPDATE couple_members SET role = 'owner' WHERE couple_id = $1 AND user_id = $2", [firstCoupleId, fixtureUsers[partnerIndex]]);
+      await leave.query("DELETE FROM couple_members WHERE couple_id = $1 AND user_id = $2", [firstCoupleId, fixtureUsers[0]]);
+      await leave.query("COMMIT");
+      firstCoupleOwnerIndex = partnerIndex;
+    } finally { leave.release(); }
+    const transferredAccess = await pool.connect();
+    try {
+      await transferredAccess.query("BEGIN");
+      await setContext(transferredAccess, fixtureUsers[partnerIndex], firstCoupleId, { owner: true });
+      const retained = await transferredAccess.query("SELECT title FROM couple_entries");
+      assert.deepEqual(retained.rows.map((row) => row.title), ["Private A"], "the remaining partner must retain shared data after ownership transfer");
+      const departedProfile = await transferredAccess.query("SELECT user_id FROM profiles WHERE user_id = $1", [fixtureUsers[0]]);
+      assert.equal(departedProfile.rowCount, 0, "the departed member must lose pair-scoped profile visibility");
+      await transferredAccess.query("ROLLBACK");
+    } finally { transferredAccess.release(); }
+
+    const soloDelete = await pool.connect();
+    try {
+      await soloDelete.query("BEGIN");
+      await setContext(soloDelete, fixtureUsers[3], coupleIds[1], { owner: true });
+      const photoKeys = await soloDelete.query("SELECT object_key FROM couple_photos WHERE couple_id = $1", [coupleIds[1]]);
+      outboxKeys.push(...photoKeys.rows.map((row) => row.object_key));
+      for (const { object_key: key } of photoKeys.rows) await soloDelete.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1) ON CONFLICT DO NOTHING", [key]);
+      await soloDelete.query("DELETE FROM couples WHERE id = $1", [coupleIds[1]]);
+      await soloDelete.query("COMMIT");
+    } finally { soloDelete.release(); }
+    const verifyDeleted = await pool.connect();
+    try {
+      await verifyDeleted.query("BEGIN");
+      await setContext(verifyDeleted, fixtureUsers[3], coupleIds[1], { owner: true });
+      const deletedSpace = await verifyDeleted.query("SELECT id FROM couples WHERE id = $1", [coupleIds[1]]);
+      assert.equal(deletedSpace.rowCount, 0, "solo-space deletion must remove that pair");
+      await verifyDeleted.query("ROLLBACK");
+    } finally { verifyDeleted.release(); }
+  } finally {
+    try {
+      if (fixtureUsersCreated) {
+        for (const [index, coupleId] of coupleIds.entries()) {
+          const cleanup = await pool.connect();
+          let destroy = false;
+          try {
+            await cleanup.query("BEGIN");
+            await setContext(cleanup, fixtureUsers[index === 0 ? firstCoupleOwnerIndex : 3], coupleId, { owner: true, storageWorker: true });
+            if (outboxKeys.length) await cleanup.query("DELETE FROM object_storage_deletions WHERE object_key = ANY($1::text[])", [outboxKeys]);
+            await cleanup.query("DELETE FROM couples WHERE id = $1", [coupleId]);
+            await cleanup.query("COMMIT");
+          } catch { try { await cleanup.query("ROLLBACK"); } catch { destroy = true; } }
+          finally { cleanup.release(destroy); }
+        }
+        await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [fixtureUsers]);
+      }
+    } finally {
+      await pool.end();
+    }
+  }
+});

@@ -1,12 +1,17 @@
 import nodemailer from "nodemailer";
+import { assertStagingSmtpConfig } from "@/lib/staging-config-core.mjs";
+import { createMailSender } from "@/lib/staging-mail-core.mjs";
 
-const host = process.env.SMTP_HOST;
-const port = Number(process.env.SMTP_PORT || 465);
-const user = process.env.SMTP_USER;
-const password = process.env.SMTP_PASSWORD;
+const staging = process.env.TWO_DEPLOYMENT_ENV === "staging";
+const host = staging ? process.env.STAGING_SMTP_HOST : process.env.SMTP_HOST;
+const port = Number((staging ? process.env.STAGING_SMTP_PORT : process.env.SMTP_PORT) || 465);
+const user = staging ? process.env.STAGING_SMTP_USER : process.env.SMTP_USER;
+const password = staging ? process.env.STAGING_SMTP_PASSWORD : process.env.SMTP_PASSWORD;
+const stagingSmtp = staging ? assertStagingSmtpConfig(process.env) : null;
+const stagingRecipients = stagingSmtp?.recipients ?? null;
 
-if (!host || !user || !password) {
-  throw new Error("SMTP settings are not configured");
+if (!host || !user || !password || !Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(staging ? "Staging SMTP sandbox settings are not configured." : "SMTP settings are not configured.");
 }
 
 const transporter = nodemailer.createTransport({
@@ -19,18 +24,8 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-export async function sendEmail(options: {
+export const sendEmail = createMailSender({ transporter, sender: user, staging, recipients: stagingRecipients ?? undefined }) as (options: {
   to: string;
   subject: string;
   html: string;
-}) {
-  return transporter.sendMail({
-    from: {
-      name: "TWO Notifications",
-      address: user,
-    },
-    to: options.to,
-    subject: options.subject,
-    html: options.html,
-  });
-}
+}) => Promise<unknown>;

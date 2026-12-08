@@ -1,0 +1,167 @@
+import { timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
+import { isValidEmail, normalizeEmail } from "./security-core.mjs";
+
+export const STAGING_ORIGIN = "https://stage.only-two.ru";
+export const STAGING_DB_NAME = "two_stage";
+export const STAGING_S3_BUCKET = "two-test-integration";
+export const STAGING_S3_ENDPOINT = "https://s3.twcstorage.ru";
+export const STAGING_S3_REGION = "ru-1";
+
+function parseTargetList(raw, name) {
+  if (typeof raw !== "string" || !raw) throw new Error(`${name} is required in staging.`);
+  let items;
+  try { items = JSON.parse(raw); } catch { throw new Error(`${name} must be a JSON array.`); }
+  if (!Array.isArray(items) || items.length === 0) throw new Error(`${name} must be a non-empty JSON array.`);
+  return items.map((item) => {
+    if (!item || typeof item.host !== "string" || !item.host || item.host !== item.host.trim() || /[\s/\\]/u.test(item.host)) {
+      throw new Error(`${name} contains an invalid host.`);
+    }
+    const portText = String(item.port);
+    if (!/^[1-9]\d{0,4}$/u.test(portText) || Number(portText) > 65535) throw new Error(`${name} contains an invalid port.`);
+    if (typeof item.database !== "string" || !item.database || item.database !== item.database.trim() || /[\s/\\]/u.test(item.database)) {
+      throw new Error(`${name} contains an invalid database name.`);
+    }
+    return { host: item.host, port: Number(portText), database: item.database };
+  });
+}
+
+export function parseStagingEmailAllowlist(raw) {
+  if (typeof raw !== "string" || !raw) throw new Error("STAGING_SMTP_ALLOWED_RECIPIENTS is required.");
+  let addresses;
+  try { addresses = JSON.parse(raw); } catch { throw new Error("STAGING_SMTP_ALLOWED_RECIPIENTS must be a JSON array."); }
+  if (!Array.isArray(addresses) || addresses.length === 0) throw new Error("STAGING_SMTP_ALLOWED_RECIPIENTS must be a non-empty JSON array.");
+  const normalized = addresses.map((address) => {
+    if (typeof address !== "string") throw new Error("Staging email allowlist entries must be email strings.");
+    const email = normalizeEmail(address);
+    if (email !== address || !isValidEmail(email)) throw new Error("Staging email allowlist contains an invalid or non-normalized address.");
+    return email;
+  });
+  if (new Set(normalized).size !== normalized.length) throw new Error("Staging email allowlist contains duplicates.");
+  return new Set(normalized);
+}
+
+export function isStagingRecipientAllowed(address, allowlist) {
+  const normalized = typeof address === "string" ? normalizeEmail(address) : "";
+  return allowlist instanceof Set && allowlist.has(normalized);
+}
+
+export function assertStagingS3Config(env) {
+  if (["S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"].some((name) => env[name])) throw new Error("Generic S3 settings are forbidden in staging; use STAGING_S3_* only.");
+  if (env.STAGING_S3_BUCKET !== STAGING_S3_BUCKET || env.STAGING_S3_ENDPOINT !== STAGING_S3_ENDPOINT || env.STAGING_S3_REGION !== STAGING_S3_REGION) {
+    throw new Error("Staging S3 must use the fixed private test bucket, endpoint, and region.");
+  }
+  if (!env.STAGING_S3_ACCESS_KEY_ID || !env.STAGING_S3_SECRET_ACCESS_KEY) throw new Error("Dedicated staging S3 credentials are required.");
+  return {
+    endpoint: STAGING_S3_ENDPOINT,
+    region: STAGING_S3_REGION,
+    bucket: STAGING_S3_BUCKET,
+    accessKeyId: env.STAGING_S3_ACCESS_KEY_ID,
+    secretAccessKey: env.STAGING_S3_SECRET_ACCESS_KEY,
+  };
+}
+
+export function assertStagingSmtpConfig(env) {
+  if (["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"].some((name) => env[name])) throw new Error("Generic SMTP settings are forbidden in staging; use STAGING_SMTP_* only.");
+  const port = Number(env.STAGING_SMTP_PORT || 465);
+  if (!env.STAGING_SMTP_HOST || !env.STAGING_SMTP_USER || !env.STAGING_SMTP_PASSWORD || !Number.isInteger(port) || port < 1 || port > 65535 || env.STAGING_SMTP_SANDBOX !== "1") {
+    throw new Error("A dedicated staging SMTP sandbox configuration is required.");
+  }
+  const recipients = parseStagingEmailAllowlist(env.STAGING_SMTP_ALLOWED_RECIPIENTS);
+  return { host: env.STAGING_SMTP_HOST, port, user: env.STAGING_SMTP_USER, recipients };
+}
+
+export function assertStagingTarget(env, { requireOperation = false } = {}) {
+  if (env.TWO_DEPLOYMENT_ENV !== "staging") throw new Error("Staging environment marker is required.");
+  if (requireOperation && env.ALLOW_STAGING_DATABASE_OPERATION !== "1") throw new Error("Explicit staging database operation flag is required.");
+  if (env.STAGING_DATABASE_CONFIRM !== "I_UNDERSTAND_THIS_IS_STAGING_ONLY") throw new Error("Explicit staging database confirmation is required.");
+  if (env.STAGING_DB_SSL !== "verify-full" || !env.STAGING_DB_CA_FILE) throw new Error("Staging PostgreSQL requires STAGING_DB_SSL=verify-full and a CA file.");
+
+  const host = env.STAGING_DB_HOST;
+  const portText = env.STAGING_DB_PORT;
+  const database = env.STAGING_DB_NAME;
+  if (typeof host !== "string" || !host || host !== host.trim() || /[\s/\\]/u.test(host) || isIP(host) ||
+      !/^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/u.test(host)) {
+    throw new Error("STAGING_DB_HOST must be a DNS hostname, not an IP address, URL, or host:port value.");
+  }
+  if (!/^[1-9]\d{0,4}$/u.test(portText ?? "") || Number(portText) > 65535) throw new Error("STAGING_DB_PORT is invalid.");
+  if (database !== STAGING_DB_NAME) throw new Error("Staging database name must be exactly two_stage.");
+  if (/^(?:localhost|127\.0\.0\.1|::1)$/iu.test(host)) throw new Error("Staging target must be an explicitly provisioned remote staging cluster.");
+
+  const target = { host, port: Number(portText), database };
+  const stagingTargets = parseTargetList(env.STAGING_DB_TARGETS, "STAGING_DB_TARGETS");
+  if (stagingTargets.length !== 1 || !sameTarget(stagingTargets[0], target)) throw new Error("STAGING_DB_TARGETS must contain only the exact staging target.");
+  const productionTargets = parseTargetList(env.PRODUCTION_DB_TARGETS, "PRODUCTION_DB_TARGETS");
+  if (productionTargets.some((item) => item.host.toLowerCase() === target.host.toLowerCase() || item.database === target.database)) {
+    throw new Error("Staging target conflicts with a known production host or database.");
+  }
+  return target;
+}
+
+function sameTarget(a, b) { return a.host === b.host && a.port === b.port && a.database === b.database; }
+
+export function assertStagingApplicationConfig(env) {
+  if (env.TWO_DEPLOYMENT_ENV !== "staging") return true;
+  if (["ALLOW_STAGING_DATABASE_OPERATION", "STAGING_DATABASE_CONFIRM", "ALLOW_STAGING_S3_PREFLIGHT", "STAGING_S3_PREFLIGHT_CONFIRM", "STAGING_S3_BUCKET_SCOPE_CONFIRM", "ALLOW_STAGING_S3_WRITE", "STAGING_S3_WRITE_CONFIRM", "TWO_STAGING_PREFLIGHT_DB_READONLY", "TWO_ENABLE_PG_INTEGRATION_TESTS", "TWO_ENABLE_S3_INTEGRATION_TESTS", "ALLOW_PRODUCTION_MIGRATION_ONCE", "ALLOW_PRODUCTION_MIGRATIONS"].some((name) => env[name])) {
+    throw new Error("One-time staging operator and integration-test flags must not be present in the running app.");
+  }
+  if (env.APP_URL !== STAGING_ORIGIN) throw new Error("Staging APP_URL must be the exact stage.only-two.ru origin.");
+  if (!env.DB_HOST || !env.DB_PORT || env.DB_HOST !== env.STAGING_DB_HOST || String(env.DB_PORT) !== env.STAGING_DB_PORT || env.DB_NAME !== STAGING_DB_NAME) {
+    throw new Error("Application PostgreSQL target does not match the explicitly approved staging target.");
+  }
+  const targetEnv = { ...env, STAGING_DATABASE_CONFIRM: "I_UNDERSTAND_THIS_IS_STAGING_ONLY", STAGING_DB_SSL: "verify-full" };
+  assertStagingTarget(targetEnv);
+  if (!env.DB_USER || !env.DB_PASSWORD) throw new Error("Staging runtime database credentials are required.");
+  if (!env.STAGING_DB_RUNTIME_ROLE || env.DB_USER !== env.STAGING_DB_RUNTIME_ROLE) throw new Error("DB_USER must be the dedicated staging runtime role.");
+  if (!env.STAGING_DB_MIGRATOR_ROLE || env.DB_USER === env.STAGING_DB_MIGRATOR_ROLE) throw new Error("Staging application cannot use the migration role.");
+  if (env.STAGING_DB_ADMIN_PASSWORD || env.STAGING_DB_MIGRATOR_PASSWORD || env.STAGING_DB_RUNTIME_PASSWORD) throw new Error("Provisioning and role-setup credentials must not be present in the running staging app.");
+
+  assertStagingS3Config(env);
+  assertStagingSmtpConfig(env);
+  if (!env.STAGING_ACCESS_USER || !env.STAGING_ACCESS_PASSWORD || Buffer.byteLength(env.STAGING_ACCESS_PASSWORD, "utf8") < 24) {
+    throw new Error("Staging access protection requires a user and a password of at least 24 bytes.");
+  }
+  if (typeof env.STORAGE_CLEANUP_SECRET !== "string" || Buffer.byteLength(env.STORAGE_CLEANUP_SECRET, "utf8") < 32) {
+    throw new Error("STORAGE_CLEANUP_SECRET must contain at least 32 bytes in the staging app environment.");
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/u.test(env.STAGING_ACCESS_USER)) throw new Error("STAGING_ACCESS_USER contains unsupported characters.");
+  return true;
+}
+
+export function assertAllowedStagingObjectKey(key) {
+  if (typeof key !== "string" || key.length > 256 || key.includes("..") || key.includes("\\") || key.startsWith("/")) return false;
+  return /^(?:pending\/)?(?:avatars|couples)\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/iu.test(key);
+}
+
+export function isStagingBasicAuthorizationAllowed(header, username, password) {
+  if (typeof header !== "string" || !username || !password) return false;
+  const match = /^Basic ([A-Za-z0-9+/]+={0,2})$/u.exec(header);
+  if (!match) return false;
+  const encoded = match[1];
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.toString("base64") !== encoded) return false;
+  const value = decoded.toString("utf8");
+  const separator = value.indexOf(":");
+  if (separator < 0) return false;
+  const receivedUser = Buffer.from(value.slice(0, separator), "utf8");
+  const receivedPassword = Buffer.from(value.slice(separator + 1), "utf8");
+  const expectedUser = Buffer.from(username, "utf8");
+  const expectedPassword = Buffer.from(password, "utf8");
+  const userMatches = receivedUser.length === expectedUser.length && timingSafeEqual(receivedUser, expectedUser);
+  const passwordMatches = receivedPassword.length === expectedPassword.length && timingSafeEqual(receivedPassword, expectedPassword);
+  return userMatches && passwordMatches;
+}
+
+export function isStagingCleanupRequestAuthorized(method, pathname, authorization, secret) {
+  if (method !== "POST" || pathname !== "/api/internal/storage-cleanup" || typeof secret !== "string" || Buffer.byteLength(secret, "utf8") < 32) return false;
+  if (typeof authorization !== "string") return false;
+  const match = /^Bearer ([^\s]+)$/u.exec(authorization);
+  if (!match) return false;
+  const received = Buffer.from(match[1], "utf8");
+  const expected = Buffer.from(secret, "utf8");
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+export function isStagingHealthCheckRequest(method, pathname) {
+  return pathname === "/api/health" && (method === "GET" || method === "HEAD");
+}

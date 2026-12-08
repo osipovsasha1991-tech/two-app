@@ -24,8 +24,8 @@ export async function GET() {
         headers: { "Cache-Control": "no-store" },
       }
     );
-  } catch (error) {
-    console.error("Session check error:", error);
+  } catch {
+    console.error("Session check failed.");
 
     return NextResponse.json(
       { error: "Не удалось проверить авторизацию" },

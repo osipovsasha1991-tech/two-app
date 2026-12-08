@@ -3,17 +3,21 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, createToken, hashToken } from "@/lib/auth";
 import { sendEmail } from "@/lib/mailer";
+import { createRegistrationAcknowledgement, logVerificationEmailFailure, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, isValidPassword, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
+import { readBoundedJson } from "@/lib/request-input.mjs";
+import { isStagingRecipientAllowed, parseStagingEmailAllowlist } from "@/lib/staging-config-core.mjs";
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   let client;
+  let clientReleased = false;
 
   try {
-    const body = await request.json();
+    const body = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте введённые данные." }, { status: 400 });
 
-    const email =
-      typeof body.email === "string"
-        ? body.email.trim().toLowerCase()
-        : "";
+    const email = normalizeEmail(typeof body.email === "string" ? body.email : "");
 
     const password =
       typeof body.password === "string" ? body.password : "";
@@ -22,17 +26,24 @@ export async function POST(request: Request) {
       typeof body.displayName === "string"
         ? body.displayName.trim()
         : "";
+    const next = safeInternalPath(new URL(request.url).searchParams.get("next"), "/setup");
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!isValidEmail(email)) {
       return NextResponse.json(
         { error: "Укажите корректный email" },
         { status: 400 }
       );
     }
 
-    if (password.length < 6 || password.length > 72) {
+    if (!(await consumeRequestRateLimit(request, "register", { globalLimit: 1000, ipLimit: 30, identity: email, identityLimit: 5, windowSeconds: 3600 }))) return jsonTooManyRequests();
+    if (process.env.TWO_DEPLOYMENT_ENV === "staging" &&
+        !isStagingRecipientAllowed(email, parseStagingEmailAllowlist(process.env.STAGING_SMTP_ALLOWED_RECIPIENTS))) {
+      return createRegistrationAcknowledgement();
+    }
+
+    if (!isValidPassword(password)) {
       return NextResponse.json(
-        { error: "Пароль должен содержать от 6 до 72 символов" },
+        { error: "Пароль должен содержать от 6 до 72 символов и не более 72 байт UTF-8" },
         { status: 400 }
       );
     }
@@ -60,6 +71,8 @@ export async function POST(request: Request) {
 
     const userId = userResult.rows[0].id;
 
+    await client.query("SELECT set_config('app.signup_user_id', $1, true)", [userId]);
+
     await client.query(
       `INSERT INTO profiles (user_id, display_name)
        VALUES ($1, $2)`,
@@ -75,8 +88,9 @@ export async function POST(request: Request) {
 
     await client.query("COMMIT");
 
-    const verificationUrl =
-      `${process.env.APP_URL}/api/auth/verify-email?token=${token}`;
+    const verificationUrl = new URL("/auth/verify-email", getApplicationOrigin());
+    verificationUrl.searchParams.set("token", token);
+    verificationUrl.searchParams.set("next", next);
 
     try {
       await sendEmail({
@@ -98,27 +112,15 @@ export async function POST(request: Request) {
         `,
       });
     } catch (emailError) {
-      console.error("Verification email error:", emailError);
-
-      return NextResponse.json(
-        {
-          success: true,
-          message: "Аккаунт создан, но письмо не отправлено. Попробуйте запросить письмо повторно.",
-        },
-        { status: 201 }
-      );
+      logVerificationEmailFailure(emailError);
+      return createRegistrationAcknowledgement();
     }
 
-    return NextResponse.json(
-      {
-        success: true,
-        message: "Аккаунт создан. Проверьте почту для подтверждения регистрации.",
-      },
-      { status: 201 }
-    );
+    return createRegistrationAcknowledgement();
   } catch (error: unknown) {
     if (client) {
-      await client.query("ROLLBACK").catch(() => {});
+      await rollbackAndReleaseClient(client);
+      clientReleased = true;
     }
 
     if (
@@ -127,19 +129,16 @@ export async function POST(request: Request) {
       "code" in error &&
       error.code === "23505"
     ) {
-      return NextResponse.json(
-        { error: "Этот email уже зарегистрирован" },
-        { status: 409 }
-      );
+      return createRegistrationAcknowledgement();
     }
 
-    console.error("Registration error:", error);
+    console.error("Registration request could not be completed.");
 
     return NextResponse.json(
       { error: "Не удалось создать аккаунт" },
       { status: 500 }
     );
   } finally {
-    client?.release();
+    if (client && !clientReleased) client.release();
   }
 }

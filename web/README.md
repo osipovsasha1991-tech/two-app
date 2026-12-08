@@ -1,36 +1,91 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# TWO
 
-## Getting Started
+TWO is a private shared space for two people. The application uses Next.js App Router, React, TypeScript, PostgreSQL, bcrypt password hashes, and SMTP email delivery.
 
-First, run the development server:
+## Requirements
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- Node.js 20.9 or newer
+- PostgreSQL with `pgcrypto` available
+- SMTP credentials for the existing Timeweb mail account
+- PostgreSQL CA certificate at `certs/root.crt`
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Local setup
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Install dependencies with `npm ci`.
+2. Copy `.env.example` to `.env.local` and set local PostgreSQL and SMTP values. Never commit `.env.local`.
+3. Set `APP_URL` to the public origin for the current environment. The same value is used for CSRF Origin checks and for verification, reset, and invite URLs. Production and test deployments must each use their own HTTPS origin.
+4. For a new, empty development database only, configure it in `NONPRODUCTION_DB_ALLOWLIST`, verify it is absent from `PRODUCTION_DB_TARGETS`, then set `ALLOW_NONPRODUCTION_DB_SCHEMA=1` and run `node scripts/apply-schema.mjs`. The script also requires a localhost database host and an empty public schema.
+5. For an existing **non-production** database, configure exact `PRODUCTION_DB_TARGETS` and `NONPRODUCTION_DB_ALLOWLIST` JSON arrays of `{ "host", "port", "database" }` objects, then run `ALLOW_NONPRODUCTION_DB_MIGRATIONS=1 npm run db:migrate` (PowerShell: `$env:ALLOW_NONPRODUCTION_DB_MIGRATIONS='1'; npm run db:migrate`). The runner checks actual `DB_HOST`/`DB_PORT`/`DB_NAME`, denies configured production targets, and requires an exact allowlist match plus the explicit flag. Missing or ambiguous target configuration blocks execution.
+6. Run `npm run dev` and open <http://localhost:3000>.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Environment variables
 
-## Learn More
+| Variable | Purpose |
+| --- | --- |
+| `APP_URL` | Public origin for the current environment; used for CSRF checks and generated links |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | PostgreSQL connection |
+| `PRODUCTION_DB_TARGETS` | Required JSON list of known production `{ "host", "port", "database" }` targets, kept in deployment configuration |
+| `NONPRODUCTION_DB_ALLOWLIST` | Exact JSON list of database targets permitted for manual migration/schema checks |
+| `TRUST_PROXY_IP_HEADER` | Optional. Only `x-real-ip` is recognized, and only after confirming the trusted proxy overwrites it |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | SMTP mail delivery |
 
-To learn more about Next.js, take a look at the following resources:
+Values belong in `.env.local` or the deployment environment. The example file contains placeholders only.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Database changes
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+SQL migrations live in `database/migrations/`, ordered by filename and recorded in `schema_migrations`. They are manual and are not run when the app starts. Review each migration and verify the database target before running a manual command. `npm run db:migrate` and `npm run db:check` are non-production-only; `db:check` also requires `ALLOW_NONPRODUCTION_DB_CHECK=1`. Use only the separately guarded production queue documented below for an approved production migration.
 
-## Deploy on Vercel
+The single-migration command `npm run db:migrate:production-once` remains restricted to `2026120701_invites_rate_limits.sql`. It requires `ALLOW_PRODUCTION_MIGRATION_ONCE=1` from the invoking process and an exact `DB_HOST`/`DB_PORT`/`DB_NAME` match with `ONE_TIME_PRODUCTION_DB_HOST`/`ONE_TIME_PRODUCTION_DB_PORT`/`ONE_TIME_PRODUCTION_DB_NAME` and an entry in `PRODUCTION_DB_TARGETS`; it rejects targets in `NONPRODUCTION_DB_ALLOWLIST`.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+For a manually approved full production migration queue, first review every file in `database/migrations/` and confirm the exact host, port, and database name. Then set `PRODUCTION_MIGRATIONS_DB_HOST`, `PRODUCTION_MIGRATIONS_DB_PORT`, `PRODUCTION_MIGRATIONS_DB_NAME` to that approved target and invoke `ALLOW_PRODUCTION_MIGRATIONS=1 npm run db:migrate:production` (PowerShell: `$env:ALLOW_PRODUCTION_MIGRATIONS='1'; npm run db:migrate:production`). The runner also requires an exact match with `DB_HOST`/`DB_PORT`/`DB_NAME` and `PRODUCTION_DB_TARGETS`, and refuses any target present in `NONPRODUCTION_DB_ALLOWLIST`. It prints the ordered migration filenames before connecting; recorded versions are skipped. Each new version runs in its own transaction under the shared advisory lock, with the SQL and journal insert committed atomically. On failure it rolls back that version and stops the queue. The production flag is accepted only from the invoking process; never put it in `.env.local` or persistent Timeweb settings.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The current queue contains `2026120701_invites_rate_limits.sql`. It adds `couple_invites.link_token_hash` only if absent, preserves an existing compatible unique index, creates `rate_limits` if needed, and replaces the member-limit function/trigger so both inserts and couple changes are checked. It does not update or delete existing application rows. Review the migration SQL itself before every production run.
+
+The queue also contains `2026120801_couple_entries.sql`. It creates couple-scoped storage and indexes for plans, dated text memories, collection items, notes, goals, and habits. It does not remove existing data.
+
+The queue also contains `2026120802_couple_photos.sql`. It adds `profiles.avatar_key` and a private photo metadata table with MIME/size constraints, couple/event references, and indexes. It depends on `2026120801_couple_entries.sql`; it does not delete or update existing rows. Neither migration is run automatically by build, start, or deployment.
+
+Both production commands are manual-only. They are not invoked by build, start, or deployment scripts. The full queue command discovers SQL files itself; command-line arguments cannot select a migration or provide SQL.
+
+Browser POST requests are checked against the configured `APP_URL` origin. In production, the only additional accepted origin is the explicitly owned apex/www sibling of `only-two.ru`; test environments accept only their own `APP_URL`. The application does not use `Host`, `Forwarded`, or `X-Forwarded-*` headers to decide whether a browser request is same-origin. Use `APP_URL=https://only-two.ru` as the canonical public URL so generated email and invite links stay on the apex domain. IP-based rate-limit buckets are optional: they are applied only when `TRUST_PROXY_IP_HEADER=x-real-ip` and the request contains one valid IP address. If that setting is absent or the header is invalid, both the IP bucket and per-IP identity bucket are skipped; shared per-route limits remain active. Identity limits stay scoped to IP when one is available, so the app does not let requests containing only a known email lock that account out. No alternate header or synthetic IP is used. Configure `TRUST_PROXY_IP_HEADER` only after confirming the Timeweb edge overwrites client-supplied `X-Real-IP`.
+
+The private space supports shared plans, dated text memories, a link collection, notes, goals, habits, photo captions/dates/events, profile names and avatars, pair invite replacement/revocation, and safe departure. If the owner leaves a two-member space, ownership transfers to the remaining member and shared data stays in place. A solo space can be deleted only after an explicit confirmation. Password changes are available in the “Мы” section and invalidate other sessions. The day counter measures the age of the TWO space, not a user-provided relationship date.
+
+Photo upload uses the AWS S3 SDK against a private S3-compatible bucket. The server issues a five-minute signed POST with a 10 MiB cap and exact content type. Completion reads a bounded, ETag-pinned snapshot, fully decodes it, checks the actual image format, dimensions and pixel count, rejects animation, strips metadata by re-encoding, and stores the normalized bytes at a server-generated private key. Reads are authorized against current pair membership and return short-lived signed URLs; no private image is stored in PostgreSQL. Production config uses `S3_ENDPOINT=https://s3.twcstorage.ru`, `S3_REGION=ru-1`, `S3_BUCKET=two-photos`, and production credentials. Staging uses only `STAGING_S3_*`, fixed to the private `two-test-integration` bucket. Timeweb's primary S3 user has access to every bucket; use a dedicated additional S3 user with Read/Write only on the test bucket and No access to `two-photos` and all other buckets. Code pins staging requests to the test bucket but cannot prove provider-side IAM isolation; the owner must verify bucket rights in Timeweb. Configure exact-origin bucket CORS and lifecycle expiration for abandoned `pending/` objects. Without storage values, upload APIs return a service-unavailable response rather than using mock storage.
+
+Object deletion uses the `object_storage_deletions` transactional outbox introduced by `2026120803_storage_deletion_outbox.sql`. A metadata change and its cleanup task commit together; the request attempts a small cleanup batch immediately, while failed tasks remain queued with bounded exponential retry delays. Schedule an authenticated empty `POST /api/internal/storage-cleanup` periodically using a trusted scheduler. Set `STORAGE_CLEANUP_SECRET` to a random secret of at least 32 bytes and pass it only as a Bearer token from that scheduler; never expose it to browser code. The worker locks a bounded batch with `SKIP LOCKED`, deletes objects idempotently, and removes queue rows only after S3 confirms deletion. Keep a separate bucket lifecycle rule for expired `pending/` uploads; the outbox does not infer that staging objects are unused.
+
+The service worker caches only immutable Next static assets, the public icon/manifest, and a generic offline page. It never caches API responses or navigations/private user data. Offline mode explains that personal data needs a connection. A waiting worker prompts the user before activation. Android/iOS installation still needs a real-device browser check after deployment over HTTPS; this workspace cannot emulate device install UX.
+
+The public landing page uses Russian metadata, Open Graph/Twitter cards, a canonical URL, and the PWA manifest. The `/auth`, `/setup`, `/space`, and invite routes are marked `noindex`. Production responses add nosniff, clickjacking/referrer/permissions protections, HSTS, and a same-origin Content Security Policy. The CSP keeps inline scripts/styles enabled for the current Next.js output; review it again if rendering or external assets change.
+
+## Staging deployment engine
+
+The staging app is separate at `https://stage.only-two.ru`, fixed to PostgreSQL `two_stage` and the private S3 bucket `two-test-integration`. The disposable integration database remains `default_db`; do not run integration fixtures against staging. Manual `db:staging:*` commands require `TWO_DEPLOYMENT_ENV=staging`, exact target lists, `STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY`, `ALLOW_STAGING_DATABASE_OPERATION=1`, and a CA file with `STAGING_DB_SSL=verify-full`. They never load `.env.local` and accept no target names or SQL through CLI arguments.
+
+Before `db:staging:init`, the owner provisions separate non-bypass admin, migration, and runtime roles. The initializer applies `database/schema.sql` only to an empty public schema, records a SHA-256 baseline marker in a private metadata schema, applies the fixed migration queue in order under the shared advisory lock, and resumes from `schema_migrations`. It grants runtime DML and sequence access but removes schema creation and migration-journal access; runtime must not own tables, have `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, or membership in migration roles. `db:staging:diagnose`, `db:staging:connection`, `db:staging:permissions`, `db:staging:state`, `db:staging:schema`, and `db:staging:rls` are separately guarded, read-only checks. These commands were not run against a database in this work.
+
+At runtime staging requires exact `APP_URL`, staging-only PostgreSQL/S3/SMTP variable namespaces, `STAGING_SMTP_SANDBOX=1`, a JSON recipient allowlist, and a Basic Auth gate. Registration is limited to allowed test mailboxes; the mailer refuses other recipients before transport. Staging responses carry noindex headers and `/robots.txt` disallows crawling. Run `scripts/check-staging-s3.ps1` for the operator preflight: it performs only `HeadBucket` against `two-photos` to require HTTP 403, never requests production objects, and pins every write to `two-test-integration` after separate panel-rights and write confirmations. A visible `ListBuckets` name is a documented WARN for closed staging, not proof of isolation; the operator must confirm in Timeweb that the staging user has no read/write access to other buckets. Provider-side permissions and the SMTP sandbox still require owner verification in their consoles.
+
+Run `npm.cmd run staging:preflight` for one redacted PASS/FAIL/BLOCKED report. It performs local checks only by default; `TWO_STAGING_PREFLIGHT_DB_READONLY=1` opts into SELECT-only staging PostgreSQL checks for that process. The command never applies migrations, writes to PostgreSQL, or contacts S3/SMTP. Any BLOCKED result requires owner/provider verification before staging deployment.
+
+`database/schema.sql` is the baseline for a new empty development database. It is not a production migration mechanism.
+
+## PostgreSQL integration tests
+
+`npm test` includes integration test files but skips PostgreSQL and S3 tests by default. The PostgreSQL suite uses only explicitly supplied `TWO_TEST_DB_*` values; it never loads `.env.local` or falls back to application `DB_*`. It requires an exact `TWO_TEST_DB_ALLOWLIST`, a production target list, and the explicit disposable-database confirmation. On an empty test database it bootstraps a test-only pre-migration schema, then applies every migration in sorted order under the shared advisory lock. It exercises pair isolation with RLS, concurrent invitation redemption, capacity enforcement and transactional-outbox retries. Use `npm run test:integration:postgres` only against a disposable non-production database. No separate test database was provided, so this suite has not been run.
+
+The S3 suite requires a separate private bucket named `two-test-*`, an exact `TWO_TEST_S3_ALLOWLIST` entry, and `TWO_TEST_S3_*` credentials. It writes only a generated test image under a random integration key, checks read/replace/delete and anonymous access denial, and cleans up the object. It never uses the production bucket or reads user photos. Run `npm run test:integration:s3` only against that dedicated test bucket. No test bucket was provided, so this suite has not been run. Temporary deletion errors and outbox retry scheduling are exercised by the PostgreSQL test using a failing storage adapter; real provider-side transient behavior still needs a controlled test bucket check.
+
+For local API smoke checks, start the app against the disposable test environment, set `TWO_TEST_APP_URL` to a localhost URL, and set `TWO_ENABLE_API_SMOKE_TESTS=1` only for `npm run test:integration`. The checks send requests without a session and verify CSRF and authentication boundaries; they never create accounts or write database data.
+
+## Checks
+
+- `npm run build` — Next.js production build
+- `npx tsc --noEmit` — TypeScript check
+- `npm run lint` — ESLint
+- `npm test` — unit/security tests plus an opt-in PostgreSQL integration test (skipped by default)
+
+The normal test suite does not connect to a database or send email. End-to-end account flows still need a dedicated non-production database and SMTP test setup.
+
+See [docs/staging-timeweb.md](docs/staging-timeweb.md) for the staging deployment sequence, owner actions, and rollback plan. See [docs/operations.md](docs/operations.md) for Timeweb environment setup, private S3 and CORS guidance, scheduled outbox cleanup, deployment checks, and recovery steps.

@@ -1,0 +1,107 @@
+import { readFile, readdir } from "node:fs/promises";
+import path from "node:path";
+import { Pool } from "pg";
+import {
+  checkStagingConnection,
+  checkStagingDatabaseState,
+  checkStagingPermissions,
+  checkStagingRls,
+  checkStagingSchema,
+  createStagingPoolConfig,
+  formatStagingDatabaseDiagnostic,
+  initializeStagingDatabase,
+} from "./staging-db-core.mjs";
+import { assertStagingTarget } from "../src/lib/staging-config-core.mjs";
+import { runStagingConnectionDiagnostics } from "./staging-connection-diagnostics.mjs";
+
+const modes = new Set(["connection", "diagnose", "permissions", "state", "init", "schema", "rls"]);
+const [mode, ...extra] = process.argv.slice(2);
+if (!modes.has(mode) || extra.length) {
+  console.error("[CONFIGURATION] Use one fixed staging database command mode; arguments cannot contain SQL or a target.");
+  process.exitCode = 1;
+} else {
+  await runStagingDatabaseMode(mode);
+}
+
+async function runStagingDatabaseMode(selectedMode) {
+  const env = process.env;
+  let phase = "guard";
+  let target;
+  let adminPool;
+  let migrationPool;
+  let runtimePool;
+  let client;
+  let destroyClient = false;
+  let transactionOpen = false;
+
+  try {
+    if (selectedMode === "diagnose") {
+      console.warn("WARNING: running guarded, staging-only connection diagnostics; no production target is permitted.");
+      const result = await runStagingConnectionDiagnostics({ env });
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+
+    target = assertStagingTarget(env, { requireOperation: true });
+    phase = "configuration";
+    const caPath = path.resolve(process.cwd(), env.STAGING_DB_CA_FILE || "");
+    const certDirectory = path.resolve(process.cwd(), "certs") + path.sep;
+    if (!caPath.startsWith(certDirectory)) throw new Error("Invalid staging CA path.");
+    env.STAGING_DB_CA_CONTENT = await readFile(caPath, "utf8");
+
+    console.warn(`WARNING: staging-only PostgreSQL operation '${selectedMode}' for database ${target.database}; no production target is permitted.`);
+    const pool = (role) => new Pool(createStagingPoolConfig(env, role));
+
+    if (selectedMode === "init") {
+      adminPool = pool("admin");
+      migrationPool = pool("migrator");
+      const schemaSql = await readFile(path.resolve(process.cwd(), "database", "schema.sql"), "utf8");
+      const migrationsDirectory = path.resolve(process.cwd(), "database", "migrations");
+      const names = (await readdir(migrationsDirectory)).filter((name) => name.endsWith(".sql")).sort();
+      const migrations = await Promise.all(names.map(async (version) => ({
+        version,
+        sql: await readFile(path.join(migrationsDirectory, version), "utf8"),
+      })));
+      phase = "connection";
+      const result = await initializeStagingDatabase({ adminPool, migrationPool, env, schemaSql, migrations });
+      console.log(`Staging initialization complete for ${result.target}.`);
+      for (const outcome of result.outcomes) console.log(`${outcome.status}: ${outcome.version}`);
+      return;
+    }
+
+    runtimePool = pool("runtime");
+    phase = "connection";
+    client = await runtimePool.connect();
+    phase = "internal";
+    await client.query("BEGIN READ ONLY");
+    transactionOpen = true;
+    const runtime = env.STAGING_DB_RUNTIME_ROLE;
+    const migration = env.STAGING_DB_MIGRATOR_ROLE;
+    if (selectedMode === "connection") console.log(JSON.stringify(await checkStagingConnection(client, target, runtime)));
+    else if (selectedMode === "permissions") console.log(JSON.stringify(await checkStagingPermissions(client, target, runtime, migration)));
+    else if (selectedMode === "state") console.log(JSON.stringify(await checkStagingDatabaseState(client, target, runtime)));
+    else if (selectedMode === "schema") console.log(JSON.stringify(await checkStagingSchema(client, target, runtime, migration)));
+    else console.log(JSON.stringify(await checkStagingRls(client, target, runtime, migration)));
+    await client.query("ROLLBACK");
+    transactionOpen = false;
+  } catch (error) {
+    if (client && transactionOpen) {
+      try { await client.query("ROLLBACK"); }
+      catch { destroyClient = true; }
+    }
+    console.error(formatStagingDatabaseDiagnostic(error, phase));
+    process.exitCode = 1;
+  } finally {
+    if (client) client.release(destroyClient);
+    for (const connectionPool of [runtimePool, migrationPool, adminPool]) {
+      if (connectionPool) {
+        try { await connectionPool.end(); }
+        catch {
+          if (!process.exitCode) console.error("[CONNECTION] Could not close a staging PostgreSQL pool cleanly.");
+          process.exitCode = 1;
+        }
+      }
+    }
+    delete env.STAGING_DB_CA_CONTENT;
+  }
+}

@@ -3,8 +3,12 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { hashToken } from "@/lib/auth";
+import { rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import { readBoundedJson } from "@/lib/request-input.mjs";
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   const user = await getCurrentUser();
 
   if (!user) {
@@ -15,65 +19,98 @@ export async function POST(request: Request) {
   }
 
   let code = "";
+  let token = "";
 
   try {
-    const body = await request.json();
+    const body = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Приглашение не указано." }, { status: 400 });
+
     code =
       typeof body.code === "string"
         ? body.code.trim().toUpperCase()
         : "";
+
+    token =
+      typeof body.token === "string"
+        ? body.token.trim()
+        : "";
   } catch {
     return NextResponse.json(
-      { error: "Введите код приглашения." },
+      { error: "Приглашение не указано." },
       { status: 400 }
     );
   }
 
-  if (!/^[A-F0-9]{12}$/.test(code)) {
+  const usingCode = Boolean(code);
+  const usingToken = Boolean(token);
+
+  if (usingCode === usingToken) {
+    return NextResponse.json(
+      { error: "Укажите код или ссылку приглашения." },
+      { status: 400 }
+    );
+  }
+
+  if (usingCode && !/^[A-F0-9]{12}$/.test(code)) {
     return NextResponse.json(
       { error: "Неверный формат кода приглашения." },
       { status: 400 }
     );
   }
 
-  const client = await db.connect();
+  if (usingToken && !/^[a-f0-9]{64}$/.test(token)) {
+    return NextResponse.json(
+      { error: "Неверный формат ссылки приглашения." },
+      { status: 400 }
+    );
+  }
+
+  const invitationHash = hashToken(usingCode ? code : token);
+  if (!(await consumeRateLimit("invite-use:global", 10000, 3600)) || !(await consumeRateLimit(`invite:${invitationHash}`, 10, 3600))) return jsonTooManyRequests();
+  const invitationColumn = usingCode
+    ? "code_hash"
+    : "link_token_hash";
+
+  let client;
+  let clientReleased = false;
 
   try {
+    client = await db.connect();
     await client.query("BEGIN");
 
-    // Сначала находим пространство по коду.
+    await client.query("SELECT set_config('app.invitation_hash', $1, true)", [invitationHash]);
+
     const initialInvite = await client.query(
       `SELECT couple_id
        FROM couple_invites
-       WHERE code_hash = $1
+       WHERE ${invitationColumn} = $1
          AND expires_at > NOW()
          AND redeemed_at IS NULL
        LIMIT 1`,
-      [hashToken(code)]
+      [invitationHash]
     );
 
     if (initialInvite.rows.length === 0) {
       await client.query("ROLLBACK");
+
       return NextResponse.json(
-        { error: "Код приглашения недействителен или устарел." },
+        { error: "Приглашение недействительно, уже использовано или устарело." },
         { status: 404 }
       );
     }
 
     const coupleId = initialInvite.rows[0].couple_id;
 
-    // Блокировка пространства не позволяет двум запросам
-    // одновременно добавить третьего участника.
-    await client.query(
-      "SELECT id FROM couples WHERE id = $1 FOR UPDATE",
-      [coupleId]
-    );
+    await client.query("SELECT set_config('app.couple_id', $1, true)", [coupleId]);
 
-    // Блокируем аккаунт и проверяем, не состоит ли пользователь
-    // уже в другом пространстве.
+    // Keep lock order consistent with pair creation and departure: user first, then couple.
     await client.query(
       "SELECT id FROM users WHERE id = $1 FOR UPDATE",
       [user.id]
+    );
+    await client.query(
+      "SELECT id FROM couples WHERE id = $1 FOR UPDATE",
+      [coupleId]
     );
 
     const existingMembership = await client.query(
@@ -83,26 +120,29 @@ export async function POST(request: Request) {
 
     if (existingMembership.rows.length > 0) {
       await client.query("ROLLBACK");
+
       return NextResponse.json(
-        { error: "Вы уже состоите в общем пространстве TWO." },
+        { error: existingMembership.rows[0].couple_id === coupleId
+          ? "Вы уже состоите в этом пространстве TWO."
+          : "Вы уже состоите в другом пространстве TWO." },
         { status: 409 }
       );
     }
 
-    // Повторно проверяем приглашение после блокировки пространства.
     const invite = await client.query(
       `SELECT id
        FROM couple_invites
-       WHERE code_hash = $1
+       WHERE ${invitationColumn} = $1
          AND couple_id = $2
          AND expires_at > NOW()
          AND redeemed_at IS NULL
        FOR UPDATE`,
-      [hashToken(code), coupleId]
+      [invitationHash, coupleId]
     );
 
     if (invite.rows.length === 0) {
       await client.query("ROLLBACK");
+
       return NextResponse.json(
         { error: "Приглашение уже использовано или недействительно." },
         { status: 404 }
@@ -116,6 +156,7 @@ export async function POST(request: Request) {
 
     if (members.rows.length >= 2) {
       await client.query("ROLLBACK");
+
       return NextResponse.json(
         { error: "В этом пространстве уже два участника." },
         { status: 409 }
@@ -142,15 +183,18 @@ export async function POST(request: Request) {
       success: true,
       message: "Вы присоединились к общему пространству TWO.",
     });
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    console.error("Join couple error:", error);
+  } catch {
+    if (client) {
+      await rollbackAndReleaseClient(client);
+      clientReleased = true;
+    }
+    console.error("Joining couple space failed.");
 
     return NextResponse.json(
       { error: "Не удалось присоединиться к пространству." },
       { status: 500 }
     );
   } finally {
-    client.release();
+    if (client && !clientReleased) client.release();
   }
 }

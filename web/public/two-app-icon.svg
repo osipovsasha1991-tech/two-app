@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#29483a"/>
+  <path d="M256 142c-39-45-111-21-111 39 0 71 111 146 111 146s111-75 111-146c0-60-72-84-111-39Z" fill="none" stroke="#d5bb78" stroke-linecap="round" stroke-linejoin="round" stroke-width="18"/>
+  <text x="256" y="410" fill="#f7f5ef" font-family="Georgia,serif" font-size="62" letter-spacing="7" text-anchor="middle">TWO</text>
+</svg>

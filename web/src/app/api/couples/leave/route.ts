@@ -1,0 +1,94 @@
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getCurrentUser } from "@/lib/session";
+import { planCoupleDeparture, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import { enqueueObjectDeletions, processObjectDeletionQueue } from "@/lib/storage-cleanup";
+import { readBoundedJson } from "@/lib/request-input.mjs";
+
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
+  if (!(await consumeRateLimit(`couple-leave:user:${user.id}`, 3, 3600))) return jsonTooManyRequests();
+
+  let confirmSoloDeletion = false;
+  try {
+    const body: unknown = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте подтверждение выхода." }, { status: 400 });
+    const value = (body as Record<string, unknown>).confirmSoloSpaceDeletion;
+    if (value !== undefined && typeof value !== "boolean") return NextResponse.json({ error: "Проверьте подтверждение выхода." }, { status: 400 });
+    confirmSoloDeletion = value === true;
+  } catch {
+    return NextResponse.json({ error: "Подтвердите выход из пространства." }, { status: 400 });
+  }
+
+  let client;
+  let clientReleased = false;
+  try {
+    client = await db.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [user.id]);
+
+    const membership = await client.query(
+      "SELECT couple_id FROM couple_members WHERE user_id = $1",
+      [user.id]
+    );
+    if (!membership.rows[0]) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Вы уже не состоите в пространстве." }, { status: 409 });
+    }
+    const coupleId = membership.rows[0].couple_id;
+
+    // Lock the parent first, then all memberships in a stable order. Never hold one
+    // member row while waiting for the couple lock; concurrent exits could deadlock.
+    await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
+    const memberResult = await client.query(
+      "SELECT user_id, role FROM couple_members WHERE couple_id = $1 ORDER BY user_id FOR UPDATE",
+      [coupleId]
+    );
+    const departure = planCoupleDeparture(memberResult.rows, user.id, confirmSoloDeletion);
+
+    if (departure.kind === "confirm-solo-deletion") {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Это единственный участник. Повторите запрос после явного подтверждения удаления пространства и всех его записей." }, { status: 409 });
+    }
+    if (departure.kind === "invalid-membership") {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Состав пространства некорректен. Обратитесь в поддержку." }, { status: 409 });
+    }
+    if (departure.kind === "not-a-member") {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Вы уже не состоите в пространстве." }, { status: 409 });
+    }
+
+    await client.query("DELETE FROM couple_invites WHERE couple_id = $1", [coupleId]);
+    if (departure.kind === "delete-solo-space") {
+      const photoKeys = await client.query("SELECT object_key FROM couple_photos WHERE couple_id = $1", [coupleId]);
+      await enqueueObjectDeletions(client, photoKeys.rows.map((row) => row.object_key as string));
+      await client.query("DELETE FROM couples WHERE id = $1", [coupleId]);
+      await client.query("COMMIT");
+      await processObjectDeletionQueue(10).catch(() => undefined);
+      return NextResponse.json({ success: true, spaceDeleted: true, message: "Пространство и его записи удалены." }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (departure.newOwnerId) {
+      await client.query(
+        "UPDATE couple_members SET role = 'owner' WHERE couple_id = $1 AND user_id = $2",
+        [coupleId, departure.newOwnerId]
+      );
+    }
+    await client.query("DELETE FROM couple_members WHERE couple_id = $1 AND user_id = $2", [coupleId, user.id]);
+    await client.query("COMMIT");
+    return NextResponse.json({ success: true, spaceDeleted: false, ownershipTransferred: Boolean(departure.newOwnerId), message: "Вы вышли из пространства. Оно и общие записи остались второму участнику." }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    if (client) {
+      await rollbackAndReleaseClient(client);
+      clientReleased = true;
+    }
+    console.error("Leaving couple space failed.");
+    return NextResponse.json({ error: "Не удалось выйти из пространства." }, { status: 500 });
+  } finally {
+    if (client && !clientReleased) client.release();
+  }
+}

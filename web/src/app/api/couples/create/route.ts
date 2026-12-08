@@ -2,8 +2,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { createCoupleInvite } from "@/lib/couples";
+import { rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import { readBoundedJson } from "@/lib/request-input.mjs";
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   const user = await getCurrentUser();
 
   if (!user) {
@@ -12,18 +17,12 @@ export async function POST(request: Request) {
       { status: 401 }
     );
   }
+  if (!(await consumeRateLimit(`space-create:${user.id}`, 5, 3600))) return jsonTooManyRequests();
 
+  const body = await readBoundedJson(request, 16 * 1024);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте название пространства." }, { status: 400 });
   let name = "Наш TWO";
-
-  try {
-    const body = await request.json();
-
-    if (typeof body.name === "string") {
-      name = body.name.trim() || "Наш TWO";
-    }
-  } catch {
-    // Если тело запроса пустое, используем название по умолчанию.
-  }
+  if ("name" in body && typeof body.name === "string") name = body.name.trim() || "Наш TWO";
 
   if (name.length > 60) {
     return NextResponse.json(
@@ -32,9 +31,11 @@ export async function POST(request: Request) {
     );
   }
 
-  const client = await db.connect();
+  let client;
+  let clientReleased = false;
 
   try {
+    client = await db.connect();
     await client.query("BEGIN");
 
     // Блокируем пользователя, чтобы параллельные запросы
@@ -76,24 +77,31 @@ export async function POST(request: Request) {
       [couple.id, user.id]
     );
 
+    // Keep creation and the first usable invitation in one transaction.
+    const invite = await createCoupleInvite(client, couple.id, user.id);
+
     await client.query("COMMIT");
 
     return NextResponse.json(
       {
         success: true,
         couple,
+        invite,
       },
       { status: 201 }
     );
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    console.error("Create couple error:", error);
+  } catch {
+    if (client) {
+      await rollbackAndReleaseClient(client);
+      clientReleased = true;
+    }
+    console.error("Couple space creation failed.");
 
     return NextResponse.json(
       { error: "Не удалось создать общее пространство." },
       { status: 500 }
     );
   } finally {
-    client.release();
+    if (client && !clientReleased) client.release();
   }
 }

@@ -8,6 +8,7 @@ type ApiResponse = {
   error?: string;
   couple?: { id: string; name: string } | null;
   code?: string;
+  invite?: { code: string; link: string; expiresInDays: number };
 };
 
 export default function SetupPage() {
@@ -18,6 +19,8 @@ export default function SetupPage() {
   const [coupleName, setCoupleName] = useState("Наш TWO");
   const [inviteCode, setInviteCode] = useState("");
   const [createdCode, setCreatedCode] = useState("");
+  const [createdLink, setCreatedLink] = useState("");
+  const [createdName, setCreatedName] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -83,23 +86,15 @@ export default function SetupPage() {
       const createData: ApiResponse = await createResponse.json();
 
       if (!createResponse.ok) {
-        throw new Error(createData.error || "Не удалось создать пространство.");
-      }
-
-      const inviteResponse = await fetch("/api/couples/invite", {
-        method: "POST",
-      });
-
-      const inviteData: ApiResponse = await inviteResponse.json();
-
-      if (!inviteResponse.ok || !inviteData.code) {
         throw new Error(
-          inviteData.error ||
-            "Пространство создано, но приглашение не удалось создать."
+          createData.error || "Не удалось создать пространство."
         );
       }
 
-      setCreatedCode(inviteData.code);
+      if (!createData.invite) throw new Error("Приглашение не было создано.");
+      setCreatedName(createData.couple?.name || "Наш TWO");
+      setCreatedCode(createData.invite.code);
+      setCreatedLink(createData.invite.link);
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -127,7 +122,9 @@ export default function SetupPage() {
       const data: ApiResponse = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Не удалось принять приглашение.");
+        throw new Error(
+          data.error || "Не удалось принять приглашение."
+        );
       }
 
       router.replace("/space");
@@ -154,6 +151,15 @@ export default function SetupPage() {
     }
   }
 
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(createdLink);
+      setMessage("Ссылка скопирована. Отправьте её партнёру.");
+    } catch {
+      setMessage("Не удалось скопировать ссылку. Выделите её и скопируйте вручную.");
+    }
+  }
+
   if (checkingAuth) {
     return (
       <main className="min-h-screen bg-[#F7F5EF] flex items-center justify-center px-6 text-[#263B32]">
@@ -176,6 +182,7 @@ export default function SetupPage() {
             <h1 className="font-serif text-4xl">
               Ваш мир создан
             </h1>
+            <p className="mt-3 text-sm text-[#77776F]">{createdName}</p>
 
             <p className="mt-3 text-sm text-[#77776F]">
               Теперь пригласите партнёра, чтобы быть вместе в одном пространстве.
@@ -194,10 +201,15 @@ export default function SetupPage() {
             <button
               type="button"
               onClick={copyCode}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white hover:bg-[#20392E]"
+              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E]"
             >
               Скопировать код
             </button>
+
+            <p className="mt-6 text-left text-sm text-[#77776F]">Персональная ссылка действует 7 дней</p>
+            <div className="my-2 break-all rounded-xl bg-[#F4F2EC] p-4 text-left text-sm">{createdLink}</div>
+            <button type="button" onClick={copyLink} className="w-full rounded-xl border border-[#29483A] py-3.5 text-sm font-medium text-[#29483A] hover:bg-[#F4F2EC]">Скопировать ссылку</button>
+            <p className="mt-4 text-xs leading-relaxed text-[#8A8981]">Партнёр должен создать аккаунт, подтвердить email и открыть эту ссылку либо ввести код приглашения.</p>
 
             <p className="mt-4 text-xs leading-relaxed text-[#8A8981]">
               Отправь этот код партнёру. Ему нужно зарегистрироваться
@@ -248,7 +260,7 @@ export default function SetupPage() {
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
                 mode === "create"
-                  ? "bg-white shadow-sm"
+                  ? "bg-white text-[#263B32] shadow-sm"
                   : "text-[#77776F]"
               }`}
             >
@@ -263,7 +275,7 @@ export default function SetupPage() {
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
                 mode === "join"
-                  ? "bg-white shadow-sm"
+                  ? "bg-white text-[#263B32] shadow-sm"
                   : "text-[#77776F]"
               }`}
             >
@@ -289,7 +301,7 @@ export default function SetupPage() {
                 type="button"
                 onClick={handleCreate}
                 disabled={loading}
-                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white hover:bg-[#20392E] disabled:opacity-50"
+                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E] disabled:opacity-50"
               >
                 {loading ? "Создаём..." : "Создать пространство"}
               </button>
@@ -313,7 +325,7 @@ export default function SetupPage() {
                 type="button"
                 onClick={handleJoin}
                 disabled={loading || !inviteCode.trim()}
-                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white hover:bg-[#20392E] disabled:opacity-50"
+                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E] disabled:opacity-50"
               >
                 {loading ? "Подключаем..." : "Присоединиться"}
               </button>

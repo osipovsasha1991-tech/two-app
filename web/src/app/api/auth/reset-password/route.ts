@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, hashToken } from "@/lib/auth";
+import { rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
+import { consumeRateLimit, isSameOriginRequest, isValidPassword, jsonTooManyRequests } from "@/lib/security";
+import { readBoundedJson } from "@/lib/request-input.mjs";
 
 export async function POST(request: Request) {
-  const client = await db.connect();
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  let client;
+  let clientReleased = false;
 
   try {
-    const body = await request.json();
+    const body = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте ссылку и новый пароль." }, { status: 400 });
 
     const token =
       typeof body.token === "string" ? body.token : "";
@@ -20,10 +26,11 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (!(await consumeRateLimit("password-reset:global", 1000, 3600)) || !(await consumeRateLimit(`password-reset:${hashToken(token)}`, 5, 3600))) return jsonTooManyRequests();
 
-    if (password.length < 10 || password.length > 72) {
+    if (!isValidPassword(password)) {
       return NextResponse.json(
-        { error: "Пароль должен содержать от 10 до 72 символов" },
+        { error: "Пароль должен содержать от 6 до 72 символов и не более 72 байт UTF-8" },
         { status: 400 }
       );
     }
@@ -31,6 +38,7 @@ export async function POST(request: Request) {
     const passwordHash = await hashPassword(password);
     const tokenHash = hashToken(token);
 
+    client = await db.connect();
     await client.query("BEGIN");
 
     const result = await client.query(
@@ -74,6 +82,7 @@ export async function POST(request: Request) {
       "DELETE FROM sessions WHERE user_id = $1",
       [userId]
     );
+    await client.query("DELETE FROM password_reset_tokens WHERE user_id = $1", [userId]);
 
     await client.query("COMMIT");
 
@@ -81,15 +90,18 @@ export async function POST(request: Request) {
       success: true,
       message: "Пароль успешно изменён. Войдите с новым паролем.",
     });
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    console.error("Password reset error:", error);
+  } catch {
+    if (client) {
+      await rollbackAndReleaseClient(client);
+      clientReleased = true;
+    }
+    console.error("Password reset request failed.");
 
     return NextResponse.json(
       { error: "Не удалось изменить пароль" },
       { status: 500 }
     );
   } finally {
-    client.release();
+    if (client && !clientReleased) client.release();
   }
 }

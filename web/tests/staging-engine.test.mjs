@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import {
+  assertAllowedStagingObjectKey,
+  assertStagingApplicationConfig,
+  assertStagingS3Config,
+  assertStagingTarget,
+  isStagingBasicAuthorizationAllowed,
+  isStagingCleanupRequestAuthorized,
+  isStagingHealthCheckRequest,
+  parseStagingEmailAllowlist,
+} from "../src/lib/staging-config-core.mjs";
+import { createMailSender } from "../src/lib/staging-mail-core.mjs";
+import { checkStagingDatabaseState, checkStagingPermissions, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
+import { appendBaselineOnlyPreflight, appendDatabasePreflight, appendEmptyDatabasePreflight, buildStagingPreflight, classifyStagingDatabaseState, compareMigrationLedger, renderStagingPreflight, stagingPreflightExitCode } from "../scripts/staging-preflight-core.mjs";
+
+const stageHost = "stage-db.example.invalid";
+const production = [{ host: "wise-dunnock.example.invalid", port: 5432, database: "default_db" }];
+
+function appConfig() {
+  return {
+    TWO_DEPLOYMENT_ENV: "staging",
+    APP_URL: "https://stage.only-two.ru",
+    DB_HOST: stageHost,
+    DB_PORT: "5432",
+    DB_NAME: "two_stage",
+    DB_USER: "two_stage_runtime",
+    DB_PASSWORD: "runtime-test-password",
+    STAGING_DB_HOST: stageHost,
+    STAGING_DB_PORT: "5432",
+    STAGING_DB_NAME: "two_stage",
+    STAGING_DB_TARGETS: JSON.stringify([{ host: stageHost, port: 5432, database: "two_stage" }]),
+    PRODUCTION_DB_TARGETS: JSON.stringify(production),
+    STAGING_DB_SSL: "verify-full",
+    STAGING_DB_CA_FILE: "certs/two-test-ca.crt",
+    STAGING_DB_RUNTIME_ROLE: "two_stage_runtime",
+    STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator",
+    STAGING_S3_ENDPOINT: "https://s3.twcstorage.ru",
+    STAGING_S3_REGION: "ru-1",
+    STAGING_S3_BUCKET: "two-test-integration",
+    STAGING_S3_ACCESS_KEY_ID: "test-key",
+    STAGING_S3_SECRET_ACCESS_KEY: "test-secret",
+    STAGING_SMTP_HOST: "sandbox.smtp.example.invalid",
+    STAGING_SMTP_PORT: "465",
+    STAGING_SMTP_USER: "two-stage@example.invalid",
+    STAGING_SMTP_PASSWORD: "test-smtp-secret",
+    STAGING_SMTP_SANDBOX: "1",
+    STAGING_SMTP_ALLOWED_RECIPIENTS: JSON.stringify(["tester@example.invalid"]),
+    STAGING_ACCESS_USER: "stage-reviewer",
+    STAGING_ACCESS_PASSWORD: "a-long-staging-only-password-123",
+    STORAGE_CLEANUP_SECRET: "staging-cleanup-secret-that-is-long-enough-123456",
+  };
+}
+
+function stagingDbEnv() {
+  return {
+    TWO_DEPLOYMENT_ENV: "staging",
+    ALLOW_STAGING_DATABASE_OPERATION: "1",
+    STAGING_DATABASE_CONFIRM: "I_UNDERSTAND_THIS_IS_STAGING_ONLY",
+    STAGING_DB_SSL: "verify-full",
+    STAGING_DB_CA_FILE: "certs/two-test-ca.crt",
+    STAGING_DB_HOST: stageHost,
+    STAGING_DB_PORT: "5432",
+    STAGING_DB_NAME: "two_stage",
+    STAGING_DB_TARGETS: JSON.stringify([{ host: stageHost, port: 5432, database: "two_stage" }]),
+    PRODUCTION_DB_TARGETS: JSON.stringify(production),
+  };
+}
+
+test("staging database guard requires explicit confirmation, exact two_stage target, SSL, and production separation", () => {
+  const env = stagingDbEnv();
+  assert.deepEqual(assertStagingTarget(env, { requireOperation: true }), { host: stageHost, port: 5432, database: "two_stage" });
+  assert.throws(() => assertStagingTarget({ ...env, ALLOW_STAGING_DATABASE_OPERATION: undefined }, { requireOperation: true }), /explicit staging database operation flag/iu);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DATABASE_CONFIRM: undefined }), /explicit staging database confirmation/iu);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DB_NAME: "default_db" }), /exactly two_stage/u);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DB_HOST: production[0].host, STAGING_DB_TARGETS: JSON.stringify([{ ...production[0], database: "two_stage" }]) }), /production host/u);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DB_SSL: undefined }), /verify-full/u);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DB_HOST: "109.73.199.107", STAGING_DB_TARGETS: JSON.stringify([{ host: "109.73.199.107", port: 5432, database: "two_stage" }]) }), /DNS hostname/u);
+  assert.throws(() => assertStagingTarget({ ...env, STAGING_DB_PORT: "05432" }), /STAGING_DB_PORT is invalid/u);
+});
+
+test("staging app fails closed on production origin, generic production S3/SMTP variables, or missing sandbox", () => {
+  const env = appConfig();
+  assert.equal(assertStagingApplicationConfig(env), true);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, APP_URL: "https://only-two.ru" }), /exact stage.only-two.ru/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, S3_BUCKET: "two-photos" }), /Generic S3/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_S3_BUCKET: "two-photos" }), /fixed private test bucket/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, SMTP_HOST: "smtp.production.example" }), /Generic SMTP/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_SANDBOX: undefined }), /sandbox configuration/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, DB_USER: "two_stage_migrator" }), /dedicated staging runtime role/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, DB_PORT: undefined }), /PostgreSQL target/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STORAGE_CLEANUP_SECRET: "short" }), /STORAGE_CLEANUP_SECRET/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, TWO_STAGING_PREFLIGHT_DB_READONLY: "1" }), /one-time staging operator/iu);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, ALLOW_STAGING_S3_WRITE: "1" }), /one-time staging operator/iu);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_S3_BUCKET_SCOPE_CONFIRM: "I_CONFIRMED_NO_READ_WRITE_ON_OTHER_BUCKETS" }), /one-time staging operator/iu);
+});
+
+test("staging SMTP allowlist normalizes addresses and prevents delivery to outsiders", async () => {
+  const recipients = parseStagingEmailAllowlist(JSON.stringify(["tester@example.invalid"]));
+  const sent = [];
+  const send = createMailSender({ sender: "stage@example.invalid", staging: true, recipients, transporter: { async sendMail(mail) { sent.push(mail); return { accepted: [mail.to] }; } } });
+  await send({ to: "Tester@Example.Invalid", subject: "test", html: "hello" });
+  await assert.rejects(send({ to: "someone@example.com", subject: "test", html: "hello" }), /not allowlisted/u);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].from.address, "stage@example.invalid");
+  assert.throws(() => parseStagingEmailAllowlist("[]"), /non-empty/u);
+});
+
+test("staging access gate accepts only exact Basic credentials and protects crawler metadata", () => {
+  const valid = `Basic ${Buffer.from("stage-reviewer:a-long-staging-only-password-123").toString("base64")}`;
+  assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "a-long-staging-only-password-123"), true);
+  assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "other-password"), false);
+  assert.equal(isStagingBasicAuthorizationAllowed("Bearer value", "stage-reviewer", "a-long-staging-only-password-123"), false);
+});
+
+test("staging health and cleanup exceptions are narrow and disclose no diagnostics", async () => {
+  const secret = "staging-cleanup-secret-that-is-long-enough-123456";
+  assert.equal(isStagingHealthCheckRequest("GET", "/api/health"), true);
+  assert.equal(isStagingHealthCheckRequest("POST", "/api/health"), false);
+  assert.equal(isStagingHealthCheckRequest("GET", "/api/health/extra"), false);
+  assert.equal(isStagingCleanupRequestAuthorized("POST", "/api/internal/storage-cleanup", `Bearer ${secret}`, secret), true);
+  assert.equal(isStagingCleanupRequestAuthorized("GET", "/api/internal/storage-cleanup", `Bearer ${secret}`, secret), false);
+  assert.equal(isStagingCleanupRequestAuthorized("POST", "/api/internal/other", `Bearer ${secret}`, secret), false);
+  assert.equal(isStagingCleanupRequestAuthorized("POST", "/api/internal/storage-cleanup", "Bearer wrong", secret), false);
+  const health = await readFile(new URL("../src/app/api/health/route.ts", import.meta.url), "utf8");
+  assert.match(health, /status: 204/u);
+  assert.doesNotMatch(health, /database|process\.env|current_database|current_user|\bip\b|\bhost\b/iu);
+});
+
+test("staging proxy protects every route and robots metadata prevents indexing", async () => {
+  const proxy = await readFile(new URL("../src/proxy.ts", import.meta.url), "utf8");
+  const robots = await readFile(new URL("../src/app/robots.ts", import.meta.url), "utf8");
+  assert.match(proxy, /matcher: \["\/:path\*"\]/u);
+  assert.match(proxy, /status: 401/u);
+  assert.match(proxy, /Cache-Control", "no-store"/u);
+  assert.match(proxy, /X-Robots-Tag/u);
+  assert.match(proxy, /isStagingCleanupRequestAuthorized/u);
+  assert.match(proxy, /isStagingHealthCheckRequest/u);
+  assert.match(robots, /disallow: "\/"/u);
+});
+
+test("staging S3 object operations accept only generated avatar/couple keys and never a production bucket", () => {
+  assert.throws(() => assertStagingS3Config({ ...appConfig(), S3_BUCKET: "two-photos" }), /Generic S3/u);
+  assert.throws(() => assertStagingS3Config({ ...appConfig(), STAGING_S3_BUCKET: "two-photos" }), /fixed private test bucket/u);
+  const uuid = "123e4567-e89b-12d3-a456-426614174000";
+  assert.equal(assertAllowedStagingObjectKey(`pending/avatars/${uuid}/${uuid}`), true);
+  assert.equal(assertAllowedStagingObjectKey(`couples/${uuid}/${uuid}`), true);
+  assert.equal(assertAllowedStagingObjectKey("couples/../../two-photos"), false);
+});
+
+test("S3 preflight pins object operations to staging and uses only production HeadBucket", async () => {
+  const source = await readFile(new URL("../scripts/staging-s3-preflight-core.mjs", import.meta.url), "utf8");
+  assert.match(source, /assertStagingS3Config\(env\)/u);
+  assert.match(source, /Bucket: STAGING_BUCKET, Key: key, Body/u);
+  assert.match(source, /HeadBucketCommand\(\{ Bucket: PRODUCTION_BUCKET \}\)/u);
+  assert.doesNotMatch(source, /PutObjectCommand\(\{ Bucket: PRODUCTION_BUCKET|GetObjectCommand\(\{ Bucket: PRODUCTION_BUCKET|DeleteObjectCommand\(\{ Bucket: PRODUCTION_BUCKET/u);
+});
+
+test("runtime role cannot bypass RLS, own tables, or join a privileged role", async () => {
+  const target = { host: stageHost, port: 5432, database: "two_stage" };
+  const safeClient = { async query(sql) {
+    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime" }] };
+    if (sql.includes("FROM pg_roles r")) return { rows: [{ rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, has_memberships: false, owns_tables: false }] };
+    if (sql.includes("FROM pg_roles WHERE")) return { rows: [{ rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
+    if (sql.includes("has_schema_privilege")) return { rows: [{ can_create: false, can_assume_migrator: false }] };
+    throw new Error("Unexpected test query");
+  } };
+  assert.equal((await checkStagingPermissions(safeClient, target, "two_stage_runtime", "two_stage_migrator")).runtimeSafe, true);
+  const unsafeClient = { ...safeClient, async query(sql, params) {
+    if (sql.includes("FROM pg_roles r")) return { rows: [{ rolsuper: false, rolbypassrls: true, rolcreatedb: false, rolcreaterole: false, has_memberships: false, owns_tables: false }] };
+    return safeClient.query(sql, params);
+  } };
+  await assert.rejects(checkStagingPermissions(unsafeClient, target, "two_stage_runtime", "two_stage_migrator"), /unsafe attributes/u);
+});
+
+test("staging database state check confirms exact runtime identity and classifies an empty schema using SELECTs only", async () => {
+  const statements = [];
+  const client = { async query(sql) {
+    statements.push(sql);
+    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
+    return { rows: [{ has_public_objects: false, has_journal: false, has_baseline_marker: false }] };
+  } };
+  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime");
+  assert.equal(state.schemaState, "empty");
+  assert.equal(state.canInitialize, true);
+  assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
+});
+
+function makeInitHarness({ failMigration = false, existingPublicObjects = false } = {}) {
+  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects };
+  function client(role) {
+    return {
+      async query(sql, params = []) {
+        state.events.push({ role, sql, params });
+        if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role }] };
+        if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
+        if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
+        if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ marker: state.marker ? "two_staging_meta.baseline_install" : null }] };
+        if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.marker ? { rowCount: 1, rows: [{ schema_sha256: state.marker }] } : { rowCount: 0, rows: [] };
+        if (sql.includes("SELECT EXISTS") && sql.includes("pg_class")) return { rows: [{ has_objects: state.existingPublicObjects }] };
+        if (sql === "SELECT 1 FROM schema_migrations WHERE version = $1") return { rowCount: state.applied.has(params[0]) ? 1 : 0, rows: [] };
+        if (sql === "BASELINE SQL") state.baselineRuns += 1;
+        if (sql === "MIGRATION SQL" && failMigration) throw new Error("test migration failure");
+        if (sql.startsWith("INSERT INTO two_staging_meta.baseline_install")) state.marker = params[0];
+        if (sql === "INSERT INTO schema_migrations (version) VALUES ($1)") state.applied.add(params[0]);
+        return { rowCount: 1, rows: [] };
+      },
+      release(destroy) { state.events.push({ role, release: true, destroy: Boolean(destroy) }); },
+    };
+  }
+  return {
+    state,
+    adminPool: { async connect() { return client("stage_admin"); } },
+    migrationPool: { async connect() { return client("two_stage_migrator"); } },
+  };
+}
+
+test("staging initializer uses one locked migrator client, resumes completed versions, and rolls back a failed migration", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const success = makeInitHarness();
+  const input = { adminPool: success.adminPool, migrationPool: success.migrationPool, env, schemaSql: "BASELINE SQL", migrations: [{ version: "2026120701_first.sql", sql: "MIGRATION SQL" }] };
+  const first = await initializeStagingDatabase(input);
+  const second = await initializeStagingDatabase(input);
+  assert.equal(first.outcomes[0].status, "applied");
+  assert.equal(second.outcomes[0].status, "skipped");
+  assert.equal(success.state.baselineRuns, 1);
+  const migrationEvents = success.state.events.filter((event) => event.role === "two_stage_migrator");
+  assert.ok(migrationEvents.every((event) => event.role === "two_stage_migrator"));
+  assert.ok(migrationEvents.some((event) => event.sql.includes("pg_advisory_lock")));
+  assert.ok(migrationEvents.some((event) => event.sql === "BEGIN"));
+
+  const failure = makeInitHarness({ failMigration: true });
+  await assert.rejects(initializeStagingDatabase({ ...input, adminPool: failure.adminPool, migrationPool: failure.migrationPool }), /queue was stopped/u);
+  assert.equal(failure.state.applied.size, 0);
+  assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
+  assert.ok(!failure.state.events.some((event) => event.sql === "MIGRATION SQL" && event.role === "two_stage_migrator" && failure.state.applied.size > 0));
+
+  const populated = makeInitHarness({ existingPublicObjects: true });
+  await assert.rejects(initializeStagingDatabase({ ...input, adminPool: populated.adminPool, migrationPool: populated.migrationPool }), /non-empty public schema/u);
+  assert.ok(!populated.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto"));
+});
+
+test("unified staging preflight reports missing variables, blocks unverified infrastructure, and compares migration ledger", () => {
+  const checks = buildStagingPreflight(appConfig(), { caFileExists: true, migrationFiles: ["2026120701_first.sql"] });
+  assert.ok(checks.some((check) => check.name === "Конфигурация приложения и production denylist" && check.status === "PASS"));
+  assert.ok(checks.some((check) => check.name === "Фактические права S3 credentials" && check.status === "BLOCKED"));
+  assert.ok(checks.some((check) => check.name === "SMTP sandbox" && check.status === "BLOCKED"));
+  assert.equal(stagingPreflightExitCode(checks), 1);
+  const report = renderStagingPreflight(checks);
+  assert.doesNotMatch(report, /runtime-test-password|test-secret|stage-db\.example/iu);
+
+  const incomplete = buildStagingPreflight({ ...appConfig(), STORAGE_CLEANUP_SECRET: undefined }, { caFileExists: false, migrationFiles: [] });
+  assert.ok(incomplete.some((check) => check.name === "Обязательные переменные" && check.detail.includes("STORAGE_CLEANUP_SECRET")));
+  assert.ok(incomplete.some((check) => check.name === "PostgreSQL TLS CA" && check.status === "FAIL"));
+  const wrongMode = buildStagingPreflight({ ...appConfig(), TWO_DEPLOYMENT_ENV: undefined }, { caFileExists: true, migrationFiles: ["2026120701_first.sql"] });
+  assert.ok(wrongMode.some((check) => check.name === "Конфигурация приложения и production denylist" && check.status === "FAIL"));
+
+  const ledger = compareMigrationLedger(["2026120701_first.sql", "2026120801_second.sql"], ["2026120701_first.sql"]);
+  assert.deepEqual(ledger.pending, ["2026120801_second.sql"]);
+  assert.equal(ledger.consistent, false);
+  const completed = compareMigrationLedger(["2026120701_first.sql"], ["2026120701_first.sql"]);
+  const passed = appendDatabasePreflight([], { connection: { database: "two_stage" }, ledger: completed });
+  assert.ok(passed.some((check) => check.name === "Migration ledger" && check.status === "PASS"));
+
+  assert.deepEqual(classifyStagingDatabaseState({ hasPublicObjects: false, hasJournal: false, hasBaselineMarker: false }), { kind: "empty", canInitialize: true });
+  assert.deepEqual(classifyStagingDatabaseState({ hasPublicObjects: true, hasJournal: false, hasBaselineMarker: true }), { kind: "baseline-only", canInitialize: false });
+  assert.deepEqual(classifyStagingDatabaseState({ hasPublicObjects: true, hasJournal: true, hasBaselineMarker: true }), { kind: "initialized", canInitialize: false });
+  assert.equal(classifyStagingDatabaseState({ hasPublicObjects: true, hasJournal: false, hasBaselineMarker: false }).kind, "inconsistent");
+  const empty = appendEmptyDatabasePreflight([], { connection: { database: "two_stage" } });
+  assert.ok(empty.some((check) => check.name === "Состояние схемы" && check.status === "PASS"));
+  assert.ok(empty.some((check) => check.name === "Migration ledger" && check.status === "BLOCKED"));
+  const baseline = appendBaselineOnlyPreflight([], { connection: { database: "two_stage" } });
+  assert.ok(baseline.some((check) => check.name === "Состояние схемы" && check.status === "BLOCKED"));
+});
+
+test("optional staging database preflight is read-only and cannot invoke migration helpers", async () => {
+  const source = await readFile(new URL("../scripts/staging-preflight.mjs", import.meta.url), "utf8");
+  assert.match(source, /default_transaction_read_only=on/u);
+  assert.match(source, /BEGIN READ ONLY/u);
+  assert.match(source, /SELECT version FROM schema_migrations/u);
+  assert.doesNotMatch(source, /initializeStagingDatabase|runMigrationQueueOnClient|ALLOW_STAGING_DATABASE_OPERATION/u);
+  assert.doesNotMatch(source, /client\.query\(["'`](?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b/iu);
+});

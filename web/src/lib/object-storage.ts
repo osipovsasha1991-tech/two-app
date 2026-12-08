@@ -1,0 +1,161 @@
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
+import { assertAllowedStagingObjectKey, assertStagingS3Config } from "@/lib/staging-config-core.mjs";
+
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_UPLOAD_SECONDS = 300;
+
+export type ImageType = "image/jpeg" | "image/png" | "image/webp";
+
+export interface ObjectStorageAdapter {
+  isConfigured(): boolean;
+  createImageUpload(key: string, contentType: ImageType): Promise<{ url: string; fields: Record<string, string> } | null>;
+  validateAndPromoteImage(sourceKey: string, destinationKey: string): Promise<{ size: number; contentType: ImageType } | null>;
+  deleteStoredImage(key: string): Promise<void>;
+  createPrivateImageUrl(key: string, expiresIn?: number): Promise<string | null>;
+}
+
+export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
+  const staging = env.TWO_DEPLOYMENT_ENV === "staging";
+  const stageConfig = staging ? assertStagingS3Config(env) : null;
+  const endpointValue = stageConfig?.endpoint ?? env.S3_ENDPOINT;
+  const region = stageConfig?.region ?? env.S3_REGION;
+  const bucket = stageConfig?.bucket ?? env.S3_BUCKET;
+  const accessKeyId = stageConfig?.accessKeyId ?? env.S3_ACCESS_KEY_ID;
+  const secretAccessKey = stageConfig?.secretAccessKey ?? env.S3_SECRET_ACCESS_KEY;
+  if (!endpointValue || !region || !bucket || !/^[a-z0-9](?:[a-z0-9.-]{1,61}[a-z0-9])$/.test(bucket) || !accessKeyId || !secretAccessKey) {
+    if (staging) throw new Error("Dedicated staging S3 settings are required.");
+    return null;
+  }
+  let endpoint: URL;
+  try { endpoint = new URL(endpointValue); } catch { return null; }
+  if (endpoint.protocol !== "https:" || endpoint.hostname !== "s3.twcstorage.ru" || endpoint.username || endpoint.password ||
+      (endpoint.port !== "" && endpoint.port !== "443") || endpoint.pathname !== "/" || endpoint.search || endpoint.hash || region !== "ru-1") {
+    if (staging) throw new Error("Staging S3 endpoint or region is not permitted.");
+    return null;
+  }
+  return { endpoint: endpoint.origin, region, bucket, accessKeyId, secretAccessKey };
+}
+
+let client: S3Client | null = null;
+function getClient(): S3Client | null {
+  const config = getObjectStorageConfig();
+  if (!config) return null;
+  if (!client) {
+    client = new S3Client({
+      endpoint: config.endpoint,
+      region: config.region,
+      forcePathStyle: true,
+      credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+    });
+  }
+  return client;
+}
+
+export function isObjectStorageConfigured(): boolean {
+  return Boolean(getObjectStorageConfig());
+}
+
+export async function createImageUpload(key: string, contentType: ImageType) {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
+  const post = await createPresignedPost(s3, {
+    Bucket: config.bucket,
+    Key: key,
+    Expires: MAX_UPLOAD_SECONDS,
+    Fields: { "Content-Type": contentType },
+    Conditions: [
+      ["content-length-range", 1, MAX_IMAGE_BYTES],
+      ["eq", "$Content-Type", contentType],
+      ["eq", "$key", key],
+    ],
+  });
+  return post;
+}
+
+async function readCappedBody(body: AsyncIterable<Uint8Array>, maxBytes: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of body) {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      const destroyable = body as AsyncIterable<Uint8Array> & { destroy?: () => void };
+      destroyable.destroy?.();
+      return null;
+    }
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/** Read a bounded, ETag-pinned staging snapshot, fully decode and re-encode it, then store only normalized bytes. */
+export async function validateAndPromoteImage(sourceKey: string, destinationKey: string) {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3 || !assertAllowedStagingObjectKey(sourceKey) || !assertAllowedStagingObjectKey(destinationKey)) return null;
+  const head = await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: sourceKey }));
+  const size = Number(head.ContentLength ?? 0);
+  const declaredType = head.ContentType ?? "";
+  const etag = head.ETag;
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_IMAGE_BYTES || !ALLOWED_IMAGE_TYPES.has(declaredType) || !etag) return null;
+
+  const object = await s3.send(new GetObjectCommand({
+    Bucket: config.bucket,
+    Key: sourceKey,
+    Range: `bytes=0-${MAX_IMAGE_BYTES - 1}`,
+    IfMatch: etag,
+  }));
+  const fullSize = object.ContentRange?.match(/\/(\d+)$/u)?.[1];
+  if (Number(object.ContentLength ?? 0) > MAX_IMAGE_BYTES || (fullSize && Number(fullSize) !== size)) return null;
+  if (!object.Body) return null;
+  const input = await readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_IMAGE_BYTES);
+  if (!input || input.length !== size) return null;
+
+  const contentType = declaredType as ImageType;
+  const normalized = await normalizeImageBuffer(input, contentType);
+  if (!normalized) return null;
+
+  await s3.send(new PutObjectCommand({
+    Bucket: config.bucket,
+    Key: destinationKey,
+    Body: normalized.body,
+    ContentLength: normalized.body.length,
+    ContentType: normalized.contentType,
+    CacheControl: "private, no-store",
+  }));
+  return { size: normalized.body.length, contentType: normalized.contentType };
+}
+
+export async function deleteStoredImage(key: string): Promise<void> {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3) throw new Error("Object storage is not configured.");
+  if (!assertAllowedStagingObjectKey(key)) throw new Error("Object key is outside an allowed private storage prefix.");
+  await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+}
+
+export async function createPrivateImageUrl(key: string, expiresIn = 60): Promise<string | null> {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
+  return getSignedUrl(s3, new GetObjectCommand({ Bucket: config.bucket, Key: key }), { expiresIn });
+}
+
+/** Provider boundary: route handlers depend on this contract, backed by Timeweb's S3 API. */
+export const objectStorage: ObjectStorageAdapter = {
+  isConfigured: isObjectStorageConfigured,
+  createImageUpload,
+  validateAndPromoteImage,
+  deleteStoredImage,
+  createPrivateImageUrl,
+};

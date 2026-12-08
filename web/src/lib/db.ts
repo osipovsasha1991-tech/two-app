@@ -1,42 +1,82 @@
-import { Pool } from "pg";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { cookies } from "next/headers";
+import { Pool, type PoolClient } from "pg";
+import { initializeDatabaseContext } from "@/lib/db-context-core.mjs";
+import { wrapTransactionClient } from "@/lib/db-client-core.mjs";
+import { assertStagingApplicationConfig } from "@/lib/staging-config-core.mjs";
 
-const requiredEnv = [
-  "DB_HOST",
-  "DB_NAME",
-  "DB_USER",
-  "DB_PASSWORD",
-];
+if (process.env.TWO_DEPLOYMENT_ENV === "staging") assertStagingApplicationConfig(process.env);
 
+const requiredEnv = ["DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"];
 for (const name of requiredEnv) {
-  if (!process.env[name]) {
-    throw new Error(`${name} is not configured`);
-  }
+  if (!process.env[name]) throw new Error(`${name} is not configured`);
 }
 
-const certificatePath = path.join(process.cwd(), "certs", "root.crt");
+const certificatePath = process.env.TWO_DEPLOYMENT_ENV === "staging"
+  ? path.resolve(process.cwd(), process.env.STAGING_DB_CA_FILE || "")
+  : path.join(process.cwd(), "certs", "root.crt");
+if (process.env.TWO_DEPLOYMENT_ENV === "staging" && !certificatePath.startsWith(path.resolve(process.cwd(), "certs") + path.sep)) {
+  throw new Error("Staging PostgreSQL CA file must be inside the certs directory.");
+}
 const certificate = readFileSync(certificatePath, "utf8");
 
-const globalForDb = globalThis as unknown as {
-  dbPool: Pool | undefined;
-};
+const globalForDb = globalThis as unknown as { dbPool: Pool | undefined };
+const pool = globalForDb.dbPool ?? new Pool({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT || 5432),
+  database: process.env.DB_NAME,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  ssl: { ca: certificate, rejectUnauthorized: true },
+  max: 10,
+});
 
-export const db =
-  globalForDb.dbPool ??
-  new Pool({
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT || 5432),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    ssl: {
-      ca: certificate,
-      rejectUnauthorized: true,
-    },
-    max: 10,
-  });
+async function setTransactionContext(client: PoolClient): Promise<void> {
+  let tokenHash = "";
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get("two_session")?.value;
+    if (token) tokenHash = createHash("sha256").update(token).digest("hex");
+  } catch {
+    // Background jobs and non-request server work have no request cookie.
+  }
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.dbPool = db;
+  await initializeDatabaseContext(client, tokenHash);
 }
+
+function wrapClient(client: PoolClient) {
+  return wrapTransactionClient(client, () => setTransactionContext(client)) as PoolClient;
+}
+
+const managedPool = new Proxy(pool, {
+  get(target, property, receiver) {
+    if (property === "connect") {
+      return async () => wrapClient(await target.connect());
+    }
+    if (property === "query") {
+      return async (...args: unknown[]) => {
+        const client = wrapClient(await target.connect());
+        let destroy = false;
+        try {
+          await client.query("BEGIN");
+          const result = await (client.query as (...queryArgs: unknown[]) => Promise<unknown>)(...args);
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          try { await client.query("ROLLBACK"); } catch { destroy = true; }
+          throw error;
+        } finally {
+          client.release(destroy);
+        }
+      };
+    }
+    const value = Reflect.get(target, property, receiver) as unknown;
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+}) as Pool;
+
+if (process.env.NODE_ENV !== "production") globalForDb.dbPool = pool;
+
+export const db = managedPool;
