@@ -292,5 +292,3 @@ test("queue stops after failure, rolls back without recording that version, and 
   assert.ok(!harness.events.some((event) => event.sql === `-- migration ${firstVersion}`));
   assert.ok(harness.events.findIndex((event) => event.sql === `-- migration ${secondVersion}`) < harness.events.findIndex((event) => event.sql === `-- migration ${thirdVersion}`));
 });
-
-\n

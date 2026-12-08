@@ -69,5 +69,3 @@ export function jsonTooManyRequests() {
     { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } }
   );
 }
-
-\n

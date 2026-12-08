@@ -59,5 +59,3 @@ DROP TRIGGER IF EXISTS couple_members_limit ON couple_members;
 CREATE TRIGGER couple_members_limit
   BEFORE INSERT OR UPDATE OF couple_id ON couple_members
   FOR EACH ROW EXECUTE FUNCTION enforce_couple_member_limit();
-
-\n

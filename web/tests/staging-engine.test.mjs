@@ -9,6 +9,7 @@ import {
   isStagingBasicAuthorizationAllowed,
   isStagingCleanupRequestAuthorized,
   isStagingHealthCheckRequest,
+  isStagingRecipientAllowed,
   parseStagingEmailAllowlist,
 } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
@@ -105,6 +106,25 @@ test("staging SMTP allowlist normalizes addresses and prevents delivery to outsi
   assert.equal(sent.length, 1);
   assert.equal(sent[0].from.address, "stage@example.invalid");
   assert.throws(() => parseStagingEmailAllowlist("[]"), /non-empty/u);
+});
+
+test("staging SMTP wildcard permits valid recipients only with Mailtrap Sandbox", async () => {
+  const env = { ...appConfig(), STAGING_SMTP_HOST: "sandbox.smtp.mailtrap.io", STAGING_SMTP_ALLOWED_RECIPIENTS: '["*"]' };
+  assert.equal(assertStagingApplicationConfig(env), true);
+  const recipients = parseStagingEmailAllowlist(env.STAGING_SMTP_ALLOWED_RECIPIENTS);
+  assert.equal(recipients.has("*"), true);
+  assert.equal(isStagingRecipientAllowed("Any.User+stage@example.com", recipients), true);
+  assert.equal(isStagingRecipientAllowed("not-an-email", recipients), false);
+
+  const sent = [];
+  const send = createMailSender({ sender: "stage@example.invalid", staging: true, recipients, transporter: { async sendMail(mail) { sent.push(mail); } } });
+  await send({ to: "any.user@example.com", subject: "test", html: "hello" });
+  await assert.rejects(send({ to: "not-an-email", subject: "test", html: "hello" }), /not allowlisted/u);
+  assert.equal(sent.length, 1);
+
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_HOST: "smtp.example.com" }), /only with sandbox\.smtp\.mailtrap\.io/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_SANDBOX: undefined }), /sandbox configuration/u);
+  assert.throws(() => parseStagingEmailAllowlist('["*","tester@example.invalid"]'), /only allowlist entry/u);
 });
 
 test("staging access gate accepts only exact Basic credentials and protects crawler metadata", () => {

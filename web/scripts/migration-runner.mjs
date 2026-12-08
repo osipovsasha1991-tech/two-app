@@ -148,5 +148,3 @@ export async function applyApprovedProductionMigrations(pool, databaseName) {
     }
   }
 }
-
-\n

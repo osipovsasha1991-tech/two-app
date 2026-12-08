@@ -31,6 +31,8 @@ export function parseStagingEmailAllowlist(raw) {
   let addresses;
   try { addresses = JSON.parse(raw); } catch { throw new Error("STAGING_SMTP_ALLOWED_RECIPIENTS must be a JSON array."); }
   if (!Array.isArray(addresses) || addresses.length === 0) throw new Error("STAGING_SMTP_ALLOWED_RECIPIENTS must be a non-empty JSON array.");
+  if (addresses.length === 1 && addresses[0] === "*") return new Set(["*"]);
+  if (addresses.includes("*")) throw new Error("The staging email wildcard must be the only allowlist entry.");
   const normalized = addresses.map((address) => {
     if (typeof address !== "string") throw new Error("Staging email allowlist entries must be email strings.");
     const email = normalizeEmail(address);
@@ -43,7 +45,7 @@ export function parseStagingEmailAllowlist(raw) {
 
 export function isStagingRecipientAllowed(address, allowlist) {
   const normalized = typeof address === "string" ? normalizeEmail(address) : "";
-  return allowlist instanceof Set && allowlist.has(normalized);
+  return allowlist instanceof Set && (allowlist.has(normalized) || (allowlist.has("*") && isValidEmail(normalized)));
 }
 
 export function assertStagingS3Config(env) {
@@ -68,6 +70,9 @@ export function assertStagingSmtpConfig(env) {
     throw new Error("A dedicated staging SMTP sandbox configuration is required.");
   }
   const recipients = parseStagingEmailAllowlist(env.STAGING_SMTP_ALLOWED_RECIPIENTS);
+  if (recipients.has("*") && env.STAGING_SMTP_HOST !== "sandbox.smtp.mailtrap.io") {
+    throw new Error("The staging email wildcard is permitted only with sandbox.smtp.mailtrap.io.");
+  }
   return { host: env.STAGING_SMTP_HOST, port, user: env.STAGING_SMTP_USER, recipients };
 }
 

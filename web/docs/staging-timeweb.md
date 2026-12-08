@@ -60,7 +60,7 @@ Add only these runtime variables as local settings on the staging app. Enter sec
 | `STAGING_S3_SECRET_ACCESS_KEY` | Test-only S3 secret |
 | `STAGING_SMTP_HOST`, `STAGING_SMTP_PORT`, `STAGING_SMTP_USER`, `STAGING_SMTP_PASSWORD` | Dedicated SMTP sandbox credentials only |
 | `STAGING_SMTP_SANDBOX` | `1`, only after provider sandbox is verified |
-| `STAGING_SMTP_ALLOWED_RECIPIENTS` | Non-empty JSON list of normalized owner-controlled test addresses |
+| `STAGING_SMTP_ALLOWED_RECIPIENTS` | JSON list of normalized test addresses, or `[*]` only with the Mailtrap Sandbox host below |
 | `STAGING_ACCESS_USER`, `STAGING_ACCESS_PASSWORD` | Required Basic Auth gate; password minimum 24 UTF-8 bytes |
 | `STORAGE_CLEANUP_SECRET` | New random staging-only value of at least 32 bytes; required by app startup |
 | `PORT` | Leave to the platform if it supplies one; otherwise use the port configured for the app (Next.js default: `3000`) |
@@ -89,12 +89,12 @@ STAGING_S3_REGION=ru-1
 STAGING_S3_BUCKET=two-test-integration
 STAGING_S3_ACCESS_KEY_ID=<two-stage-storage access key>
 STAGING_S3_SECRET_ACCESS_KEY=<two-stage-storage secret key>
-STAGING_SMTP_HOST=<staging sandbox host>
+STAGING_SMTP_HOST=sandbox.smtp.mailtrap.io
 STAGING_SMTP_PORT=465
 STAGING_SMTP_USER=<staging sandbox username>
 STAGING_SMTP_PASSWORD=<staging sandbox password>
 STAGING_SMTP_SANDBOX=1
-STAGING_SMTP_ALLOWED_RECIPIENTS=["<owner-controlled test mailbox>"]
+STAGING_SMTP_ALLOWED_RECIPIENTS=["*"]
 STAGING_ACCESS_USER=<staging gate username>
 STAGING_ACCESS_PASSWORD=<random value at least 24 UTF-8 bytes>
 STORAGE_CLEANUP_SECRET=<independent random value at least 32 bytes>
@@ -308,9 +308,9 @@ Before enabling cleanup scheduling, confirm `object_storage_deletions` exists on
 
 ## SMTP isolation
 
-Registration, verification resend, password reset, and other mail flows can address user-supplied email. In staging, the app uses only `STAGING_SMTP_*`; generic `SMTP_*` settings cause startup refusal. Registration checks the allowlist before writing a user, and the mailer checks it again immediately before transport. Any address outside `STAGING_SMTP_ALLOWED_RECIPIENTS` is not sent mail. The public route set is additionally protected by the staging Basic Auth gate.
+Registration, verification resend, password reset, and other mail flows can address user-supplied email. In staging, the app uses only `STAGING_SMTP_*`; generic `SMTP_*` settings cause startup refusal. Registration checks the allowlist before writing a user, and the mailer checks it again immediately before transport. A normal recipient list restricts registration and delivery to those addresses. The special value `STAGING_SMTP_ALLOWED_RECIPIENTS=["*"]` permits any syntactically valid email only when `STAGING_SMTP_HOST=sandbox.smtp.mailtrap.io` and `STAGING_SMTP_SANDBOX=1`; the wildcard is rejected with any other SMTP host and cannot be combined with individual addresses. The public route set is additionally protected by the staging Basic Auth gate.
 
-Use a staging-only SMTP account and sender identity, never production SMTP credentials. `STAGING_SMTP_SANDBOX=1` is an explicit operator attestation, not provider proof. Confirm in the SMTP provider that the account is a sandbox/test sink or can deliver only to owner-controlled addresses; if not, do not open staging registration. Confirm sending limits, TLS/port requirements, verified sender/domain, and that generated links resolve to `APP_URL=https://stage.only-two.ru`.
+Use a staging-only Mailtrap Sandbox account and sender identity, never production SMTP credentials. `STAGING_SMTP_SANDBOX=1` is an explicit operator attestation, not provider proof. Confirm in Mailtrap that the account is a sandbox/test sink; if not, do not enable the wildcard or open staging registration. Confirm sending limits, TLS/port requirements, verified sender/domain, and that generated links resolve to `APP_URL=https://stage.only-two.ru`.
 
 ## Git release workflow
 
