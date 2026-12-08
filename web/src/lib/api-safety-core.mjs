@@ -36,6 +36,12 @@ const REGISTRATION_FAILURE_STAGES = new Set([
   "verification_url",
 ]);
 
+const EMAIL_CHECK_FAILURE_STAGES = new Set([
+  "request_input",
+  "rate_limit",
+  "account_lookup",
+]);
+
 function safeErrorProperty(error, property) {
   if (!error || typeof error !== "object") return null;
   try {
@@ -76,6 +82,39 @@ export function logRegistrationFailure(error, stage, rollbackFailed = false, log
     pgCode,
     constraint,
     rollbackFailed: rollbackFailed === true,
+  });
+}
+
+/** Log safe diagnostics for email lookup without logging request or exception contents. */
+export function logEmailCheckFailure(error, stage, requestId, logger = console.error) {
+  const rawCode = safeErrorProperty(error, "code");
+  const pgCode = rawCode && /^[0-9A-Z]{5}$/u.test(rawCode) ? rawCode : null;
+  const rawConstraint = safeErrorProperty(error, "constraint");
+  const constraint = pgCode && rawConstraint && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(rawConstraint)
+    ? rawConstraint
+    : null;
+
+  let errorType = "NonErrorThrow";
+  if (error instanceof Error) {
+    errorType = pgCode ? "DatabaseError" : "Error";
+    try {
+      const constructorName = error.constructor?.name;
+      if (!pgCode && ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"].includes(constructorName)) {
+        errorType = constructorName;
+      }
+    } catch {
+      // Retain the safe generic type.
+    }
+  }
+
+  logger("Email check request failed.", {
+    stage: EMAIL_CHECK_FAILURE_STAGES.has(stage) ? stage : "unknown",
+    errorType,
+    pgCode,
+    constraint,
+    requestId: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(requestId)
+      ? requestId
+      : null,
   });
 }
 

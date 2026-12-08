@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { buildRateLimitKeys, getPublicOrigin, getTrustedOrigins, isSameOriginRequest, isValidEmail, isValidPassword, normalizeEmail, parseTrustedClientIp, safeInternalPath } from "../src/lib/security-core.mjs";
 import { checkEmailAccountExists, getEmailAuthMode } from "../src/lib/auth-flow-core.mjs";
-import { createLoginFailureAcknowledgement, createRegistrationAcknowledgement, logRegistrationFailure, logVerificationEmailFailure, planCoupleDeparture, rollbackAndReleaseClient } from "../src/lib/api-safety-core.mjs";
+import { createLoginFailureAcknowledgement, createRegistrationAcknowledgement, logEmailCheckFailure, logRegistrationFailure, logVerificationEmailFailure, planCoupleDeparture, rollbackAndReleaseClient } from "../src/lib/api-safety-core.mjs";
 
 test("password policy respects character and bcrypt byte limits", () => {
   assert.equal(isValidPassword("abc123"), true);
@@ -61,6 +61,44 @@ test("email-first lookup selects sign-in or registration without returning accou
   assert.equal(getEmailAuthMode("true"), null);
 });
 
+test("email-first lookup propagates database errors for route-level diagnostics", async () => {
+  const databaseError = Object.assign(new Error("password=sentinel email=private@example.test"), { code: "42501" });
+  await assert.rejects(
+    checkEmailAccountExists({ async query() { throw databaseError; } }, "private@example.test"),
+    (error) => error === databaseError
+  );
+});
+
+test("email-check diagnostics include safe stage, SQLSTATE, constraint, and request id only", () => {
+  const records = [];
+  const requestId = "123e4567-e89b-42d3-a456-426614174000";
+  const error = Object.assign(new Error("email=private@example.test password=sentinel token=hidden"), {
+    code: "23503",
+    constraint: "users_email_fk",
+    detail: "row data must not be logged",
+  });
+
+  logEmailCheckFailure(error, "account_lookup", requestId, (...args) => records.push(args));
+  assert.deepEqual(records, [["Email check request failed.", {
+    stage: "account_lookup",
+    errorType: "DatabaseError",
+    pgCode: "23503",
+    constraint: "users_email_fk",
+    requestId,
+  }]]);
+  assert.doesNotMatch(JSON.stringify(records), /private@example\.test|sentinel|hidden|row data/);
+
+  const unsafe = [];
+  logEmailCheckFailure({ code: "email=secret", constraint: "bad constraint" }, "password=private", "not-a-uuid", (...args) => unsafe.push(args));
+  assert.deepEqual(unsafe, [["Email check request failed.", {
+    stage: "unknown",
+    errorType: "NonErrorThrow",
+    pgCode: null,
+    constraint: null,
+    requestId: null,
+  }]]);
+});
+
 test("email-first API and UI keep one email entry point and preserve both auth branches", async () => {
   const checkRoute = await readFile(new URL("../src/app/api/auth/check-email/route.ts", import.meta.url), "utf8");
   const authPage = await readFile(new URL("../src/app/auth/page.tsx", import.meta.url), "utf8");
@@ -70,6 +108,10 @@ test("email-first API and UI keep one email entry point and preserve both auth b
   assert.match(checkRoute, /checkEmailAccountExists\(db, email\)/);
   assert.match(checkRoute, /consumeRequestRateLimit\(request, "email-check"/);
   assert.match(checkRoute, /accountExists/);
+  assert.match(checkRoute, /stage = "rate_limit"/);
+  assert.match(checkRoute, /stage = "account_lookup"/);
+  assert.match(checkRoute, /logEmailCheckFailure\(error, stage, requestId\)/);
+  assert.match(checkRoute, /X-Request-ID/);
   assert.match(checkRoute, /isSameOriginRequest\(request\)/);
   assert.match(checkRoute, /Cache-Control[\s\S]*no-store/);
   assert.doesNotMatch(checkRoute, /email:\s*email|display_name|password_hash/);
