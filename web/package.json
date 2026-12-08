@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "maintenance": "node scripts/maintenance.mjs",
     "lint": "eslint",
     "test": "node --test tests/*.test.mjs tests/integration/*.test.mjs",
     "test:integration": "node --test tests/integration/*.test.mjs",
