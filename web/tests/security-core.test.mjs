@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildRateLimitKeys, getPublicOrigin, getTrustedOrigins, isSameOriginRequest, isValidEmail, isValidPassword, normalizeEmail, parseTrustedClientIp, safeInternalPath } from "../src/lib/security-core.mjs";
+import { buildRateLimitKeys, consumeRateLimitWithDatabase, getPublicOrigin, getTrustedOrigins, isSameOriginRequest, isValidEmail, isValidPassword, normalizeEmail, parseTrustedClientIp, safeInternalPath } from "../src/lib/security-core.mjs";
 import { checkEmailAccountExists, getEmailAuthMode } from "../src/lib/auth-flow-core.mjs";
 import { createLoginFailureAcknowledgement, createRegistrationAcknowledgement, logEmailCheckFailure, logRegistrationFailure, logVerificationEmailFailure, planCoupleDeparture, rollbackAndReleaseClient } from "../src/lib/api-safety-core.mjs";
 
@@ -171,6 +171,51 @@ test("production rate limiting treats missing or invalid trusted IP headers as u
 
 test("missing trusted IP retains global limits and does not invent an IP bucket", () => {
   assert.deepEqual(buildRateLimitKeys("login", null, "person@example.invalid"), ["login:global"]);
+});
+
+test("rate limiter binds only explicitly typed parameters and handles allowed and exceeded limits", async () => {
+  const calls = [];
+  const database = {
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      const positions = [...sql.matchAll(/\$(\d+)/gu)].map((match) => Number(match[1]));
+      assert.equal(Math.max(...positions), params.length, "every bound parameter must be referenced by SQL");
+      assert.deepEqual([...new Set(positions)].sort(), Array.from({ length: params.length }, (_, index) => index + 1), "parameter positions must be contiguous");
+      return { rows: [{ hits: 1 }] };
+    },
+  };
+
+  assert.equal(await consumeRateLimitWithDatabase(database, "email-check:global", 5, 3600), true);
+  assert.equal(calls[0].params.length, 2);
+  assert.deepEqual(calls[0].params, ["email-check:global", 3600]);
+  assert.match(calls[0].sql, /digest\(\$1::text, 'sha256'::text\)/);
+  assert.match(calls[0].sql, /\$2::double precision \* INTERVAL '1 second'/);
+  assert.doesNotMatch(calls[0].sql, /\$3/);
+
+  const exceeded = await consumeRateLimitWithDatabase({
+    async query() { return { rows: [{ hits: 6 }] }; },
+  }, "email-check:global", 5, 3600);
+  assert.equal(exceeded, false);
+});
+
+test("parallel rate-limit hits remain atomic and enforce the configured limit", async () => {
+  let hits = 0;
+  const database = {
+    async query(sql, params) {
+      assert.match(sql, /ON CONFLICT \(key_hash\) DO UPDATE SET/);
+      assert.deepEqual(params, ["login:global", 900]);
+      hits += 1;
+      const currentHits = hits;
+      await Promise.resolve();
+      return { rows: [{ hits: currentHits }] };
+    },
+  };
+
+  const results = await Promise.all(
+    Array.from({ length: 5 }, () => consumeRateLimitWithDatabase(database, "login:global", 3, 900))
+  );
+  assert.deepEqual(results.filter(Boolean), [true, true, true]);
+  assert.deepEqual(results.filter((allowed) => !allowed), [false, false]);
 });
 
 test("IP-backed auth endpoints keep their global and identity limiter scopes", async () => {

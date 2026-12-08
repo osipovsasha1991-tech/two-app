@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { buildRateLimitKeys, getPublicOrigin, getTrustedOrigins, isSameOriginRequest as compareOrigins, parseTrustedClientIp } from "@/lib/security-core.mjs";
+import { buildRateLimitKeys, consumeRateLimitWithDatabase, getPublicOrigin, getTrustedOrigins, isSameOriginRequest as compareOrigins, parseTrustedClientIp } from "@/lib/security-core.mjs";
 export { isValidEmail, isValidPassword, normalizeEmail, safeInternalPath } from "@/lib/security-core.mjs";
 
 export function getApplicationOrigin(): string {
@@ -29,25 +29,7 @@ export async function consumeRateLimit(
   limit: number,
   windowSeconds: number
 ): Promise<boolean> {
-  if (Math.random() < 0.01) {
-    await db.query("DELETE FROM rate_limits WHERE window_started_at < NOW() - INTERVAL '2 days'");
-  }
-  const result = await db.query(
-    `INSERT INTO rate_limits (key_hash, window_started_at, hits)
-     VALUES (encode(digest($1, 'sha256'), 'hex'), date_trunc('second', NOW()), 1)
-     ON CONFLICT (key_hash) DO UPDATE SET
-       hits = CASE
-         WHEN rate_limits.window_started_at <= NOW() - ($3 * INTERVAL '1 second') THEN 1
-         ELSE rate_limits.hits + 1
-       END,
-       window_started_at = CASE
-         WHEN rate_limits.window_started_at <= NOW() - ($3 * INTERVAL '1 second') THEN date_trunc('second', NOW())
-         ELSE rate_limits.window_started_at
-       END
-     RETURNING hits`,
-    [key, limit, windowSeconds]
-  );
-  return Number(result.rows[0].hits) <= limit;
+  return consumeRateLimitWithDatabase(db, key, limit, windowSeconds, Math.random() < 0.01);
 }
 
 /** Shared and per-client limits; identities are never rate-limited without a trusted client IP. */
