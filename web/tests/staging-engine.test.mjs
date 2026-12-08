@@ -13,7 +13,7 @@ import {
   parseStagingEmailAllowlist,
 } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
-import { checkStagingDatabaseState, checkStagingPermissions, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
+import { checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
 import { appendBaselineOnlyPreflight, appendDatabasePreflight, appendEmptyDatabasePreflight, buildStagingPreflight, classifyStagingDatabaseState, compareMigrationLedger, renderStagingPreflight, stagingPreflightExitCode } from "../scripts/staging-preflight-core.mjs";
 
 const stageHost = "stage-db.example.invalid";
@@ -207,12 +207,13 @@ test("staging database state check confirms exact runtime identity and classifie
   assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
 });
 
-function makeInitHarness({ failMigration = false, existingPublicObjects = false } = {}) {
+function makeInitHarness({ failMigration = false, failAdminSql = null, existingPublicObjects = false } = {}) {
   const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects };
   function client(role) {
     return {
       async query(sql, params = []) {
         state.events.push({ role, sql, params });
+        if (role === "stage_admin" && sql === failAdminSql) throw Object.assign(new Error("secret-bearing host and SQL details"), { code: "42501" });
         if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role }] };
         if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
         if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
@@ -249,6 +250,9 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   assert.ok(migrationEvents.every((event) => event.role === "two_stage_migrator"));
   assert.ok(migrationEvents.some((event) => event.sql.includes("pg_advisory_lock")));
   assert.ok(migrationEvents.some((event) => event.sql === "BEGIN"));
+  assert.ok(migrationEvents.some((event) => event.sql.startsWith("CREATE SCHEMA IF NOT EXISTS two_staging_meta")));
+  assert.ok(!success.state.events.some((event) => event.sql === "ALTER SCHEMA public OWNER TO \"two_stage_migrator\""));
+  assert.ok(!success.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto" && event.role === "stage_admin"));
 
   const failure = makeInitHarness({ failMigration: true });
   await assert.rejects(initializeStagingDatabase({ ...input, adminPool: failure.adminPool, migrationPool: failure.migrationPool }), /queue was stopped/u);
@@ -259,6 +263,20 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   const populated = makeInitHarness({ existingPublicObjects: true });
   await assert.rejects(initializeStagingDatabase({ ...input, adminPool: populated.adminPool, migrationPool: populated.migrationPool }), /non-empty public schema/u);
   assert.ok(!populated.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto"));
+});
+
+test("staging initializer reports the safe admin SQL step for a 42501 denial", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const failure = makeInitHarness({ failAdminSql: "GRANT USAGE, CREATE ON SCHEMA public TO \"two_stage_migrator\"" });
+  let diagnostic;
+  try {
+    await initializeStagingDatabase({ adminPool: failure.adminPool, migrationPool: failure.migrationPool, env, schemaSql: "BASELINE SQL", migrations: [] });
+  } catch (error) {
+    diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
+  }
+  assert.equal(diagnostic, "[PERMISSIONS] PostgreSQL denied GRANT USAGE, CREATE to the migration role on public for the administrative role (42501).");
+  assert.doesNotMatch(diagnostic, /secret-bearing|stage_admin|two_stage_migrator/iu);
+  assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
 });
 
 test("unified staging preflight reports missing variables, blocks unverified infrastructure, and compares migration ledger", () => {

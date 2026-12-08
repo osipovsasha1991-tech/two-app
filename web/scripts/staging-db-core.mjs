@@ -6,6 +6,13 @@ import { classifyStagingDatabaseState } from "./staging-preflight-core.mjs";
 export const STAGING_ADVISORY_LOCK_SQL = "SELECT pg_advisory_lock(hashtext('two-schema-migrations'))";
 export const STAGING_ADVISORY_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('two-schema-migrations'))";
 const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_photos", "object_storage_deletions"];
+const SAFE_PERMISSION_STEPS = new Map([
+  ["admin-grant-connect", "GRANT CONNECT on two_stage"],
+  ["admin-revoke-runtime-create", "REVOKE CREATE from the runtime role on public"],
+  ["admin-grant-migrator-create", "GRANT USAGE, CREATE to the migration role on public"],
+  ["admin-grant-runtime-usage", "GRANT USAGE to the runtime role on public"],
+  ["migration-baseline", "apply the schema baseline as the migration role"],
+]);
 
 const SAFE_DATABASE_DIAGNOSTICS = new Map([
   ["ENOTFOUND", ["DNS", "DNS lookup failed; verify the cluster hostname in the Timeweb panel."]],
@@ -40,7 +47,7 @@ const SAFE_DATABASE_DIAGNOSTICS = new Map([
   ["28P01", ["AUTHENTICATION", "PostgreSQL rejected the runtime credentials."]],
   ["28000", ["AUTHENTICATION", "PostgreSQL rejected the role or authentication configuration."]],
   ["3D000", ["DATABASE_MISSING", "The requested staging database does not exist on this cluster."]],
-  ["42501", ["PERMISSIONS", "The runtime role lacks a required connection or catalog permission."]],
+  ["42501", ["PERMISSIONS", "The role executing this staging operation lacks a required PostgreSQL privilege."]],
   ["08001", ["CONNECTION", "PostgreSQL could not establish the requested connection."]],
   ["08004", ["CONNECTION", "The PostgreSQL server rejected the connection request."]],
   ["08006", ["CONNECTION", "The PostgreSQL connection failed before checks completed."]],
@@ -66,6 +73,10 @@ function errorCodes(error) {
 }
 
 export function formatStagingDatabaseDiagnostic(error, phase) {
+  if (error?.safePermissionStep && SAFE_PERMISSION_STEPS.has(error.safePermissionStep)) {
+    const role = error.safePermissionStep === "migration-baseline" ? "migration" : "administrative";
+    return `[PERMISSIONS] PostgreSQL denied ${SAFE_PERMISSION_STEPS.get(error.safePermissionStep)} for the ${role} role (42501).`;
+  }
   const localCategory = error?.safeDiagnosticCategory;
   if (localCategory === "PERMISSIONS") return "[PERMISSIONS] The staging role attributes or grants do not meet the required policy.";
   if (localCategory === "IDENTITY") return "[STAGING_GUARD] The connected database or role did not match the explicit staging target.";
@@ -102,6 +113,20 @@ function stagingCheckError(message, category = "SCHEMA") {
   const error = new Error(message);
   error.safeDiagnosticCategory = category;
   return error;
+}
+
+async function runPermissionStep(client, sql, safePermissionStep) {
+  try {
+    return await client.query(sql);
+  } catch (error) {
+    if (errorCodes(error).includes("42501")) {
+      const safeError = new Error("A staging initialization privilege was denied.");
+      safeError.code = "42501";
+      safeError.safePermissionStep = safePermissionStep;
+      throw safeError;
+    }
+    throw error;
+  }
 }
 
 function expectedConfig(env) {
@@ -199,17 +224,13 @@ export async function provisionStagingRoles(adminPool, env, target) {
       if (!marker.rows[0]?.marker && existing.rows[0]?.has_objects) {
         throw new Error("Refusing staging role setup on a non-empty public schema without the verified baseline marker.");
       }
-      await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
       const database = quoteIdentifier(STAGING_DB_NAME);
       const migrationIdentifier = quoteIdentifier(migrator);
       const runtimeIdentifier = quoteIdentifier(runtime);
-      await client.query(`GRANT CONNECT ON DATABASE ${database} TO ${migrationIdentifier}, ${runtimeIdentifier}`);
-      await client.query(`REVOKE CREATE ON SCHEMA public FROM PUBLIC, ${runtimeIdentifier}`);
-      await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${migrationIdentifier}`);
-      await client.query(`GRANT USAGE ON SCHEMA public TO ${runtimeIdentifier}`);
-      await client.query(`ALTER SCHEMA public OWNER TO ${migrationIdentifier}`);
-      await client.query(`CREATE SCHEMA IF NOT EXISTS two_staging_meta AUTHORIZATION ${migrationIdentifier}`);
-      await client.query(`REVOKE ALL ON SCHEMA two_staging_meta FROM PUBLIC, ${runtimeIdentifier}`);
+      await runPermissionStep(client, `GRANT CONNECT ON DATABASE ${database} TO ${migrationIdentifier}, ${runtimeIdentifier}`, "admin-grant-connect");
+      await runPermissionStep(client, `REVOKE CREATE ON SCHEMA public FROM PUBLIC, ${runtimeIdentifier}`, "admin-revoke-runtime-create");
+      await runPermissionStep(client, `GRANT USAGE, CREATE ON SCHEMA public TO ${migrationIdentifier}`, "admin-grant-migrator-create");
+      await runPermissionStep(client, `GRANT USAGE ON SCHEMA public TO ${runtimeIdentifier}`, "admin-grant-runtime-usage");
       await client.query("COMMIT");
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch { error.destroyClient = true; }
@@ -238,7 +259,16 @@ async function ensureBaseline(client, schemaSql, migrator, runtime, markDestroy)
         ) AS has_objects
       `);
       if (existing.rows[0]?.has_objects) throw new Error("Refusing to apply the initial baseline to a non-empty public schema.");
-      await client.query(schemaSql);
+      try { await client.query(schemaSql); }
+      catch (error) {
+        if (errorCodes(error).includes("42501")) {
+          const safeError = new Error("The migration role was denied a privilege while applying the schema baseline.");
+          safeError.code = "42501";
+          safeError.safePermissionStep = "migration-baseline";
+          throw safeError;
+        }
+        throw error;
+      }
       await client.query("INSERT INTO two_staging_meta.baseline_install (id, schema_sha256) VALUES (1, $1)", [digest]);
     }
     await client.query("COMMIT");

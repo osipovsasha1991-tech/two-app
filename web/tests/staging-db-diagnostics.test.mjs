@@ -156,4 +156,8 @@ test("configuration, target guard, and internal check failures have distinct fix
   const permissionFailure = Object.assign(new Error("secret-bearing internal details"), { safeDiagnosticCategory: "PERMISSIONS" });
   assert.equal(formatStagingDatabaseDiagnostic(permissionFailure, "internal"), "[PERMISSIONS] The staging role attributes or grants do not meet the required policy.");
   assert.doesNotMatch(formatStagingDatabaseDiagnostic(permissionFailure, "internal"), /secret-bearing/iu);
+  const adminFailure = Object.assign(new Error("secret-bearing SQL and host details"), { code: "42501", safePermissionStep: "admin-grant-migrator-create" });
+  assert.equal(formatStagingDatabaseDiagnostic(adminFailure, "connection"), "[PERMISSIONS] PostgreSQL denied GRANT USAGE, CREATE to the migration role on public for the administrative role (42501).");
+  assert.doesNotMatch(formatStagingDatabaseDiagnostic(adminFailure, "connection"), /secret-bearing|SQL and host/iu);
+  assert.match(formatStagingDatabaseDiagnostic(Object.assign(new Error("private"), { code: "42501" }), "connection"), /role executing this staging operation/u);
 });

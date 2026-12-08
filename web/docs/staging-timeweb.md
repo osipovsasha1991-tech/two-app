@@ -259,6 +259,34 @@ The diagnostic should pass PostgreSQL SSLRequest, verify-full TLS, runtime authe
 
 Only after the read-only checks pass and the operator confirms the exact empty `two_stage`, the following interactive block asks for the admin and migration passwords without echoing them. It applies the schema baseline and ordered migration queue. It is not part of build or start; it must be run manually once:
 
+Before initialization, enable `pgcrypto` specifically for `two_stage` in Timeweb DBaaS → cluster `two-test` → **Configuration** → **Extensions**. The baseline uses `gen_random_uuid()` and retains `CREATE EXTENSION IF NOT EXISTS pgcrypto`; the migration role has database `CREATE`, but it is not a superuser. Timeweb manages the available extensions through that panel. The initializer does not change ownership of `public`: it grants the migrator `USAGE, CREATE`, then the migrator creates its private metadata schema itself. Runtime receives only `USAGE` on `public` and no `CREATE`.
+
+If an older initializer reports `42501`, first run this read-only query in the Timeweb SQL console connected to **two_stage** as `gen_user`. It returns only database/role identity, booleans, schema owner name, and extension presence:
+
+```sql
+SELECT
+  current_database() AS database_name,
+  current_user AS executing_role,
+  (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()) = current_user AS admin_owns_database,
+  has_database_privilege(current_user, current_database(), 'CREATE') AS admin_can_create_in_database,
+  has_database_privilege('two_stage_migrator', current_database(), 'CREATE') AS migrator_can_create_in_database,
+  has_schema_privilege('two_stage_migrator', 'public', 'CREATE') AS migrator_can_create_in_public,
+  has_schema_privilege('two_stage_runtime', 'public', 'CREATE') AS runtime_can_create_in_public,
+  (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public') AS public_schema_owner,
+  EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') AS pgcrypto_installed;
+```
+
+The expected target is `two_stage`; `migrator_can_create_in_database` and `migrator_can_create_in_public` must be true; `runtime_can_create_in_public` must be false; `pgcrypto_installed` must be true. `admin_owns_database` helps determine whether `gen_user` can perform the setup grants. If pgcrypto is absent, enable it in the Timeweb panel, not by granting superuser privileges. If permissions need correction, use the Timeweb per-database permission UI, or—only as the database owner on `two_stage`—run these narrowly scoped grants:
+
+```sql
+GRANT CONNECT ON DATABASE two_stage TO two_stage_migrator, two_stage_runtime;
+GRANT USAGE, CREATE ON SCHEMA public TO two_stage_migrator;
+GRANT USAGE ON SCHEMA public TO two_stage_runtime;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, two_stage_runtime;
+```
+
+Do not grant `CREATE` on `public` to the runtime role. The current CLI prints a safe operation label for 42501 failures; do not infer that the runtime role caused an error during admin initialization.
+
 ```sh
 set +x
 set -eu
