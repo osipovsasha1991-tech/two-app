@@ -1,5 +1,3 @@
-import { isIP } from "node:net";
-
 /** @param {string} password */
 export function isValidPassword(password) {
   const bytes = new TextEncoder().encode(password).length;
@@ -10,8 +8,20 @@ export function isValidPassword(password) {
 export function parseTrustedClientIp(value, configuredHeader) {
   if (configuredHeader !== "x-real-ip" || typeof value !== "string") return null;
   const ip = value.trim();
-  if (!ip || ip.includes(",") || isIP(ip) === 0) return null;
+  if (!ip || ip.includes(",") || !isValidIpAddress(ip)) return null;
   return ip;
+}
+
+function isValidIpAddress(value) {
+  const octets = value.split(".");
+  if (octets.length === 4 && octets.every((octet) => /^(?:0|[1-9]\d{0,2})$/u.test(octet) && Number(octet) <= 255)) return true;
+  if (!value.includes(":") || value.includes("%")) return false;
+  try {
+    const parsed = new URL(`http://[${value}]/`);
+    return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
+  } catch {
+    return false;
+  }
 }
 
 /** @param {unknown} value @param {string} [fallback] */

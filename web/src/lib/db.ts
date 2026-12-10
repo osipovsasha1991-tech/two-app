@@ -14,12 +14,13 @@ for (const name of requiredEnv) {
   if (!process.env[name]) throw new Error(`${name} is not configured`);
 }
 
-const certificatePath = process.env.TWO_DEPLOYMENT_ENV === "staging"
-  ? path.resolve(process.cwd(), process.env.STAGING_DB_CA_FILE || "")
-  : path.join(process.cwd(), "certs", "root.crt");
-if (process.env.TWO_DEPLOYMENT_ENV === "staging" && !certificatePath.startsWith(path.resolve(process.cwd(), "certs") + path.sep)) {
-  throw new Error("Staging PostgreSQL CA file must be inside the certs directory.");
-}
+const certificatePath = (() => {
+  if (process.env.TWO_DEPLOYMENT_ENV !== "staging") return path.join(process.cwd(), "certs", "root.crt");
+  const configuredPath = (process.env.STAGING_DB_CA_FILE || "").replaceAll("\\", "/");
+  const match = /^certs\/([^/]+)$/u.exec(configuredPath);
+  if (!match || match[1] === "." || match[1] === "..") throw new Error("Staging PostgreSQL CA file must be inside the certs directory.");
+  return path.join(process.cwd(), "certs", match[1]);
+})();
 const certificate = readFileSync(certificatePath, "utf8");
 
 const globalForDb = globalThis as unknown as { dbPool: Pool | undefined };

@@ -1,19 +1,23 @@
 
 "use client";
 
-import { useState, useEffect, type FormEvent } from "react";
+import { useState, useEffect, useCallback, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import CoupleEntries from "@/app/space/couple-entries";
 import InvitePanel from "@/app/space/invite-panel";
 import CouplePhotos from "@/app/space/couple-photos";
+import CalendarView from "@/app/space/calendar-view";
+import ProfilePanels from "@/app/space/profile-panels";
+import NotificationCenter from "@/app/space/notification-center";
+import AppDialog from "@/components/app-dialog";
 
 const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
-  { id: "plans", icon: "▦", label: "Планы" },
+  { id: "calendar", icon: "▦", label: "Календарь" },
   { id: "memories", icon: "♡", label: "Воспоминания" },
   { id: "collection", icon: "◇", label: "Коллекция" },
-  { id: "us", icon: "∞", label: "Мы" },
+  { id: "profile", icon: "∞", label: "Профиль" },
 ];
 
 type CoupleMember = {
@@ -30,6 +34,18 @@ type CoupleData = {
   created_at: string;
 };
 
+type HomeSummary = {
+  daysTogether: number | null;
+  daysFromRelationshipStart: boolean;
+  nextEvents: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
+  nextTrip: { id: string; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
+  nextTasks: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
+  partnerWishlist: Array<{ id: string; title: string; category: string; priority: number }>;
+  suggestions: Array<{ category: string; answer: string }>;
+  recentMemories: Array<{ id: string; caption: string; taken_at: string | null; url: string }>;
+  onThisDay: Array<{ id: string; caption: string; taken_at: string; url: string }>;
+};
+
 export default function Home() {
   const router = useRouter();
 
@@ -37,6 +53,7 @@ export default function Home() {
   const [daysTogether, setDaysTogether] = useState<number | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
   const [couple, setCouple] = useState<CoupleData | null>(null);
   const [members, setMembers] = useState<CoupleMember[]>([]);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -50,21 +67,42 @@ export default function Home() {
   const [leaveMessage, setLeaveMessage] = useState("");
   const [profileId, setProfileId] = useState("");
   const [profileName, setProfileName] = useState("");
+  const [profileBirthday, setProfileBirthday] = useState("");
+  const [profileBirthdayVisibility, setProfileBirthdayVisibility] = useState<"private" | "partner">("partner");
+  const [profileGender, setProfileGender] = useState("");
+  const [profileCity, setProfileCity] = useState("");
   const [profileMessage, setProfileMessage] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
   const [avatarMessage, setAvatarMessage] = useState("");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
+  const [tripAlbumBusy, setTripAlbumBusy] = useState(false);
+  const [tripAlbumMessage, setTripAlbumMessage] = useState("");
+  const [focusCollectionEntryId, setFocusCollectionEntryId] = useState<string | null>(null);
+  const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
+  const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
 
-  const firstName = members[0]?.display_name || "Вы";
-  const secondName = members[1]?.display_name || "Ваша пара";
-  const coupleNames = `${firstName} & ${secondName}`;
+  const clearCollectionFocus = useCallback(() => setFocusCollectionEntryId(null), []);
+  const clearCalendarFocus = useCallback(() => { setFocusCalendarEventId(null); setFocusCalendarEventDate(null); }, []);
+
+  function activateTab(tab: string, updateUrl = true) {
+    if (!tabs.some((item) => item.id === tab)) return;
+    setActiveTab(tab);
+    if (updateUrl && typeof window !== "undefined") {
+      window.history.pushState({ twoTab: tab }, "", `/space?tab=${encodeURIComponent(tab)}`);
+    }
+  }
+
+  const coupleNames = members.map((member) => member.display_name?.trim()).filter((name): name is string => Boolean(name)).join(" & ");
   const coupleCreatedDate = couple?.created_at
     ? new Date(couple.created_at).toISOString().slice(0, 10).split("-").reverse().join(".")
     : "—";
 
   async function handleSignOut() {
     setSigningOut(true);
+    setSignOutError(false);
 
     try {
       const response = await fetch("/api/auth/logout", {
@@ -78,9 +116,27 @@ export default function Home() {
       router.replace("/auth");
       router.refresh();
     } catch {
-      alert("Не удалось выйти из аккаунта. Попробуй ещё раз.");
+      setSignOutError(true);
       setSigningOut(false);
     }
+  }
+
+  async function createTripAlbum() {
+    const trip = homeSummary?.nextTrip;
+    if (!trip) return;
+    setTripAlbumBusy(true);
+    setTripAlbumMessage("");
+    try {
+      const response = await fetch("/api/couples/albums", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: trip.title, description: "Воспоминания о путешествии", calendarEventId: trip.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось создать альбом.");
+      activateTab("memories");
+    } catch (error) {
+      setTripAlbumMessage(error instanceof Error ? error.message : "Не удалось создать альбом.");
+    } finally { setTripAlbumBusy(false); }
   }
 
   async function handlePasswordChange(event: FormEvent<HTMLFormElement>) {
@@ -128,11 +184,6 @@ export default function Home() {
 
   async function handleLeaveCouple() {
     const solo = members.length === 1;
-    const confirmation = solo
-      ? "Вы единственный участник. Пространство, приглашения и все общие записи будут удалены без возможности восстановления. Продолжить?"
-      : "Выйти из пары? Пространство и общие записи останутся партнёру. Если вы владелец, партнёр станет владельцем.";
-    if (!window.confirm(confirmation)) return;
-
     setLeavingCouple(true);
     setLeaveMessage("");
     try {
@@ -143,7 +194,11 @@ export default function Home() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось выйти из пространства.");
-      router.replace("/setup");
+      setConfirmLeave(false);
+      setCouple(null);
+      setMembers([]);
+      setActiveTab("home");
+      window.history.replaceState(null, "", "/space");
       router.refresh();
     } catch (error) {
       setLeaveMessage(error instanceof Error ? error.message : "Не удалось выйти из пространства.");
@@ -159,11 +214,15 @@ export default function Home() {
       const response = await fetch("/api/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ displayName: profileName }),
+        body: JSON.stringify({ displayName: profileName, birthday: profileBirthday || null, birthdayVisibility: profileBirthdayVisibility, gender: profileGender || null, city: profileCity || null }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось сохранить имя.");
       setProfileName(result.profile.displayName);
+      setProfileBirthday(result.profile.birthday ?? "");
+      setProfileBirthdayVisibility(result.profile.birthdayVisibility ?? "partner");
+      setProfileGender(result.profile.gender ?? "");
+      setProfileCity(result.profile.city ?? "");
       setMembers((current) => current.map((member) => member.user_id === profileId ? { ...member, display_name: result.profile.displayName } : member));
       setProfileMessage("Имя сохранено.");
     } catch (error) {
@@ -242,16 +301,16 @@ export default function Home() {
 
         if (!active) return;
 
-        if (!data.couple) {
-          router.replace("/setup");
-          return;
-        }
-
         setCouple(data.couple);
-        setCoupleNameDraft(data.couple.name);
+        setCoupleNameDraft(data.couple?.name ?? "");
         setMembers(data.members || []);
         setProfileId(profileData.profile.id);
         setProfileName(profileData.profile.displayName);
+        setProfileAvatar(profileData.profile.avatarUrl);
+        setProfileBirthday(profileData.profile.birthday ?? "");
+        setProfileBirthdayVisibility(profileData.profile.birthdayVisibility ?? "partner");
+        setProfileGender(profileData.profile.gender ?? "");
+        setProfileCity(profileData.profile.city ?? "");
         setCheckingAuth(false);
       } catch {
         if (!active) return;
@@ -267,6 +326,44 @@ export default function Home() {
   }, [router]);
 
   useEffect(() => {
+    const syncTab = () => {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab") || "home";
+      if (tabs.some((item) => item.id === tab)) setActiveTab(tab);
+      setFocusCollectionEntryId(params.get("entry"));
+      setFocusCalendarEventId(params.get("event"));
+      setFocusCalendarEventDate(params.get("eventDate"));
+    };
+    syncTab();
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
+
+  useEffect(() => {
+    const navigate = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== "object") return;
+      const data = detail as Record<string, unknown>;
+      const tab = data.tab;
+      if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
+      const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
+      const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
+      const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
+      setActiveTab(tab);
+      setFocusCollectionEntryId(entryId);
+      setFocusCalendarEventId(eventId);
+      setFocusCalendarEventDate(eventDate);
+      const params = new URLSearchParams({ tab });
+      if (entryId) params.set("entry", entryId);
+      if (eventId) params.set("event", eventId);
+      if (eventDate) params.set("eventDate", eventDate);
+      window.history.pushState({ twoTab: tab }, "", `/space?${params.toString()}`);
+    };
+    window.addEventListener("two:navigate", navigate);
+    return () => window.removeEventListener("two:navigate", navigate);
+  }, []);
+
+  useEffect(() => {
     if (!couple?.created_at) return;
     const now = new Date();
     const created = new Date(couple.created_at);
@@ -275,6 +372,23 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDaysTogether(Math.max(1, Math.floor((today - startDay) / 86400000) + 1));
   }, [couple]);
+
+  useEffect(() => {
+    if (checkingAuth) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/home/summary", { cache: "no-store" });
+        const result = await response.json();
+        if (!response.ok) throw new Error("home_summary_unavailable");
+        if (active) setHomeSummary(result as HomeSummary);
+      } catch { /* Keep the last successfully loaded summary while temporarily offline. */ }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 60000);
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, [checkingAuth, couple?.id]);
 
   if (checkingAuth) {
     return (
@@ -315,24 +429,19 @@ export default function Home() {
         {activeTab === "home" ? (
           <>
             <section className="welcome">
-              <p className="eyebrow">ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО</p>
-              <h1>
-                {firstName} <span className="gold-amp">&</span> {secondName}
-                <br />
-                <em>Всё самое важное — вместе.</em>
-              </h1>
-              <p className="subtitle">
-                {couple?.name || "Маленький мир, который принадлежит только вам двоим."}
-              </p>
+              <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
+              <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
+              <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
             </section>
+            <div className="-mt-5 mb-4 flex justify-end"><NotificationCenter /></div>
 
-            <section className="days-card">
+            {couple ? <section className="days-card">
               <p className="eyebrow light">ВАША ИСТОРИЯ</p>
-              <div className="days-number">{daysTogether ?? "—"}</div>
-              <h2>Дней в TWO</h2>
-              <p>Общее пространство создано {coupleCreatedDate}</p>
+              <div className="days-number">{homeSummary?.daysTogether ?? daysTogether ?? "—"}</div>
+              <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
+              <p>{homeSummary?.daysFromRelationshipStart ? "С даты начала ваших отношений" : `Общее пространство создано ${coupleCreatedDate}`}</p>
               <div className="card-decoration">TWO</div>
-            </section>
+            </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-4 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-5 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[#29483A]">Создать или присоединиться</button></section>}
 
             <section className="quick-section">
               <div className="section-heading">
@@ -341,47 +450,63 @@ export default function Home() {
               </div>
 
               <div className="quick-grid">
-                <button onClick={() => setActiveTab("plans")} className="quick-card">
+                <button onClick={() => activateTab("calendar")} className="quick-card">
                   <span>▦</span>
-                  <strong>Планы</strong>
-                  <small>Ваши общие идеи</small>
+                  <strong>Календарь</strong>
+                  <small>Даты и планы</small>
                 </button>
 
-                <button onClick={() => setActiveTab("memories")} className="quick-card">
+                <button onClick={() => activateTab("memories")} className="quick-card">
                   <span>♡</span>
                   <strong>Воспоминания</strong>
                   <small>Моменты вместе</small>
                 </button>
 
-                <button onClick={() => setActiveTab("collection")} className="quick-card">
+                <button onClick={() => activateTab("collection")} className="quick-card">
                   <span>◇</span>
                   <strong>Коллекция</strong>
                   <small>То, что нравится</small>
                 </button>
 
-                <button onClick={() => setActiveTab("us")} className="quick-card">
+                <button onClick={() => activateTab("profile")} className="quick-card">
                   <span>∞</span>
-                  <strong>Мы</strong>
-                  <small>Всё о вас двоих</small>
+                  <strong>Профиль</strong>
+                  <small>О вас и ваших предпочтениях</small>
                 </button>
               </div>
             </section>
+            {couple && <CoupleEntries kind="plan" title="В планах" compact />}
+            {!!homeSummary?.nextEvents.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДАТЫ</p><h2 className="mt-2 font-serif text-2xl">Ближайшее</h2><div className="mt-4 grid gap-2">{homeSummary.nextEvents.map((event) => {
+              const eventDate = new Date(event.startsAt);
+              const today = new Date();
+              const dayCount = Math.max(0, Math.ceil((Date.UTC(eventDate.getFullYear(), eventDate.getMonth(), eventDate.getDate()) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000));
+              return <button key={`${event.id}-${event.startsAt}`} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{event.title}</span><span className="text-xs text-[#77776f]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: event.allDay ? "UTC" : undefined })}{!dayCount ? " · сегодня" : ` · через ${dayCount} дн.`}</span></span><span aria-hidden="true">↗</span></button>;
+            })}</div></section>}
+            {!!homeSummary?.nextTasks.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[#77776f]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
+            {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[#29483A] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[#d3bd83]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: homeSummary.nextTrip?.id, eventDate: homeSummary.nextTrip?.startsAt } }))} className="rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть в календаре</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="rounded-full bg-white px-4 py-2 text-sm font-medium text-[#29483A] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+            {!!homeSummary?.partnerWishlist.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => activateTab("collection")} className="rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[#77776f]">{item.category} · желание партнёра</span></button>)}</div></section>}
+            {!!homeSummary?.suggestions.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-[#29483A] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[#d3bd83]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
+            {!!homeSummary?.recentMemories.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[#29483A]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => activateTab("memories")} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+            {!!homeSummary?.onThisDay.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => activateTab("memories")} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
           </>
-        ) : activeTab === "plans" ? (
-          <CoupleEntries kind="plan" title="Наши планы" />
+        ) : activeTab === "calendar" ? (
+          <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} />
         ) : activeTab === "collection" ? (
-          <CoupleEntries kind="collection" title="Наша коллекция" />
+          <>
+            {couple && <CoupleEntries kind="collection" title="Наша коллекция" focusEntryId={focusCollectionEntryId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} />}
+            <ProfilePanels hasCouple={Boolean(couple)} gender={profileGender} initialTab="wishlist" showTabs={false} />
+          </>
         ) : activeTab === "memories" ? (
-          <CoupleEntries kind="memory" title="Наши воспоминания" />
-        ) : activeTab === "us" ? (
+          couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>
+        ) : activeTab === "profile" ? (
           <section className="couple-page">
-            <p className="eyebrow">ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО</p>
+            <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ПРОФИЛЬ"}</p>
 
             <h1 className="couple-title">
               Это <em>мы.</em>
             </h1>
 
-            <div className="member-profile-grid" aria-label="Участники пары">
+            {couple && <div className="member-profile-grid" aria-label="Участники пары">
               {members.map((member) => (
                 <article className="member-profile" key={member.user_id}>
                   {member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
@@ -389,12 +514,12 @@ export default function Home() {
                   <p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p>
                 </article>
               ))}
-            </div>
+            </div>}
 
-            <div className="couple-names">
+            {couple && <div className="couple-names">
               <h2>{coupleNames}</h2>
               <p>Два человека. Один общий мир.</p>
-            </div>
+            </div>}
 
             {couple?.role === "owner" && (
               <form onSubmit={handleCoupleNameChange} className="mt-5 grid gap-2 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
@@ -412,6 +537,10 @@ export default function Home() {
               <label className="grid gap-1 text-sm">Ваше имя
                 <input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
               </label>
+              <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
+              <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
+              <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
+              <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
               <button disabled={savingProfile} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем..." : "Сохранить имя"}</button>
               {profileMessage && <p role="status" className="text-sm text-[#29483A]">{profileMessage}</p>}
               <label className="grid gap-1 text-sm">Фото профиля (JPEG, PNG или WebP, до 10 МБ)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] p-3" /></label>
@@ -420,14 +549,14 @@ export default function Home() {
               <p className="text-xs text-[#77776f]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
             </form>
 
-            <div className="couple-counter">
+            {couple && <div className="couple-counter">
               <p className="eyebrow light">КАЖДЫЙ ДЕНЬ — ВАШ</p>
               <div className="couple-number">{daysTogether ?? "—"}</div>
               <h3>дней в TWO</h3>
               <p>С {coupleCreatedDate}</p>
-            </div>
+            </div>}
 
-            <section className="story-section">
+            {couple && <section className="story-section">
               <p className="eyebrow">ВАША ИСТОРИЯ</p>
               <h2>Важные даты</h2>
 
@@ -439,12 +568,12 @@ export default function Home() {
                 </div>
                 <span>{coupleCreatedDate}</span>
               </div>
-            </section>
+            </section>}
 
-            <div className="couple-note">
+            {couple && <div className="couple-note">
               <span>∞</span>
               <p>Самые важные моменты ещё впереди.</p>
-            </div>
+            </div>}
 
             <section className="mt-8 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
               <p className="eyebrow">БЕЗОПАСНОСТЬ</p>
@@ -464,18 +593,16 @@ export default function Home() {
               </form>
               {passwordMessage && <p role="status" className="mt-3 text-sm text-[#29483A]">{passwordMessage}</p>}
             </section>
-            <CoupleEntries kind="note" title="Общие заметки" compact />
-            <CoupleEntries kind="goal" title="Общие цели" compact />
-            <CoupleEntries kind="habit" title="Привычки вместе" compact />
-            <CouplePhotos />
+            <ProfilePanels hasCouple={Boolean(couple)} gender={profileGender} />
+            {couple && <><CoupleEntries kind="note" title="Общие заметки" compact /><CoupleEntries kind="goal" title="Общие цели" compact /><CoupleEntries kind="habit" title="Привычки вместе" compact /></>}
             {couple?.role === "owner" && <InvitePanel />}
-            <section className="mt-8 rounded-2xl border border-[#e7d8d1] bg-white/70 p-5">
+            {couple && <section className="mt-8 rounded-2xl border border-[#e7d8d1] bg-white/70 p-5">
               <p className="eyebrow">СОСТАВ ПАРЫ</p>
               <h2 className="mt-2 text-xl">Выйти из пространства</h2>
               <p className="mt-2 text-sm text-[#77776f]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p>
-              <button type="button" disabled={leavingCouple} onClick={handleLeaveCouple} className="mt-4 rounded-xl border border-[#8b3c30] px-4 py-3 text-sm text-[#8b3c30] disabled:opacity-60">{leavingCouple ? "Выходим..." : "Выйти из пары"}</button>
+              <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[#8b3c30] px-4 py-3 text-sm text-[#8b3c30] disabled:opacity-60">Выйти из пары</button>
               {leaveMessage && <p role="alert" className="mt-3 text-sm text-[#8b3c30]">{leaveMessage}</p>}
-            </section>
+            </section>}
           </section>
         ) : (
           <section className="placeholder">
@@ -489,19 +616,34 @@ export default function Home() {
         )}
       </div>
 
-      <nav className="bottom-nav">
+      <nav className="bottom-nav" aria-label="Основная навигация">
         {tabs.map((tab) => (
           <button
             type="button"
             key={tab.id}
             className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
-            onClick={() => setActiveTab(tab.id)}
+            aria-current={activeTab === tab.id ? "page" : undefined}
+            onClick={() => activateTab(tab.id)}
           >
             <span className="nav-icon">{tab.icon}</span>
             <span>{tab.label}</span>
           </button>
         ))}
       </nav>
+      {confirmLeave && couple && <AppDialog
+        title="Выйти из пары?"
+        description={members.length === 1
+          ? "Вы единственный участник. Пространство, приглашения и общие записи будут удалены без возможности восстановления."
+          : "Общие данные останутся партнёру. Если вы владелец, партнёр станет владельцем пространства."}
+        onClose={() => setConfirmLeave(false)}
+        closeDisabled={leavingCouple}
+      >
+        <div className="grid gap-3">
+          <button type="button" disabled={leavingCouple} onClick={() => void handleLeaveCouple()} className="rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">{leavingCouple ? "Выходим…" : members.length === 1 ? "Удалить пространство и выйти" : "Подтвердить выход"}</button>
+          <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(false)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>
+        </div>
+      </AppDialog>}
+      {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
     </main>
   );
 }

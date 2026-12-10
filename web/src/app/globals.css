@@ -1296,3 +1296,43 @@ button {
     bottom: 12px;
   }
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ivory: #191d19;
+    --paper: #232923;
+    --forest: #38604b;
+    --forest-light: #4a725b;
+    --gold: #c6ad7a;
+    --stone: #aaa69b;
+    --ink: #f1eee5;
+    --muted: #b2b6ae;
+    --line: #3c443d;
+  }
+
+  html,
+  body,
+  .app-shell {
+    background: var(--ivory);
+    color: var(--ink);
+  }
+
+  .topbar {
+    background: rgb(25 29 25 / 94%);
+  }
+
+  .quick-card,
+  input,
+  textarea,
+  select {
+    background-color: var(--paper);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+  }
+}

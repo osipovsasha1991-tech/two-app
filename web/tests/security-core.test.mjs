@@ -127,6 +127,29 @@ test("email-first API and UI keep one email entry point and preserve both auth b
   assert.match(registerRoute, /rollbackAndReleaseClient\(client\)/);
 });
 
+test("auth UI confirms recovery, distinguishes wrong passwords, and resends only after valid credentials", async () => {
+  const authPage = await readFile(new URL("../src/app/auth/page.tsx", import.meta.url), "utf8");
+  const loginRoute = await readFile(new URL("../src/app/api/auth/login/route.ts", import.meta.url), "utf8");
+  const dialog = await readFile(new URL("../src/components/app-dialog.tsx", import.meta.url), "utf8");
+
+  assert.match(authPage, /Введите email/);
+  assert.match(authPage, /setDialogKind\("recovery-confirm"\)/);
+  assert.match(authPage, /Восстановить пароль/);
+  assert.match(authPage, /Отмена/);
+  assert.match(authPage, /Письмо для восстановления пароля отправлено\. Проверь почту/);
+  assert.match(authPage, /Пароль для указанной электронной почты введён неверно/);
+  assert.match(authPage, /passwordInputRef\.current\?\.focus\(\)/);
+  assert.match(authPage, /emailVerificationRequired === true/);
+  assert.doesNotMatch(authPage, /if \(response\.status === 401\) setCanResend\(true\)/);
+
+  const verifyPassword = loginRoute.indexOf("if (!user || !passwordMatches)");
+  const unverifiedResponse = loginRoute.indexOf("emailVerificationRequired: true");
+  assert.ok(verifyPassword >= 0 && unverifiedResponse > verifyPassword);
+  assert.match(dialog, /aria-modal="true"/);
+  assert.match(dialog, /event\.key === "Escape"/);
+  assert.match(dialog, /event\.key !== "Tab"/);
+});
+
 test("email verification creates the existing HTTP-only session and preserves invite return path", async () => {
   const verifyRoute = await readFile(new URL("../src/app/api/auth/verify-email/route.ts", import.meta.url), "utf8");
   const verifyForm = await readFile(new URL("../src/app/auth/verify-email/verify-email-form.tsx", import.meta.url), "utf8");
@@ -167,6 +190,9 @@ test("production rate limiting treats missing or invalid trusted IP headers as u
   assert.equal(parseTrustedClientIp("not-an-ip", "x-real-ip"), null);
   assert.equal(parseTrustedClientIp("198.51.100.10, 203.0.113.1", "x-real-ip"), null);
   assert.equal(parseTrustedClientIp("198.51.100.10", "x-real-ip"), "198.51.100.10");
+  assert.equal(parseTrustedClientIp("2001:db8::1", "x-real-ip"), "2001:db8::1");
+  assert.equal(parseTrustedClientIp("2001:db8:::1", "x-real-ip"), null);
+  assert.equal(parseTrustedClientIp("256.1.1.1", "x-real-ip"), null);
 });
 
 test("missing trusted IP retains global limits and does not invent an IP bucket", () => {
@@ -288,23 +314,20 @@ test("registration diagnostics expose only safe stage and PostgreSQL metadata", 
   }]]);
 });
 
-test("login failures do not reveal whether an account exists or is verified", async () => {
+test("missing accounts and incorrect passwords share the same login failure response", async () => {
   const missingAccount = createLoginFailureAcknowledgement();
   const wrongPassword = createLoginFailureAcknowledgement();
-  const unverifiedAccount = createLoginFailureAcknowledgement();
 
   assert.equal(missingAccount.status, 401);
   assert.equal(wrongPassword.status, 401);
-  assert.equal(unverifiedAccount.status, 401);
   const missingBody = await missingAccount.json();
   assert.deepEqual(missingBody, await wrongPassword.json());
-  assert.deepEqual(missingBody, await unverifiedAccount.json());
   assert.equal(missingAccount.headers.get("cache-control"), "no-store");
 
   const route = await readFile(new URL("../src/app/api/auth/login/route.ts", import.meta.url), "utf8");
   assert.match(route, /user\?\.password_hash \?\? DUMMY_PASSWORD_HASH/);
-  assert.match(route, /!user \|\| !passwordMatches \|\| !user\.email_verified_at/);
-  assert.doesNotMatch(route, /Сначала подтвердите email/);
+  assert.match(route, /if \(!user \|\| !passwordMatches\)/);
+  assert.ok(route.indexOf("if (!user || !passwordMatches)") < route.indexOf("emailVerificationRequired: true"));
 });
 
 test("authenticated password change is session-bound, CSRF-checked, rate-limited, and invalidates other sessions", async () => {
@@ -324,7 +347,7 @@ test("couple entry API scopes every operation to the signed-in member's couple",
   const route = await readFile(new URL("../src/app/api/couples/entries/route.ts", import.meta.url), "utf8");
   assert.match(route, /getCurrentUser\(\)/);
   assert.match(route, /SELECT couple_id FROM couple_members WHERE user_id = \$1/);
-  assert.match(route, /WHERE couple_id = \$1 AND kind = \$2/);
+  assert.match(route, /WHERE entry\.couple_id = \$1 AND entry\.kind = \$2::text/);
   assert.match(route, /WHERE id = \$1 AND couple_id = \$2 AND kind = \$8/);
   assert.match(route, /DELETE FROM couple_entries WHERE id = \$1 AND couple_id = \$2 AND kind = \$3/);
   assert.equal((route.match(/isSameOriginRequest\(request\)/g) ?? []).length, 3);
@@ -333,7 +356,7 @@ test("couple entry API scopes every operation to the signed-in member's couple",
   assert.match(route, /async function beginMembershipTransaction/);
   assert.ok(route.indexOf("SELECT id FROM users WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE"));
   assert.ok(route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE"));
-  assert.equal((route.match(/beginMembershipTransaction\(membership\.user\.id\)/g) ?? []).length, 3, "all writes must revalidate membership under the couple lock");
+  assert.equal((route.match(/beginMembershipTransaction\(membership\.user\.id\)/g) ?? []).length, 9, "all mutating entry actions must revalidate membership under the couple lock");
   assert.match(route, /transaction\.client\.query\("ROLLBACK"\)/);
   assert.match(route, /transaction\.client\.release\(destroy\)/);
 });
@@ -439,6 +462,8 @@ test("API logs contain only fixed messages and never exception values", async ()
     "../src/app/api/auth/resend-verification/route.ts",
     "../src/app/api/auth/reset-password/route.ts",
     "../src/app/api/auth/verify-email/route.ts",
+    "../src/app/api/calendar/events/route.ts",
+    "../src/app/api/couples/albums/route.ts",
     "../src/app/api/couples/create/route.ts",
     "../src/app/api/couples/entries/route.ts",
     "../src/app/api/couples/invite/route.ts",
@@ -447,9 +472,13 @@ test("API logs contain only fixed messages and never exception values", async ()
     "../src/app/api/couples/mine/route.ts",
     "../src/app/api/couples/photos/route.ts",
     "../src/app/api/couples/photos/[id]/route.ts",
+    "../src/app/api/couples/milestones/route.ts",
     "../src/app/api/internal/storage-cleanup/route.ts",
     "../src/app/api/profile/route.ts",
     "../src/app/api/profile/avatar/route.ts",
+    "../src/app/api/profile/preferences/route.ts",
+    "../src/app/api/profile/wishlist/route.ts",
+    "../src/app/api/profile/wishlist/image/route.ts",
   ];
   for (const route of routes) {
     const source = await readFile(new URL(route, import.meta.url), "utf8");
@@ -470,6 +499,8 @@ test("every state-changing API route checks the configured same-origin policy", 
     "../src/app/api/auth/resend-verification/route.ts",
     "../src/app/api/auth/reset-password/route.ts",
     "../src/app/api/auth/verify-email/route.ts",
+    "../src/app/api/calendar/events/route.ts",
+    "../src/app/api/couples/albums/route.ts",
     "../src/app/api/couples/create/route.ts",
     "../src/app/api/couples/entries/route.ts",
     "../src/app/api/couples/invite/route.ts",
@@ -477,8 +508,12 @@ test("every state-changing API route checks the configured same-origin policy", 
     "../src/app/api/couples/leave/route.ts",
     "../src/app/api/couples/mine/route.ts",
     "../src/app/api/couples/photos/route.ts",
+    "../src/app/api/couples/milestones/route.ts",
     "../src/app/api/profile/route.ts",
     "../src/app/api/profile/avatar/route.ts",
+    "../src/app/api/profile/preferences/route.ts",
+    "../src/app/api/profile/wishlist/route.ts",
+    "../src/app/api/profile/wishlist/image/route.ts",
   ];
   for (const route of routes) {
     const source = await readFile(new URL(route, import.meta.url), "utf8");
@@ -522,6 +557,20 @@ test("couple photos migration is additive, repeatable, scoped, and matches the b
   assert.match(checker, /couple photo MIME constraint/);
   assert.ok("2026120801_couple_entries.sql" < "2026120802_couple_photos.sql", "the photo migration must follow the entries migration");
   assert.doesNotMatch(migration, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF\s+NOT\s+EXISTS)/i);
+});
+
+test("calendar-photo links and favorites reuse existing private photo objects", async () => {
+  const migration = await readFile(new URL("../database/migrations/2026120903_photo_calendar_links.sql", import.meta.url), "utf8");
+  const schema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
+  const checker = await readFile(new URL("../scripts/check-schema.mjs", import.meta.url), "utf8");
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS calendar_event_id UUID/u);
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN NOT NULL DEFAULT FALSE/u);
+  assert.match(migration, /REFERENCES calendar_events\(id\) ON DELETE SET NULL/u);
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS couple_photos_calendar_event_idx/u);
+  assert.match(schema, /calendar_event_id UUID/u);
+  assert.match(schema, /is_favorite BOOLEAN NOT NULL DEFAULT FALSE/u);
+  assert.match(checker, /calendar_event_id.*is_favorite/u);
+  assert.doesNotMatch(migration, /\b(DROP TABLE|TRUNCATE|DELETE FROM)\b/iu);
 });
 
 test("storage deletion outbox migration matches baseline and keeps retry state durable", async () => {

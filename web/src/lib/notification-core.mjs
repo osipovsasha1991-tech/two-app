@@ -1,0 +1,125 @@
+import { isValidDateOnly } from "./calendar-core.mjs";
+
+const DAY = 86400000;
+const KINDS = new Set(["event", "birthday", "anniversary", "trip", "task"]);
+
+function dateOnly(value) {
+  if (typeof value !== "string") return null;
+  const date = value.slice(0, 10);
+  return isValidDateOnly(date) ? date : null;
+}
+
+function dayDistance(target, today) {
+  return Math.round((Date.parse(`${target}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / DAY);
+}
+
+function dateLabel(date, today) {
+  const days = dayDistance(date, today);
+  if (days === 0) return "Сегодня";
+  if (days === 1) return "Завтра";
+  if (days > 1) return `Через ${days} дн.`;
+  return "Скоро";
+}
+
+function candidate({ key, kind, title, body, date, calendarEventId = null, entryId = null }) {
+  if (!KINDS.has(kind) || typeof key !== "string" || !key || key.length > 240) return null;
+  const safeTitle = typeof title === "string" ? title.trim().slice(0, 180) : "";
+  if (!safeTitle) return null;
+  const safeCalendarEventId = typeof calendarEventId === "string" ? calendarEventId : null;
+  return {
+    dedupeKey: key,
+    kind,
+    title: safeTitle,
+    body: typeof body === "string" ? body.trim().slice(0, 500) : "",
+    calendarEventId: safeCalendarEventId,
+    entryId: safeCalendarEventId ? null : typeof entryId === "string" ? entryId : null,
+    targetDate: dateOnly(date),
+  };
+}
+
+/** Build bounded, idempotent inbox candidates from data already visible to the authenticated user. */
+export function buildNotificationCandidates({ events = [], automaticEvents = [], entries = [], now = new Date(), settings = {} }) {
+  const instant = new Date(now);
+  if (!Number.isFinite(instant.getTime())) return [];
+  const today = instant.toISOString().slice(0, 10);
+  const limit = new Date(Date.parse(`${today}T00:00:00.000Z`) + 31 * DAY).toISOString().slice(0, 10);
+  const output = new Map();
+
+  for (const event of events) {
+    if (event.automatic === true) continue;
+    const date = dateOnly(event.occurrenceStart);
+    if (!date || date < today || date > limit) continue;
+    const category = String(event.category || "").toLowerCase();
+    const kind = ["trip", "travel", "holiday"].includes(category) ? "trip"
+      : category === "birthday" ? "birthday"
+        : ["relationship", "anniversary"].includes(category) ? "anniversary" : "event";
+    const enabled = kind === "trip" ? settings.travelEnabled
+      : kind === "birthday" ? settings.birthdaysEnabled
+        : kind === "anniversary" ? settings.anniversariesEnabled : settings.eventsEnabled;
+    if (enabled === false) continue;
+    const days = dayDistance(date, today);
+    if (days > 7 && !(Array.isArray(event.reminders) && event.reminders.some((minutes) => Number.isInteger(minutes) && minutes > 0 && minutes >= (days * 24 * 60 - 24 * 60)))) continue;
+    const row = candidate({
+      key: `calendar:${event.id}:${date}`,
+      kind,
+      title: event.title,
+      body: dateLabel(date, today),
+      date,
+      calendarEventId: /^[0-9a-f-]{36}$/iu.test(String(event.id)) ? String(event.id) : null,
+    });
+    if (row) output.set(row.dedupeKey, row);
+  }
+
+  for (const event of automaticEvents) {
+    const date = dateOnly(event.startsAt);
+    if (!date || date < today || date > limit) continue;
+    const kind = event.category === "birthday" ? "birthday" : "anniversary";
+    const enabled = kind === "birthday" ? settings.birthdaysEnabled : settings.anniversariesEnabled;
+    if (enabled === false) continue;
+    const row = candidate({
+      key: `automatic:${event.id}`,
+      kind,
+      title: event.title,
+      body: dateLabel(date, today),
+      date,
+    });
+    if (row) output.set(row.dedupeKey, row);
+  }
+
+  for (const entry of entries) {
+    const details = entry.details && typeof entry.details === "object" && !Array.isArray(entry.details) ? entry.details : {};
+    const isTask = ["task", "goal"].includes(entry.collection_category);
+    const isTrip = entry.collection_category === "travel";
+    if ((!isTask && !isTrip) || (isTask && settings.tasksEnabled === false) || (isTrip && settings.travelEnabled === false)) continue;
+    if (entry.completed_at || details.status === "done") continue;
+    const date = dateOnly(isTrip ? details.startsOn : details.dueDate);
+    if (!date || date < today || date > limit) continue;
+    const kind = isTrip ? "trip" : "task";
+    if (isTrip && typeof entry.calendar_event_id === "string" && [...output.values()].some((item) => item.calendarEventId === entry.calendar_event_id && item.targetDate === date)) continue;
+    const row = candidate({
+      key: `entry:${entry.id}:${kind}:${date}`,
+      kind,
+      title: entry.title,
+      body: `${isTrip ? "Путешествие" : "Срок задачи"} · ${dateLabel(date, today)}`,
+      date,
+      calendarEventId: typeof entry.calendar_event_id === "string" ? entry.calendar_event_id : null,
+      entryId: entry.id,
+    });
+    if (row) output.set(row.dedupeKey, row);
+  }
+
+  return [...output.values()].sort((left, right) => left.targetDate.localeCompare(right.targetDate) || left.title.localeCompare(right.title, "ru")).slice(0, 100);
+}
+
+export function normalizeNotificationSettings(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const fields = ["eventsEnabled", "birthdaysEnabled", "anniversariesEnabled", "travelEnabled", "tasksEnabled"];
+  if (fields.some((key) => typeof input[key] !== "boolean") || Object.keys(input).some((key) => !fields.includes(key))) return null;
+  return {
+    eventsEnabled: input.eventsEnabled,
+    birthdaysEnabled: input.birthdaysEnabled,
+    anniversariesEnabled: input.anniversariesEnabled,
+    travelEnabled: input.travelEnabled,
+    tasksEnabled: input.tasksEnabled,
+  };
+}

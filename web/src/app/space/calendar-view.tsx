@@ -1,0 +1,320 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import AppDialog from "@/components/app-dialog";
+import { expandCalendarEvents, getCalendarFieldsAtInstant, zonedLocalDateTimeToIso } from "@/lib/calendar-core.mjs";
+
+type CalendarEvent = {
+  id: string;
+  occurrenceId: string;
+  occurrenceStart: string;
+  occurrenceEnd?: string | null;
+  title: string;
+  description: string;
+  category: string;
+  startsAt: string;
+  endsAt: string | null;
+  allDay: boolean;
+  location: string | null;
+  url: string | null;
+  timeZone?: string;
+  recurrence: { frequency: string; interval: number; until?: string | null };
+  reminders: number[];
+  scope: "personal" | "couple";
+  exceptions: string[];
+  canEdit: boolean;
+  visibility: "private" | "partner";
+  automatic?: boolean;
+  linkedEntryId?: string | null;
+  linkedEntryTitle?: string | null;
+};
+
+const pad = (value: number) => String(value).padStart(2, "0");
+const dateKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const eventDateKey = (event: CalendarEvent, value: string) => event.allDay
+  ? value.slice(0, 10)
+  : getCalendarFieldsAtInstant(value, event.timeZone || "UTC")?.date ?? dateKey(new Date(value));
+const monthTitle = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
+const weekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+export default function CalendarView({ hasCouple, focusEventId, focusEventDate, onFocused }: { hasCouple: boolean; focusEventId?: string | null; focusEventDate?: string | null; onFocused?: () => void }) {
+  const [month, setMonth] = useState(() => {
+    const focus = focusEventDate ? new Date(focusEventDate) : null;
+    if (focus && Number.isFinite(focus.getTime())) return new Date(focus.getFullYear(), focus.getMonth(), 1);
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const focus = focusEventDate ? new Date(focusEventDate) : null;
+    return focus && Number.isFinite(focus.getTime()) ? dateKey(focus) : dateKey(new Date());
+  });
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingOccurrenceStart, setEditingOccurrenceStart] = useState<string | null>(null);
+  const [editScope, setEditScope] = useState<"series" | "future">("series");
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; occurrenceStart: string; occurrenceDate: string; recurring: boolean; title: string } | null>(null);
+  const [message, setMessage] = useState("");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [eventDate, setEventDate] = useState(dateKey(new Date()));
+  const [eventTime, setEventTime] = useState("18:00");
+  const [eventEndDate, setEventEndDate] = useState("");
+  const [eventEndTime, setEventEndTime] = useState("");
+  const [customReminder, setCustomReminder] = useState(120);
+  const [category, setCategory] = useState("date");
+  const [scope, setScope] = useState<"personal" | "couple">(hasCouple ? "couple" : "personal");
+  const [visibility, setVisibility] = useState<"private" | "partner">("private");
+  const [allDay, setAllDay] = useState(false);
+  const [location, setLocation] = useState("");
+  const [url, setUrl] = useState("");
+  const [frequency, setFrequency] = useState("none");
+  const [interval, setInterval] = useState(1);
+  const [until, setUntil] = useState("");
+  const [reminder, setReminder] = useState(1440);
+  const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setMessage("");
+    const from = new Date(month.getFullYear(), month.getMonth() - 1, 1);
+    const to = new Date(month.getFullYear(), month.getMonth() + 7, 1);
+    try {
+      const response = await fetch(`/api/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`, { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось загрузить календарь.");
+      setEvents(expandCalendarEvents(result.events as CalendarEvent[], from, to));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось загрузить календарь.");
+    } finally { setLoading(false); }
+  }, [month]);
+
+  // The effect starts an async refresh; state changes occur after the fetch resolves.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!focusEventId || !events.length) return;
+    const target = events.find((event) => event.id === focusEventId);
+    if (!target) return;
+    onFocused?.();
+  }, [events, focusEventId, onFocused]);
+
+  const gridDays = useMemo(() => {
+    const first = new Date(month.getFullYear(), month.getMonth(), 1);
+    const offset = (first.getDay() + 6) % 7;
+    const start = new Date(first.getFullYear(), first.getMonth(), 1 - offset);
+    return Array.from({ length: 42 }, (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index));
+  }, [month]);
+
+  const byDay = useMemo(() => {
+    const grouped = new Map<string, CalendarEvent[]>();
+    for (const event of events) {
+      const startKey = eventDateKey(event, event.occurrenceStart);
+      const endKey = event.occurrenceEnd ? eventDateKey(event, event.occurrenceEnd) : startKey;
+      const cursor = new Date(`${startKey}T00:00:00`);
+      const last = new Date(`${endKey}T00:00:00`);
+      for (let days = 0; cursor <= last && days < 366; days += 1) {
+        const key = dateKey(cursor);
+        grouped.set(key, [...(grouped.get(key) ?? []), event]);
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    }
+    return grouped;
+  }, [events]);
+
+  const selectedEvents = byDay.get(selectedDay) ?? [];
+  const upcoming = events.filter((event) => new Date(event.occurrenceStart).getTime() >= Date.now()).slice(0, 5);
+
+  function moveMonth(step: number) {
+    const next = new Date(month.getFullYear(), month.getMonth() + step, 1);
+    setMonth(next);
+    setSelectedDay(dateKey(next));
+  }
+
+  function goToday() {
+    const today = new Date();
+    setMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+    setSelectedDay(dateKey(today));
+  }
+
+  async function createEvent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
+    try {
+      const startIso = allDay ? `${eventDate}T00:00:00.000Z` : zonedLocalDateTimeToIso(eventDate, eventTime, timeZone);
+      const endIso = eventEndDate ? allDay ? `${eventEndDate}T23:59:59.999Z` : zonedLocalDateTimeToIso(eventEndDate, eventEndTime || eventTime, timeZone) : null;
+      const startsAt = startIso ? new Date(startIso) : null;
+      const endsAt = endIso ? new Date(endIso) : null;
+      if (!startsAt || !Number.isFinite(startsAt.getTime()) || (eventEndDate && !endsAt) || (endsAt && (!Number.isFinite(endsAt.getTime()) || endsAt < startsAt))) {
+        throw new Error("Проверьте дату, время, часовой пояс и порядок начала и окончания события.");
+      }
+      const response = await fetch("/api/calendar/events", {
+        method: editingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingId || undefined, title, description, category, startsAt: startsAt.toISOString(), endsAt: endsAt?.toISOString() ?? null, allDay, timeZone,
+          scope, visibility, location: location || null, url: url || null,
+          recurrence: { frequency, interval, until: until || null },
+          reminders: [reminder === -1 ? customReminder : reminder],
+          editScope,
+          splitAt: editingOccurrenceStart,
+          splitDate: editScope === "future" && editingOccurrenceStart
+            ? getCalendarFieldsAtInstant(editingOccurrenceStart, timeZone)?.date ?? null
+            : null,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось сохранить событие.");
+      setShowForm(false);
+      resetForm();
+      await load();
+      setSelectedDay(eventDate);
+      setMessage("Событие сохранено.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось сохранить событие.");
+    } finally { setBusy(false); }
+  }
+
+  function resetForm() {
+    setEditingId(null); setEditingOccurrenceStart(null); setEditScope("series"); setTitle(""); setDescription(""); setEventEndDate(""); setEventEndTime(""); setLocation(""); setUrl(""); setFrequency("none"); setInterval(1); setUntil(""); setReminder(1440); setCustomReminder(120); setVisibility("private"); setAllDay(false); setCategory("date"); setScope(hasCouple ? "couple" : "personal"); setEventTime("18:00"); setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  }
+
+  function editEvent(event: CalendarEvent) {
+    setEditingId(event.id);
+    setEditingOccurrenceStart(event.occurrenceStart);
+    setEditScope("series");
+    setTitle(event.title); setDescription(event.description); setCategory(event.category);
+    const eventTimeZone = event.timeZone || "UTC";
+    const startFields = getCalendarFieldsAtInstant(event.startsAt, eventTimeZone);
+    const endFields = event.endsAt ? getCalendarFieldsAtInstant(event.endsAt, eventTimeZone) : null;
+    setEventDate(event.allDay ? event.startsAt.slice(0, 10) : startFields?.date ?? dateKey(new Date(event.startsAt)));
+    setEventTime(startFields?.time ?? "18:00");
+    setEventEndDate(event.endsAt ? (event.allDay ? event.endsAt.slice(0, 10) : endFields?.date ?? dateKey(new Date(event.endsAt))) : "");
+    setEventEndTime(event.endsAt ? endFields?.time ?? "" : "");
+    setAllDay(event.allDay); setScope(event.scope); setVisibility(event.visibility);
+    setLocation(event.location || ""); setUrl(event.url || "");
+    setTimeZone(eventTimeZone);
+    setFrequency(event.recurrence.frequency); setInterval(event.recurrence.interval || 1); setUntil(event.recurrence.until || "");
+    setReminder(event.reminders[0] ?? 1440); setCustomReminder(event.reminders[0] ?? 120); setShowForm(true);
+  }
+
+  async function removeEvent(id: string, scope: "one" | "future" | "series", occurrenceStart?: string, occurrenceDate?: string) {
+    setBusy(true);
+    try {
+      const params = new URLSearchParams({ id });
+      params.set("scope", scope);
+      if (occurrenceStart) params.set("occurrenceStart", occurrenceStart);
+      if (occurrenceDate) params.set("occurrenceDate", occurrenceDate);
+      const response = await fetch(`/api/calendar/events?${params.toString()}`, { method: "DELETE" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось удалить событие.");
+      await load();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось удалить событие."); }
+    finally { setBusy(false); }
+  }
+
+  function askDelete(event: CalendarEvent) {
+    setPendingDelete({ id: event.id, occurrenceStart: event.occurrenceStart, occurrenceDate: eventDateKey(event, event.occurrenceStart), recurring: event.recurrence.frequency !== "none", title: event.title });
+  }
+
+  async function confirmDeleteEvent(scope: "one" | "future" | "series") {
+    if (!pendingDelete) return;
+    const request = pendingDelete;
+    setPendingDelete(null);
+    await removeEvent(request.id, scope, scope !== "series" && request.recurring ? request.occurrenceStart : undefined, scope === "future" && request.recurring ? request.occurrenceDate : undefined);
+  }
+
+  return <section className="mt-8 grid gap-6">
+    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-6">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" aria-label="Предыдущий месяц" onClick={() => moveMonth(-1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl">‹</button>
+        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="mt-1 font-serif text-2xl capitalize">{monthTitle.format(month)}</h2></div>
+        <button type="button" aria-label="Следующий месяц" onClick={() => moveMonth(1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl">›</button>
+      </div>
+      <div className="mt-3 flex items-center justify-center gap-2">
+        <label className="sr-only" htmlFor="calendar-month">Месяц</label>
+        <select id="calendar-month" value={month.getMonth()} onChange={(event) => setMonth(new Date(month.getFullYear(), Number(event.target.value), 1))} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2 text-sm">
+          {Array.from({ length: 12 }, (_, index) => <option key={index} value={index}>{new Intl.DateTimeFormat("ru-RU", { month: "long" }).format(new Date(2026, index, 1))}</option>)}
+        </select>
+        <label className="sr-only" htmlFor="calendar-year">Год</label>
+        <input id="calendar-year" type="number" min="1900" max="2200" aria-label="Год" value={month.getFullYear()} onChange={(event) => {
+          const year = Number(event.target.value);
+          if (Number.isInteger(year) && year >= 1900 && year <= 2200) setMonth(new Date(year, month.getMonth(), 1));
+        }} className="w-24 rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2 text-center text-sm" />
+      </div>
+      <div className="mt-4 flex justify-center"><button type="button" onClick={goToday} className="rounded-full px-4 py-2 text-sm text-[var(--forest)] hover:bg-[var(--ivory)]">Сегодня</button></div>
+      <div className="mt-4 grid grid-cols-7 border-b border-[var(--line)] pb-2 text-center text-xs text-[var(--muted)]">{weekdayNames.map((day) => <span key={day}>{day}</span>)}</div>
+      <div className="grid grid-cols-7 gap-y-1 pt-2">
+        {gridDays.map((day) => {
+          const key = dateKey(day); const dayEvents = byDay.get(key) ?? [];
+          const today = key === dateKey(new Date()); const selected = key === selectedDay;
+          return <button key={key} type="button" onClick={() => setSelectedDay(key)} aria-label={`${day.toLocaleDateString("ru-RU")}, событий: ${dayEvents.length}`} aria-pressed={selected} className={`flex min-h-14 flex-col items-center rounded-xl px-1 py-1.5 text-sm transition sm:min-h-16 ${day.getMonth() !== month.getMonth() ? "text-[var(--stone)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] !text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
+            <span>{day.getDate()}</span><span className="mt-1 flex min-h-1 gap-0.5">{dayEvents.slice(0, 3).map((item) => <i key={item.occurrenceId} className={`size-1 rounded-full ${selected ? "bg-white" : "bg-[var(--gold)]"}`} />)}</span>
+          </button>;
+        })}
+      </div>
+      <button type="button" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }} className="mt-5 w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">Добавить событие</button>
+      {message && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{message}</p>}
+      {loading && <p className="mt-3 text-center text-sm text-[var(--muted)]">Обновляем календарь…</p>}
+    </div>
+
+    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6">
+      <p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--gold)]">ВЫБРАННЫЙ ДЕНЬ</p>
+      <h2 className="mt-2 font-serif text-2xl">{new Date(`${selectedDay}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "long" })}</h2>
+      <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article key={event.occurrenceId} className="rounded-xl bg-[var(--ivory)] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] uppercase tracking-widest text-[var(--gold)]">{event.scope === "couple" ? "Вместе" : "Личное"} · {event.category}</p><h3 className="mt-1 font-medium">{event.title}</h3>{event.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{event.description}</p>}{event.location && <p className="mt-2 text-xs text-[var(--muted)]">{event.location}</p>}{event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="mt-2 block break-all text-xs text-[var(--forest)] underline">Открыть ссылку</a>}<p className="mt-2 text-xs text-[var(--muted)]">{event.allDay ? "Весь день" : new Date(event.occurrenceStart).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}{event.occurrenceEnd ? ` — ${new Date(event.occurrenceEnd).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}` : ""}</p>{event.linkedEntryId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: event.linkedEntryId } }))} className="mt-3 text-sm text-[var(--forest)] underline">К записи: {event.linkedEntryTitle || "открыть коллекцию"}</button>}</div>{event.canEdit && <div className="flex shrink-0 gap-1"><button type="button" disabled={busy} onClick={() => editEvent(event)} aria-label="Изменить событие" className="rounded-full px-3 py-2 text-sm text-[var(--forest)] hover:bg-white">Изменить</button><button type="button" disabled={busy} onClick={() => askDelete(event)} aria-label="Удалить событие" className="rounded-full px-3 py-2 text-lg leading-none text-[#8b3c30] hover:bg-white">×</button></div>}</div></article>)}{!selectedEvents.length && <p className="py-3 text-sm text-[var(--muted)]">На эту дату событий нет.</p>}</div>
+    </div>
+
+    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--gold)]">СКОРО</p><h2 className="mt-2 font-serif text-2xl">Ближайшие события</h2><ul className="mt-4 grid gap-3">{upcoming.map((event) => <li key={event.occurrenceId}><button type="button" onClick={() => setSelectedDay(eventDateKey(event, event.occurrenceStart))} className="flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{event.title}</span><span className="text-xs text-[var(--muted)]">{new Date(event.occurrenceStart).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: event.allDay ? "UTC" : event.timeZone || "UTC" })}</span></span><span className="text-[var(--gold)]">↗</span></button></li>)}</ul>{!upcoming.length && <p className="mt-3 text-sm text-[var(--muted)]">Добавьте первую важную дату.</p>}</div>
+
+    {showForm && <AppDialog title={editingId ? "Изменить событие" : "Новое событие"} description="Событие сохранится в вашем личном или общем календаре." onClose={() => { setShowForm(false); resetForm(); }} closeDisabled={busy}>
+      <form onSubmit={createEvent} className="grid gap-3">
+        <label className="grid gap-1 text-sm">Название<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <label className="grid gap-1 text-sm">Описание<textarea maxLength={5000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Дата начала<input type="date" required value={eventDate} onChange={(event) => setEventDate(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid gap-1 text-sm">Время начала<input type="time" disabled={allDay} value={eventTime} onChange={(event) => setEventTime(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div>
+        {!allDay && <label className="grid gap-1 text-sm">Часовой пояс события<input required maxLength={100} value={timeZone} onChange={(event) => setTimeZone(event.target.value)} placeholder="Europe/Moscow" autoCapitalize="none" autoCorrect="off" className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /><span className="text-xs text-[var(--muted)]">Укажите зону IANA. Повторения сохранят местное время при переходе между сезонами.</span></label>}
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allDay} onChange={(event) => setAllDay(event.target.checked)} />Весь день</label>
+        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Дата окончания<input type="date" min={eventDate} value={eventEndDate} onChange={(event) => setEventEndDate(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid gap-1 text-sm">Время окончания<input type="time" disabled={allDay || !eventEndDate} value={eventEndTime} onChange={(event) => setEventEndTime(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div>
+        <label className="grid gap-1 text-sm">Календарь<select value={scope} disabled={Boolean(editingId)} onChange={(event) => setScope(event.target.value as "personal" | "couple")} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 disabled:opacity-70"><option value="personal">Только для меня</option>{hasCouple && <option value="couple">Общее событие</option>}</select></label>
+        {scope === "personal" && hasCouple && <label className="grid gap-1 text-sm">Видимость личного события<select value={visibility} onChange={(event) => setVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value="private">Только для меня</option><option value="partner">Показать партнёру</option></select></label>}
+        <label className="grid gap-1 text-sm">Категория<select value={category} onChange={(event) => setCategory(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3">{[["relationship", "Отношения"], ["date", "Свидание"], ["birthday", "День рождения"], ["holiday", "Праздник"], ["trip", "Путешествие"], ["family", "Семья"], ["task", "Дела"], ["shopping", "Покупки"], ["other", "Другое"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="grid gap-1 text-sm">Место<input maxLength={240} value={location} onChange={(event) => setLocation(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <label className="grid gap-1 text-sm">Внешняя ссылка<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Повторение<select value={frequency} onChange={(event) => setFrequency(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3">{[["none", "Нет"], ["daily", "Ежедневно"], ["weekly", "Еженедельно"], ["monthly", "Ежемесячно"], ["yearly", "Ежегодно"], ["custom", "Интервал"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{frequency !== "none" && <label className="grid gap-1 text-sm">Интервал<input type="number" min={1} max={365} value={interval} onChange={(event) => setInterval(Number(event.target.value))} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label>}</div>
+        {frequency !== "none" && <label className="grid gap-1 text-sm">Повторять до (необязательно)<input type="date" value={until} onChange={(event) => setUntil(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>}
+        <label className="grid gap-1 text-sm">Напоминание<select value={reminder} onChange={(event) => setReminder(Number(event.target.value))} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value={0}>В день события</option><option value={60}>За час</option><option value={1440}>За день</option><option value={4320}>За три дня</option><option value={10080}>За неделю</option><option value={43200}>За месяц</option><option value={-1}>Свой интервал</option></select></label>
+        {reminder === -1 && <label className="grid gap-1 text-sm">За сколько минут<input type="number" min={5} max={525600} step={5} required value={customReminder} onChange={(event) => setCustomReminder(Number(event.target.value))} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /><span className="text-xs text-[var(--muted)]">От 5 минут до года до события.</span></label>}
+        {editingId && events.find((item) => item.id === editingId)?.recurrence.frequency !== "none" && <label className="grid gap-1 text-sm">Изменить<select value={editScope} onChange={(event) => {
+          const value = event.target.value as "series" | "future";
+          setEditScope(value);
+          const original = events.find((item) => item.id === editingId);
+          const selected = editingOccurrenceStart ? new Date(editingOccurrenceStart) : null;
+          const base = original ? new Date(original.startsAt) : null;
+          const chosen = value === "future" ? selected : base;
+          if (chosen && Number.isFinite(chosen.getTime())) {
+            const fields = getCalendarFieldsAtInstant(chosen.toISOString(), original?.timeZone || "UTC");
+            if (fields) {
+              setEventDate(fields.date);
+              setEventTime(fields.time);
+            }
+          }
+        }} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value="series">Всю серию</option><option value="future">Выбранное и последующие</option></select></label>}
+        <button type="submit" disabled={busy} className="mt-2 rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] disabled:opacity-60">{busy ? "Сохраняем…" : editingId ? "Сохранить изменения" : "Сохранить событие"}</button>
+      </form>
+    </AppDialog>}
+    {pendingDelete && <AppDialog title="Удалить событие?" description={`«${pendingDelete.title}» будет удалено. Выберите, какую часть повторения удалить.`} onClose={() => setPendingDelete(null)} closeDisabled={busy}>
+      <div className="grid gap-2">
+        {pendingDelete.recurring && <>
+          <button type="button" disabled={busy} onClick={() => void confirmDeleteEvent("one")} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Только выбранное повторение</button>
+          <button type="button" disabled={busy} onClick={() => void confirmDeleteEvent("future")} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Выбранное и последующие</button>
+          <button type="button" disabled={busy} onClick={() => void confirmDeleteEvent("series")} className="rounded-xl border border-[#8b3c30] px-4 py-3 text-sm text-[#8b3c30]">Вся серия</button>
+        </>}
+        {!pendingDelete.recurring && <button type="button" disabled={busy} onClick={() => void confirmDeleteEvent("series")} className="rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">Удалить событие</button>}
+        <button type="button" disabled={busy} onClick={() => setPendingDelete(null)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>
+      </div>
+    </AppDialog>}
+  </section>;
+}

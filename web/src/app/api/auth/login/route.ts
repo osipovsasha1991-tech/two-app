@@ -42,8 +42,15 @@ export async function POST(request: Request) {
       password,
       user?.password_hash ?? DUMMY_PASSWORD_HASH
     );
-    if (!user || !passwordMatches || !user.email_verified_at) {
+    if (!user || !passwordMatches) {
       return createLoginFailureAcknowledgement();
+    }
+
+    if (!user.email_verified_at) {
+      return NextResponse.json(
+        { error: "Подтвердите адрес электронной почты, чтобы войти.", emailVerificationRequired: true },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     await createSession(user.id);

@@ -21,6 +21,7 @@
     "db:staging:permissions": "node scripts/staging-db.mjs permissions",
     "db:staging:state": "node scripts/staging-db.mjs state",
     "db:staging:init": "node scripts/staging-db.mjs init",
+    "db:staging:migrate": "node scripts/staging-db.mjs migrate",
     "db:staging:schema": "node scripts/staging-db.mjs schema",
     "db:staging:rls": "node scripts/staging-db.mjs rls",
     "staging:preflight": "node scripts/staging-preflight.mjs",

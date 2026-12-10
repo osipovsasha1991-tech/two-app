@@ -1,0 +1,296 @@
+const FREQUENCIES = new Set(["none", "daily", "weekly", "monthly", "yearly", "custom"]);
+const STANDARD_REMINDER_MINUTES = new Set([0, 60, 1440, 4320, 10080, 43200]);
+const MAX_REMINDER_MINUTES = 525600;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+
+export function isValidDateOnly(value) {
+  if (typeof value !== "string" || !DATE_ONLY.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export function isValidIanaTimeZone(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 100 || value !== value.trim()) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date(0)); return true; }
+  catch { return false; }
+}
+
+function zonedParts(date, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US-u-nu-latn", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
+  return { year: values.year, month: values.month, day: values.day, hour: values.hour, minute: values.minute, second: values.second, millisecond: date.getUTCMilliseconds() };
+}
+
+function wallTimeEpoch(parts) {
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond ?? 0);
+}
+
+function sameWallTime(left, right) {
+  return left.year === right.year && left.month === right.month && left.day === right.day && left.hour === right.hour && left.minute === right.minute && left.second === right.second;
+}
+
+function timeZoneOffsetAt(timestamp, timeZone) {
+  const date = new Date(timestamp);
+  const local = zonedParts(date, timeZone);
+  return wallTimeEpoch({ ...local, millisecond: 0 }) - Math.floor(timestamp / 1000) * 1000;
+}
+
+function wallTimeToIso(parts, timeZone) {
+  if (!isValidIanaTimeZone(timeZone)) return null;
+  const target = wallTimeEpoch(parts);
+  const before = timeZoneOffsetAt(target - 36 * 3600000, timeZone);
+  const after = timeZoneOffsetAt(target + 36 * 3600000, timeZone);
+  const offsets = [...new Set([before, after])];
+  const candidates = offsets
+    .map((offset) => target - offset)
+    .filter((timestamp) => sameWallTime(zonedParts(new Date(timestamp), timeZone), parts))
+    .sort((left, right) => left - right);
+  if (candidates.length) return new Date(candidates[0]).toISOString();
+  if (after > before) {
+    const shifted = target + (after - before);
+    const shiftedParts = {
+      year: new Date(shifted).getUTCFullYear(), month: new Date(shifted).getUTCMonth() + 1, day: new Date(shifted).getUTCDate(),
+      hour: new Date(shifted).getUTCHours(), minute: new Date(shifted).getUTCMinutes(), second: new Date(shifted).getUTCSeconds(), millisecond: new Date(shifted).getUTCMilliseconds(),
+    };
+    return wallTimeToIso(shiftedParts, timeZone);
+  }
+  return null;
+}
+
+/** Convert a local calendar date/time in an IANA zone to an instant, including DST transitions. */
+export function zonedLocalDateTimeToIso(dateOnly, timeOnly, timeZone) {
+  if (!isValidDateOnly(dateOnly) || typeof timeOnly !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(timeOnly) || !isValidIanaTimeZone(timeZone)) return null;
+  const [year, month, day] = dateOnly.split("-").map(Number);
+  const [hour, minute] = timeOnly.split(":").map(Number);
+  return wallTimeToIso({ year, month, day, hour, minute, second: 0, millisecond: 0 }, timeZone);
+}
+
+export function getCalendarFieldsAtInstant(value, timeZone) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || !isValidIanaTimeZone(timeZone)) return null;
+  const parts = zonedParts(date, timeZone);
+  return {
+    date: `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`,
+    time: `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`,
+  };
+}
+
+function addRecurrenceInTimeZone(baseParts, occurrenceIndex, frequency, interval, timeZone) {
+  const date = new Date(Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day));
+  if (["daily", "custom"].includes(frequency)) date.setUTCDate(date.getUTCDate() + occurrenceIndex * interval);
+  else if (frequency === "weekly") date.setUTCDate(date.getUTCDate() + occurrenceIndex * interval * 7);
+  else if (frequency === "monthly") {
+    const monthStart = new Date(Date.UTC(baseParts.year, baseParts.month - 1 + occurrenceIndex * interval, 1));
+    const lastDay = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)).getUTCDate();
+    monthStart.setUTCDate(Math.min(baseParts.day, lastDay));
+    date.setTime(monthStart.getTime());
+  } else if (frequency === "yearly") {
+    const year = baseParts.year + occurrenceIndex * interval;
+    const lastDay = new Date(Date.UTC(year, baseParts.month, 0)).getUTCDate();
+    date.setUTCFullYear(year, baseParts.month - 1, Math.min(baseParts.day, lastDay));
+  }
+  return wallTimeToIso({
+    year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
+    hour: baseParts.hour, minute: baseParts.minute, second: baseParts.second, millisecond: baseParts.millisecond,
+  }, timeZone);
+}
+
+const DATE_EVENT_LABELS = {
+  relationship_start: "Вашим отношениям",
+  first_kiss: "С первого поцелуя",
+  first_sex: "С первой близости",
+  wedding: "Со дня свадьбы",
+};
+
+function dateKeyUtc(date) { return date.toISOString().slice(0, 10); }
+
+function dateAtYear(dateOnly, year) {
+  const [, month, day] = dateOnly.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1, Math.min(day, lastDay)));
+}
+
+function russianYears(years) {
+  const lastTwo = years % 100;
+  const last = years % 10;
+  if (lastTwo >= 11 && lastTwo <= 14) return "лет";
+  if (last === 1) return "год";
+  if (last >= 2 && last <= 4) return "года";
+  return "лет";
+}
+
+function russianAge(age) { return `${age} ${russianYears(age)}`; }
+
+/** Creates virtual all-day entries from profile and couple dates without writing duplicate rows. */
+/** @param {{birthdays?: Array<{user_id?: string; id?: string; display_name?: string | null; birthday?: string | null}>, relationshipDates?: Array<{id?: string; kind?: string; title?: string; event_date?: string; show_in_calendar?: boolean; show_on_home?: boolean}>, children?: Array<{id?: string; display_name?: string | null; birthday?: string | null}>}} data */
+export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates = [], children = [] }, rangeStart, rangeEnd, surface = "calendar") {
+  const start = new Date(rangeStart);
+  const end = new Date(rangeEnd);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) return [];
+  const output = [];
+  const startYear = start.getUTCFullYear();
+  const endYear = end.getUTCFullYear();
+
+  function add(sourceId, date, title, scope = "couple", category = "other") {
+    const key = dateKeyUtc(date);
+    const timestamp = date.getTime();
+    if (timestamp < start.getTime() || timestamp >= end.getTime()) return;
+    output.push({
+      id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
+      allDay: true, location: null, url: null, recurrence: { frequency: "none", interval: 1, until: null }, reminders: [],
+      visibility: "partner", canEdit: false, exceptions: [], scope, automatic: true,
+    });
+  }
+
+  for (const person of [...birthdays, ...children]) {
+    const birth = typeof person.birthday === "string" ? person.birthday.slice(0, 10) : "";
+    if (!isValidDateOnly(birth)) continue;
+    const sourceId = person.user_id || person.id;
+    if (!sourceId) continue;
+    const name = typeof person.display_name === "string" && person.display_name.trim() ? person.display_name.trim() : null;
+    for (let year = startYear; year <= endYear; year += 1) {
+      const occurrence = dateAtYear(birth, year);
+      const age = year - Number(birth.slice(0, 4));
+      const label = name ? `День рождения · ${name}` : "День рождения";
+      add(`birthday-${sourceId}`, occurrence, age > 0 ? `${label} · ${russianAge(age)}` : label, "couple", "birthday");
+    }
+  }
+
+  for (const milestone of relationshipDates) {
+    const base = typeof milestone.event_date === "string" ? milestone.event_date.slice(0, 10) : "";
+    if (!isValidDateOnly(base) || (surface === "home" ? milestone.show_on_home === false : milestone.show_in_calendar === false)) continue;
+    const kind = milestone.kind;
+    const label = DATE_EVENT_LABELS[kind];
+    const sourceId = milestone.id;
+    if (!sourceId) continue;
+    if (kind === "custom") {
+      add(`date-${sourceId}`, new Date(`${base}T00:00:00.000Z`), String(milestone.title || "Памятная дата"), "couple", "relationship");
+      continue;
+    }
+    if (!label) continue;
+    for (let year = startYear; year <= endYear; year += 1) {
+      const occurrence = dateAtYear(base, year);
+      const years = year - Number(base.slice(0, 4));
+      if (years < 1) continue;
+      add(`date-${sourceId}`, occurrence, kind === "relationship_start" ? `${label} ${russianAge(years)}` : `${label} · ${russianAge(years)}`, "couple", "relationship");
+    }
+    if (kind !== "relationship_start") continue;
+    const [year, month, day] = base.split("-").map(Number);
+    for (const months of [1, 3, 6]) {
+      const monthDate = new Date(Date.UTC(year, month - 1 + months, 1));
+      const lastDay = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0)).getUTCDate();
+      monthDate.setUTCDate(Math.min(day, lastDay));
+      add(`date-${sourceId}-month-${months}`, monthDate, months === 1 ? "Месяц вместе" : `${months} месяца вместе`, "couple", "relationship");
+    }
+    for (const days of [100, 200, 300, 500, 1000]) {
+      const date = new Date(`${base}T00:00:00.000Z`);
+      date.setUTCDate(date.getUTCDate() + days);
+      add(`date-${sourceId}-days-${days}`, date, `${days} дней вместе`, "couple", "relationship");
+    }
+  }
+  return output.sort((left, right) => left.startsAt.localeCompare(right.startsAt));
+}
+
+export function normalizeCalendarEvent(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return { error: "Проверьте данные события." };
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const description = typeof input.description === "string" ? input.description.trim() : "";
+  const category = typeof input.category === "string" ? input.category.trim() : "other";
+  const startsAt = typeof input.startsAt === "string" ? new Date(input.startsAt) : null;
+  const endsAt = typeof input.endsAt === "string" && input.endsAt ? new Date(input.endsAt) : null;
+  const allDay = input.allDay === true;
+  const location = typeof input.location === "string" && input.location.trim() ? input.location.trim() : null;
+  const timeZone = input.timeZone ?? "UTC";
+  if (!isValidIanaTimeZone(timeZone)) return { error: "Укажите корректный часовой пояс IANA." };
+  let url = null;
+  if (input.url !== undefined && input.url !== null && input.url !== "") {
+    if (typeof input.url !== "string" || input.url.length > 2048) return { error: "Ссылка должна использовать HTTP или HTTPS." };
+    try {
+      const parsed = new URL(input.url);
+      if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return { error: "Ссылка должна использовать HTTP или HTTPS." };
+      url = parsed.toString();
+    } catch { return { error: "Проверьте ссылку события." }; }
+  }
+  const recurrence = input.recurrence ?? { frequency: "none", interval: 1 };
+  if (!recurrence || typeof recurrence !== "object" || Array.isArray(recurrence) || !FREQUENCIES.has(recurrence.frequency) || !Number.isInteger(recurrence.interval ?? 1) || (recurrence.interval ?? 1) < 1 || (recurrence.interval ?? 1) > 365) return { error: "Проверьте повторение события." };
+  const until = recurrence.until ?? null;
+  if (until !== null && !isValidDateOnly(until)) return { error: "Проверьте дату окончания повторений." };
+  const reminders = input.reminders ?? [];
+  if (!Array.isArray(reminders) || reminders.length > 6 || reminders.some((item) =>
+    !Number.isInteger(item) || (!STANDARD_REMINDER_MINUTES.has(item) && (item < 5 || item > MAX_REMINDER_MINUTES)))) return { error: "Проверьте напоминания." };
+  if (!title || title.length > 180 || description.length > 5000 || category.length > 60 || !startsAt || !Number.isFinite(startsAt.getTime()) || (endsAt && (!Number.isFinite(endsAt.getTime()) || endsAt < startsAt)) || (location && location.length > 240)) return { error: "Название или дата события заполнены некорректно." };
+  return {
+    event: {
+      title, description, category, startsAt: startsAt.toISOString(), endsAt: endsAt?.toISOString() ?? null,
+      allDay, location, url, timeZone, recurrence: { frequency: recurrence.frequency, interval: recurrence.interval ?? 1, until }, reminders,
+    },
+  };
+}
+
+/** Expand only the requested calendar window; recurring series remain one DB row. */
+export function expandCalendarEvents(events, rangeStart, rangeEnd) {
+  const start = new Date(rangeStart);
+  const end = new Date(rangeEnd);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) return [];
+  const output = [];
+  for (const event of events) {
+    const base = new Date(event.startsAt);
+    if (!Number.isFinite(base.getTime())) continue;
+    const frequency = event.recurrence?.frequency ?? "none";
+    const interval = Math.max(1, Number(event.recurrence?.interval) || 1);
+    const until = event.recurrence?.until ?? null;
+    if (until !== null && !isValidDateOnly(until)) continue;
+    const exceptions = new Set(Array.isArray(event.exceptions) ? event.exceptions : []);
+    if (frequency === "none") {
+      if (base < end && new Date(event.endsAt || event.startsAt) >= start && !exceptions.has(new Date(event.startsAt).toISOString())) output.push({ ...event, occurrenceId: event.id, occurrenceStart: event.startsAt, occurrenceEnd: event.endsAt ?? null });
+      continue;
+    }
+
+    const timeZone = event.allDay ? "UTC" : isValidIanaTimeZone(event.timeZone) ? event.timeZone : "UTC";
+    const baseParts = event.allDay ? {
+      year: base.getUTCFullYear(), month: base.getUTCMonth() + 1, day: base.getUTCDate(), hour: 0, minute: 0, second: 0, millisecond: 0,
+    } : zonedParts(base, timeZone);
+    const rangeParts = event.allDay ? {
+      year: start.getUTCFullYear(), month: start.getUTCMonth() + 1, day: start.getUTCDate(),
+    } : zonedParts(start, timeZone);
+    const diffDays = Math.max(0, Math.floor((Date.UTC(rangeParts.year, rangeParts.month - 1, rangeParts.day) - Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day)) / 86400000) - 1);
+    const monthDiff = (rangeParts.year - baseParts.year) * 12 + rangeParts.month - baseParts.month;
+    const yearDiff = rangeParts.year - baseParts.year;
+    let index = 0;
+    if (frequency === "daily" || frequency === "custom") index = Math.max(0, Math.floor(diffDays / interval));
+    if (frequency === "weekly") index = Math.max(0, Math.floor(diffDays / (7 * interval)));
+    if (frequency === "monthly") index = Math.max(0, Math.floor(monthDiff / interval) - 1);
+    if (frequency === "yearly") index = Math.max(0, Math.floor(yearDiff / interval) - 1);
+    let count = 0;
+    for (let occurrenceIndex = index; occurrenceIndex < index + 500; occurrenceIndex += 1) {
+      const occurrence = new Date(base);
+      if (event.allDay && ["daily", "weekly", "custom"].includes(frequency)) {
+        const days = frequency === "weekly" ? 7 * interval : interval;
+        occurrence.setUTCDate(base.getUTCDate() + occurrenceIndex * days);
+      } else if (event.allDay && frequency === "monthly") {
+        const monthStart = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + occurrenceIndex * interval, 1));
+        const lastDay = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)).getUTCDate();
+        monthStart.setUTCDate(Math.min(base.getUTCDate(), lastDay));
+        occurrence.setTime(monthStart.getTime());
+      } else if (event.allDay && frequency === "yearly") {
+        occurrence.setTime(dateAtYear(dateKeyUtc(base), base.getUTCFullYear() + occurrenceIndex * interval).getTime());
+      } else {
+        const occurrenceIso = addRecurrenceInTimeZone(baseParts, occurrenceIndex, frequency, interval, timeZone);
+        if (!occurrenceIso) continue;
+        occurrence.setTime(new Date(occurrenceIso).getTime());
+      }
+      const occurrenceLocalDate = event.allDay ? dateKeyUtc(occurrence) : `${zonedParts(occurrence, timeZone).year}-${String(zonedParts(occurrence, timeZone).month).padStart(2, "0")}-${String(zonedParts(occurrence, timeZone).day).padStart(2, "0")}`;
+      if (occurrence >= end || (until && occurrenceLocalDate > until)) break;
+      if (occurrence >= start) {
+        const duration = event.endsAt ? new Date(event.endsAt).getTime() - base.getTime() : 0;
+        const occurrenceStart = occurrence.toISOString();
+        if (!exceptions.has(occurrenceStart)) output.push({ ...event, occurrenceId: `${event.id}:${occurrenceStart}`, occurrenceStart, occurrenceEnd: duration ? new Date(occurrence.getTime() + duration).toISOString() : null });
+        count += 1;
+      }
+      if (count >= 500) break;
+    }
+  }
+  return output.sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart));
+}

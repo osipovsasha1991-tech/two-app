@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { runMigrationQueueOnClient, sortMigrationFiles } from "./migration-queue-core.mjs";
 import { assertStagingTarget, STAGING_DB_NAME } from "../src/lib/staging-config-core.mjs";
-import { classifyStagingDatabaseState } from "./staging-preflight-core.mjs";
+import { classifyStagingDatabaseState, compareMigrationLedger } from "./staging-preflight-core.mjs";
 
 export const STAGING_ADVISORY_LOCK_SQL = "SELECT pg_advisory_lock(hashtext('two-schema-migrations'))";
 export const STAGING_ADVISORY_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('two-schema-migrations'))";
-const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_photos", "object_storage_deletions"];
+const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_photos", "couple_albums", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications"];
 const SAFE_PERMISSION_STEPS = new Map([
   ["admin-grant-connect", "GRANT CONNECT on two_stage"],
   ["admin-revoke-runtime-create", "REVOKE CREATE from the runtime role on public"],
@@ -313,6 +313,80 @@ export async function initializeStagingDatabase({ adminPool, migrationPool, env,
   return { target: target.database, outcomes };
 }
 
+/** Apply only the fixed, ordered migration queue to an already initialized staging database. */
+export async function applyStagingMigrationQueue({ migrationPool, env, migrations }) {
+  const target = assertStagingTarget(env, { requireOperation: true });
+  const migrator = roleName(env.STAGING_DB_MIGRATOR_ROLE, "STAGING_DB_MIGRATOR_ROLE");
+  const runtime = roleName(env.STAGING_DB_RUNTIME_ROLE, "STAGING_DB_RUNTIME_ROLE");
+  if (migrator === runtime) throw new Error("Staging runtime and migration roles must be distinct.");
+
+  const versions = validateStagingMigrations(migrations);
+  const sortedMigrations = versions.map((version) => migrations.find((migration) => migration.version === version));
+  const outcomes = await withAdvisoryLock(migrationPool, async (client, markDestroy) => {
+    await assertConnectedTarget(client, target, migrator);
+    await validateDedicatedRole(client, migrator, "Staging migration role");
+    await validateDedicatedRole(client, runtime, "Staging runtime role");
+
+    const privileges = await client.query(`
+      SELECT
+        has_database_privilege($1, current_database(), 'CONNECT') AS migrator_can_connect,
+        has_schema_privilege($1, 'public', 'USAGE') AS migrator_can_use,
+        has_schema_privilege($1, 'public', 'CREATE') AS migrator_can_create,
+        has_database_privilege($2, current_database(), 'CONNECT') AS runtime_can_connect,
+        has_schema_privilege($2, 'public', 'USAGE') AS runtime_can_use,
+        has_schema_privilege($2, 'public', 'CREATE') AS runtime_can_create,
+        pg_has_role($2, $1, 'MEMBER') AS runtime_can_assume_migrator,
+        NOT EXISTS (
+          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
+            AND c.relowner <> (SELECT oid FROM pg_roles WHERE rolname = $1)
+        ) AS migrator_owns_all_tables,
+        EXISTS (
+          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = $2)
+        ) AS runtime_owns_tables
+    `, [migrator, runtime]);
+    const grantState = privileges.rows[0];
+    if (!grantState?.migrator_can_connect || !grantState.migrator_can_use || !grantState.migrator_can_create ||
+        !grantState.runtime_can_connect || !grantState.runtime_can_use || grantState.runtime_can_create ||
+        grantState.runtime_can_assume_migrator || grantState.runtime_owns_tables || !grantState.migrator_owns_all_tables) {
+      throw stagingCheckError("Staging roles do not have the required isolated migration and runtime grants.", "PERMISSIONS");
+    }
+
+    const objects = await client.query(`
+      SELECT
+        to_regclass('two_staging_meta.baseline_install') AS baseline_marker,
+        to_regclass('public.schema_migrations') AS migration_journal
+    `);
+    if (!objects.rows[0]?.baseline_marker || !objects.rows[0]?.migration_journal) {
+      throw stagingCheckError("The staging baseline marker or migration journal is missing; refusing to initialize an existing database through the queue-only command.", "SCHEMA");
+    }
+    const marker = await client.query("SELECT schema_sha256 FROM two_staging_meta.baseline_install WHERE id = 1");
+    if (marker.rowCount !== 1 || !/^[a-f0-9]{64}$/u.test(marker.rows[0]?.schema_sha256 ?? "")) {
+      throw stagingCheckError("The staging baseline marker is missing or malformed.", "SCHEMA");
+    }
+
+    const ledger = await client.query("SELECT version FROM schema_migrations ORDER BY version");
+    const knownVersions = new Set(versions);
+    const unknownVersions = ledger.rows.map(({ version }) => version).filter((version) => !knownVersions.has(version));
+    if (unknownVersions.length) throw stagingCheckError("The staging migration journal contains versions absent from the reviewed local queue.", "SCHEMA");
+
+    let applied;
+    try { applied = await runMigrationQueueOnClient(client, sortedMigrations); }
+    catch (error) { if (error?.destroyClient) markDestroy(); throw error; }
+    await client.query("BEGIN");
+    try {
+      await grantRuntimeAccess(client, migrator, runtime);
+      await client.query("COMMIT");
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch { markDestroy(); }
+      throw error;
+    }
+    return applied;
+  });
+  return { target: target.database, outcomes };
+}
+
 export async function checkStagingConnection(client, target, runtimeRole) {
   const result = await client.query("SELECT current_database() AS database, current_user AS role, 1 AS one");
   if (result.rows[0]?.database !== target.database || result.rows[0]?.role !== runtimeRole || result.rows[0]?.one !== 1) {
@@ -321,7 +395,7 @@ export async function checkStagingConnection(client, target, runtimeRole) {
   return { database: target.database, connected: true, selectOne: true };
 }
 
-export async function checkStagingDatabaseState(client, target, runtimeRole) {
+export async function checkStagingDatabaseState(client, target, runtimeRole, localMigrationVersions = null) {
   const identity = await client.query("SELECT current_database() AS database, current_user AS role, 1 AS one");
   if (identity.rows[0]?.database !== target.database || identity.rows[0]?.role !== runtimeRole || identity.rows[0]?.one !== 1) {
     throw stagingCheckError("Staging connection identity check failed.", "IDENTITY");
@@ -342,6 +416,12 @@ export async function checkStagingDatabaseState(client, target, runtimeRole) {
       ) AS has_baseline_marker
   `);
   const state = classifyStagingDatabaseState(stateResult.rows[0]);
+  let migrationLedger = null;
+  if (stateResult.rows[0]?.has_journal && Array.isArray(localMigrationVersions)) {
+    const localVersions = sortMigrationFiles(localMigrationVersions);
+    const registeredResult = await client.query("SELECT version FROM schema_migrations ORDER BY version");
+    migrationLedger = compareMigrationLedger(localVersions, registeredResult.rows.map(({ version }) => version));
+  }
   return {
     database: target.database,
     connected: true,
@@ -351,6 +431,12 @@ export async function checkStagingDatabaseState(client, target, runtimeRole) {
     baselineMarkerExists: Boolean(stateResult.rows[0]?.has_baseline_marker),
     schemaState: state.kind,
     canInitialize: state.canInitialize,
+    ...(migrationLedger ? {
+      registeredMigrationVersions: migrationLedger.registered,
+      pendingMigrationVersions: migrationLedger.pending,
+      unknownMigrationVersions: migrationLedger.unknown,
+      migrationLedgerConsistent: migrationLedger.consistent,
+    } : {}),
   };
 }
 
@@ -371,16 +457,28 @@ export async function checkStagingPermissions(client, target, runtimeRole, migra
   if (!m || m.rolsuper || m.rolbypassrls || m.rolcreatedb || m.rolcreaterole) throw stagingCheckError("Staging migration role has unsafe attributes.", "PERMISSIONS");
   const migrationMemberships = await client.query("SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM pg_roles WHERE rolname = $1) LIMIT 1", [migrationRole]);
   if (migrationMemberships.rowCount) throw stagingCheckError("Staging migration role must not be a member of other roles.", "PERMISSIONS");
+  const migrationOwnership = await client.query(`
+    SELECT count(*)::int AS table_count,
+      count(*) FILTER (WHERE c.relowner = migration.oid)::int AS owned_table_count
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN pg_roles migration
+    WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND migration.rolname = $1
+  `, [migrationRole]);
+  const ownership = migrationOwnership.rows[0];
+  if (!ownership || Number(ownership.owned_table_count) !== Number(ownership.table_count)) {
+    throw stagingCheckError("Staging migration role must own every table in the public application schema.", "PERMISSIONS");
+  }
   const grants = await client.query(`SELECT has_schema_privilege($1, 'public', 'CREATE') AS can_create, pg_has_role($1, $2, 'MEMBER') AS can_assume_migrator`, [runtimeRole, migrationRole]);
   if (grants.rows[0]?.can_create || grants.rows[0]?.can_assume_migrator) throw stagingCheckError("Staging runtime role can create schema objects or assume the migration role.", "PERMISSIONS");
-  return { runtimeSafe: true, migrationRoleSafe: true, runtimeOwnsTables: false };
+  return { runtimeSafe: true, migrationRoleSafe: true, runtimeOwnsTables: false, migrationOwnsAllTables: true };
 }
 
 export async function checkStagingSchema(client, target, runtimeRole, migrationRole) {
   await assertConnectedTarget(client, target, runtimeRole);
   const expectedColumns = {
     users: ["id", "email", "password_hash", "email_verified_at"],
-    profiles: ["user_id", "display_name", "avatar_url", "avatar_key"],
+    profiles: ["user_id", "display_name", "avatar_url", "avatar_key", "birthday", "birthday_visibility", "gender", "city"],
     couples: ["id", "name"],
     couple_members: ["couple_id", "user_id", "role"],
     couple_invites: ["id", "couple_id", "code_hash", "link_token_hash", "created_by", "expires_at", "redeemed_at"],
@@ -388,9 +486,19 @@ export async function checkStagingSchema(client, target, runtimeRole, migrationR
     email_verification_tokens: ["user_id", "token_hash", "expires_at"],
     password_reset_tokens: ["user_id", "token_hash", "expires_at", "used_at"],
     rate_limits: ["key_hash", "window_started_at", "hits"],
-    couple_entries: ["id", "couple_id", "kind", "title", "created_by"],
-    couple_photos: ["id", "couple_id", "entry_id", "object_key", "content_type", "byte_size", "created_by"],
+    couple_entries: ["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details"],
+    couple_photos: ["id", "couple_id", "entry_id", "calendar_event_id", "album_id", "sort_order", "object_key", "content_type", "byte_size", "is_favorite", "created_by"],
+    couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "created_by"],
     object_storage_deletions: ["object_key", "attempts", "next_attempt_at"],
+    user_preferences: ["id", "user_id", "category_key", "category_label", "answer", "visibility"],
+    wishlist_items: ["id", "owner_user_id", "title", "url", "description", "image_key", "price", "currency", "priority", "category", "status", "visibility"],
+    wishlist_surprises: ["id", "wishlist_item_id", "planner_user_id"],
+    relationship_dates: ["id", "couple_id", "kind", "title", "event_date", "show_in_calendar", "show_on_home", "sensitive"],
+    couple_children: ["id", "couple_id", "display_name", "birthday", "show_in_calendar"],
+    calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone"],
+    calendar_event_exceptions: ["event_id", "occurrence_start", "created_by"],
+    user_notification_settings: ["user_id", "events_enabled", "birthdays_enabled", "anniversaries_enabled", "travel_enabled", "tasks_enabled", "updated_at"],
+    user_notifications: ["id", "owner_user_id", "dedupe_key", "kind", "title", "body", "calendar_event_id", "entry_id", "target_date", "created_at", "read_at"],
   };
   const columns = await client.query("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'");
   const available = new Set(columns.rows.map(({ table_name, column_name }) => `${table_name}.${column_name}`));
@@ -413,9 +521,18 @@ export async function checkStagingRls(client, target, runtimeRole, migrationRole
     "couples.two_couples_select", "couples.two_couples_insert", "couples.two_couples_update", "couples.two_couples_delete",
     "couple_members.two_members_select", "couple_members.two_members_insert", "couple_members.two_members_update", "couple_members.two_members_delete",
     "couple_invites.two_invites_select", "couple_invites.two_invites_insert", "couple_invites.two_invites_update", "couple_invites.two_invites_delete",
-    "couple_entries.two_entries_isolation", "couple_photos.two_photos_isolation",
+    "couple_entries.two_entries_isolation", "couple_photos.two_photos_isolation", "couple_albums.two_couple_albums_access",
     "object_storage_deletions.two_storage_deletions_select", "object_storage_deletions.two_storage_deletions_insert",
     "object_storage_deletions.two_storage_deletions_update", "object_storage_deletions.two_storage_deletions_delete",
+    "user_preferences.two_preferences_select", "user_preferences.two_preferences_owner_write",
+    "wishlist_items.two_wishlist_select", "wishlist_items.two_wishlist_owner_write",
+    "wishlist_surprises.two_wishlist_surprises_planner",
+    "relationship_dates.two_relationship_dates_isolation", "couple_children.two_children_isolation",
+    "calendar_events.two_calendar_events_isolation",
+    "calendar_events.two_calendar_events_partner_select",
+    "calendar_event_exceptions.two_calendar_event_exceptions_access",
+    "user_notification_settings.two_notification_settings_owner",
+    "user_notifications.two_user_notifications_owner",
   ];
   for (const policy of expectedPolicies) if (!policySet.has(policy)) missing.push(policy);
   const trigger = await client.query(`SELECT t.tgname, p.proname, pg_get_triggerdef(t.oid) AS definition FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid WHERE n.nspname='public' AND c.relname='couple_members' AND t.tgname='couple_members_limit' AND NOT t.tgisinternal AND t.tgenabled <> 'D'`);

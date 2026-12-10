@@ -3,7 +3,7 @@ import { objectStorage } from "@/lib/object-storage";
 import { processObjectDeletionBatch } from "@/lib/storage-cleanup-core.mjs";
 import type { PoolClient } from "pg";
 
-const OBJECT_KEY_PATTERN = /^(?:avatars|couples)\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const OBJECT_KEY_PATTERN = /^(?:avatars|couples|wishlists)\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{12}$/iu;
 
 /** Record server-generated private keys in the same DB transaction as metadata deletion/replacement. */
 export async function enqueueObjectDeletions(client: PoolClient, keys: string[]) {

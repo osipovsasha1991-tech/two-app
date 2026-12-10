@@ -1,5 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
-import { isIP } from "node:net";
 import { isValidEmail, normalizeEmail } from "./security-core.mjs";
 
 export const STAGING_ORIGIN = "https://stage.only-two.ru";
@@ -85,7 +83,7 @@ export function assertStagingTarget(env, { requireOperation = false } = {}) {
   const host = env.STAGING_DB_HOST;
   const portText = env.STAGING_DB_PORT;
   const database = env.STAGING_DB_NAME;
-  if (typeof host !== "string" || !host || host !== host.trim() || /[\s/\\]/u.test(host) || isIP(host) ||
+  if (typeof host !== "string" || !host || host !== host.trim() || /[\s/\\]/u.test(host) ||
       !/^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/u.test(host)) {
     throw new Error("STAGING_DB_HOST must be a DNS hostname, not an IP address, URL, or host:port value.");
   }
@@ -123,10 +121,10 @@ export function assertStagingApplicationConfig(env) {
 
   assertStagingS3Config(env);
   assertStagingSmtpConfig(env);
-  if (!env.STAGING_ACCESS_USER || !env.STAGING_ACCESS_PASSWORD || Buffer.byteLength(env.STAGING_ACCESS_PASSWORD, "utf8") < 24) {
+  if (!env.STAGING_ACCESS_USER || !env.STAGING_ACCESS_PASSWORD || new TextEncoder().encode(env.STAGING_ACCESS_PASSWORD).length < 24) {
     throw new Error("Staging access protection requires a user and a password of at least 24 bytes.");
   }
-  if (typeof env.STORAGE_CLEANUP_SECRET !== "string" || Buffer.byteLength(env.STORAGE_CLEANUP_SECRET, "utf8") < 32) {
+  if (typeof env.STORAGE_CLEANUP_SECRET !== "string" || new TextEncoder().encode(env.STORAGE_CLEANUP_SECRET).length < 32) {
     throw new Error("STORAGE_CLEANUP_SECRET must contain at least 32 bytes in the staging app environment.");
   }
   if (!/^[A-Za-z0-9._-]{1,64}$/u.test(env.STAGING_ACCESS_USER)) throw new Error("STAGING_ACCESS_USER contains unsupported characters.");
@@ -135,36 +133,48 @@ export function assertStagingApplicationConfig(env) {
 
 export function assertAllowedStagingObjectKey(key) {
   if (typeof key !== "string" || key.length > 256 || key.includes("..") || key.includes("\\") || key.startsWith("/")) return false;
-  return /^(?:pending\/)?(?:avatars|couples)\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/iu.test(key);
+  return /^(?:pending\/)?(?:avatars|couples|wishlists)\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/iu.test(key);
 }
 
 export function isStagingBasicAuthorizationAllowed(header, username, password) {
-  if (typeof header !== "string" || !username || !password) return false;
+  if (typeof header !== "string" || header.length > 4096 || !username || !password) return false;
   const match = /^Basic ([A-Za-z0-9+/]+={0,2})$/u.exec(header);
   if (!match) return false;
-  const encoded = match[1];
-  const decoded = Buffer.from(encoded, "base64");
-  if (decoded.toString("base64") !== encoded) return false;
-  const value = decoded.toString("utf8");
-  const separator = value.indexOf(":");
+  let binary;
+  try { binary = atob(match[1]); } catch { return false; }
+  if (btoa(binary) !== match[1]) return false;
+  const decoded = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  try { new TextDecoder("utf-8", { fatal: true }).decode(decoded); } catch { return false; }
+  const separator = decoded.indexOf(0x3a);
   if (separator < 0) return false;
-  const receivedUser = Buffer.from(value.slice(0, separator), "utf8");
-  const receivedPassword = Buffer.from(value.slice(separator + 1), "utf8");
-  const expectedUser = Buffer.from(username, "utf8");
-  const expectedPassword = Buffer.from(password, "utf8");
-  const userMatches = receivedUser.length === expectedUser.length && timingSafeEqual(receivedUser, expectedUser);
-  const passwordMatches = receivedPassword.length === expectedPassword.length && timingSafeEqual(receivedPassword, expectedPassword);
+  const receivedUser = decoded.slice(0, separator);
+  const receivedPassword = decoded.slice(separator + 1);
+  const encoder = new TextEncoder();
+  const expectedUser = encoder.encode(username);
+  const expectedPassword = encoder.encode(password);
+  const constantTimeEqual = (left, right) => {
+    if (left.length !== right.length) return false;
+    let difference = 0;
+    for (let index = 0; index < left.length; index += 1) difference |= left[index] ^ right[index];
+    return difference === 0;
+  };
+  const userMatches = constantTimeEqual(receivedUser, expectedUser);
+  const passwordMatches = constantTimeEqual(receivedPassword, expectedPassword);
   return userMatches && passwordMatches;
 }
 
 export function isStagingCleanupRequestAuthorized(method, pathname, authorization, secret) {
-  if (method !== "POST" || pathname !== "/api/internal/storage-cleanup" || typeof secret !== "string" || Buffer.byteLength(secret, "utf8") < 32) return false;
+  if (method !== "POST" || pathname !== "/api/internal/storage-cleanup" || typeof secret !== "string" || new TextEncoder().encode(secret).length < 32) return false;
   if (typeof authorization !== "string") return false;
   const match = /^Bearer ([^\s]+)$/u.exec(authorization);
   if (!match) return false;
-  const received = Buffer.from(match[1], "utf8");
-  const expected = Buffer.from(secret, "utf8");
-  return received.length === expected.length && timingSafeEqual(received, expected);
+  const encoder = new TextEncoder();
+  const received = encoder.encode(match[1]);
+  const expected = encoder.encode(secret);
+  if (received.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < received.length; index += 1) difference |= received[index] ^ expected[index];
+  return difference === 0;
 }
 
 export function isStagingHealthCheckRequest(method, pathname) {

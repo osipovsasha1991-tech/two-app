@@ -1,0 +1,260 @@
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getCurrentUser } from "@/lib/session";
+import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import { readBoundedJson } from "@/lib/request-input.mjs";
+import { buildAutomaticCalendarEvents, isValidDateOnly, normalizeCalendarEvent } from "@/lib/calendar-core.mjs";
+
+export const dynamic = "force-dynamic";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+async function getMembership(userId: string): Promise<string | null> {
+  const result = await db.query("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1", [userId]);
+  return result.rows[0]?.couple_id ?? null;
+}
+
+export async function GET(request: Request) {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    const url = new URL(request.url);
+    const from = url.searchParams.get("from");
+    const to = url.searchParams.get("to");
+    if (!from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(to) <= Date.parse(from) || Date.parse(to) - Date.parse(from) > 400 * 86400000) {
+      return NextResponse.json({ error: "Выберите период календаря не длиннее 13 месяцев." }, { status: 400 });
+    }
+    const result = await db.query(`SELECT event.id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
+        source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title
+      FROM calendar_events event
+      LEFT JOIN LATERAL (
+        SELECT entry.id, entry.title FROM couple_entries entry
+        WHERE entry.calendar_event_id=event.id AND entry.couple_id=event.couple_id
+        ORDER BY entry.created_at, entry.id LIMIT 1
+      ) source_entry ON TRUE
+      WHERE event.starts_at < $2::timestamptz AND (
+        COALESCE(event.ends_at, event.starts_at) >= $1::timestamptz
+        OR (event.recurrence->>'frequency' <> 'none' AND (event.recurrence->>'until' IS NULL OR (event.recurrence->>'until')::date >= $1::date))
+      )
+      ORDER BY event.starts_at LIMIT 500`, [from, to]);
+    const exceptions = result.rows.length
+      ? await db.query("SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
+      : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string }> };
+    const exceptionsByEvent = new Map<string, string[]>();
+    for (const row of exceptions.rows) {
+      const key = String(row.event_id);
+      exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), new Date(row.occurrence_start).toISOString()]);
+    }
+    const [birthdays, relationshipDates, children] = await Promise.all([
+      db.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+        WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
+          SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
+        )))`, [user.id]),
+      db.query("SELECT id, kind, title, event_date, show_in_calendar, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE", []),
+      db.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE", []),
+    ]);
+    const automaticEvents = buildAutomaticCalendarEvents({
+      birthdays: birthdays.rows.map((row) => ({ user_id: row.user_id, display_name: row.display_name, birthday: row.birthday })),
+      relationshipDates: relationshipDates.rows,
+      children: children.rows,
+    }, from, to);
+    const userEvents = result.rows.map((row) => ({
+      id: row.id, title: row.title, description: row.description, category: row.category,
+      startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
+      timeZone: row.time_zone, recurrence: row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
+      visibility: row.visibility, canEdit: row.owner_user_id === user.id || Boolean(row.couple_id), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,
+      linkedEntryId: row.linked_entry_id ?? null, linkedEntryTitle: row.linked_entry_title ?? null,
+    }));
+    return NextResponse.json({ events: [...userEvents, ...automaticEvents].sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    console.error("Calendar events could not be loaded.");
+    return NextResponse.json({ error: "Не удалось загрузить календарь." }, { status: 500, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  try {
+    const user = await getCurrentUser();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
+    if (!(await consumeRateLimit(`calendar:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
+    const body: unknown = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Проверьте данные события." }, { status: 400 });
+    const input = body as Record<string, unknown>;
+    const normalized = normalizeCalendarEvent(input);
+    if (normalized.error || !normalized.event) return NextResponse.json({ error: normalized.error || "Проверьте данные события." }, { status: 400 });
+    if (input.scope !== "personal" && input.scope !== "couple") return NextResponse.json({ error: "Выберите тип события." }, { status: 400 });
+    const coupleId = input.scope === "couple" ? await getMembership(user.id) : null;
+    if (input.scope === "couple" && !coupleId) return NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403 });
+    const event = normalized.event;
+    const result = await db.query(`INSERT INTO calendar_events
+      (owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day, location, url, recurrence, reminders, time_zone, visibility, created_by)
+      VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15)
+      RETURNING id, title, starts_at, ends_at, all_day, category`,
+    [input.scope === "personal" ? user.id : null, coupleId, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.scope === "personal" ? (input.visibility === "partner" ? "partner" : "private") : "partner", user.id]);
+    return NextResponse.json({ event: result.rows[0] }, { status: 201, headers: { "Cache-Control": "no-store" } });
+  } catch {
+    console.error("Calendar event could not be created.");
+    return NextResponse.json({ error: "Не удалось сохранить событие." }, { status: 500, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function PATCH(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  try {
+    const user = await getCurrentUser();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
+    if (!(await consumeRateLimit(`calendar:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
+    const body: unknown = await readBoundedJson(request, 16 * 1024);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Проверьте данные события." }, { status: 400 });
+    const input = body as Record<string, unknown>;
+    const id = typeof input.id === "string" ? input.id : "";
+    const normalized = normalizeCalendarEvent(input);
+    if (!UUID.test(id) || normalized.error || !normalized.event) return NextResponse.json({ error: normalized.error || "Событие не найдено." }, { status: 400 });
+    const event = normalized.event;
+    if (input.editScope === "future" && event.recurrence.frequency !== "none") {
+      const splitAt = typeof input.splitAt === "string" ? input.splitAt : "";
+      const splitDate = typeof input.splitDate === "string" ? input.splitDate : "";
+      const splitTimestamp = new Date(splitAt);
+      if (!splitAt || !Number.isFinite(splitTimestamp.getTime()) || splitTimestamp.toISOString() !== splitAt || !isValidDateOnly(splitDate)) {
+        return NextResponse.json({ error: "Выберите корректное повторение серии." }, { status: 400 });
+      }
+      const client = await db.connect();
+      let destroy = false;
+      try {
+        await client.query("BEGIN");
+        const current = await client.query(`SELECT id, owner_user_id, couple_id, starts_at, recurrence
+          FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+            OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
+        if (!current.rowCount) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+        }
+        const existing = current.rows[0];
+        const existingStartsAt = new Date(existing.starts_at).toISOString();
+        const existingRecurrence = existing.recurrence && typeof existing.recurrence === "object" ? existing.recurrence : {};
+        if (existingRecurrence.frequency === "none" || splitTimestamp < new Date(existing.starts_at)) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Повторение серии больше недоступно." }, { status: 409 });
+        }
+        if (existingStartsAt === splitAt) {
+          const updated = await client.query(`UPDATE calendar_events SET title=$3, description=$4, category=$5, starts_at=$6::timestamptz, ends_at=$7::timestamptz,
+            all_day=$8, location=$9, url=$10, recurrence=$11::jsonb, reminders=$12::jsonb, time_zone=$13::text,
+            visibility=CASE WHEN couple_id IS NOT NULL THEN 'partner' ELSE $14 END, updated_at=NOW()
+            WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) RETURNING id`,
+          [id, user.id, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.visibility === "partner" ? "partner" : "private"]);
+          if (!updated.rowCount) throw new Error("calendar_event_update_missing");
+        } else {
+          if (existingRecurrence.until && existingRecurrence.until < splitDate) {
+            await client.query("ROLLBACK");
+            return NextResponse.json({ error: "Выбранное повторение уже завершено." }, { status: 409 });
+          }
+          const [year, month, day] = splitDate.split("-").map(Number);
+          const previousDate = new Date(Date.UTC(year, month - 1, day) - 86400000).toISOString().slice(0, 10);
+          const oldRecurrence = { ...existingRecurrence, until: previousDate };
+          await client.query("UPDATE calendar_events SET recurrence=$2::jsonb, updated_at=NOW() WHERE id=$1", [id, JSON.stringify(oldRecurrence)]);
+          if (event.recurrence.until && event.recurrence.until < splitDate) throw new Error("calendar_recurrence_end_before_split");
+          await client.query(`INSERT INTO calendar_events
+            (owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day, location, url, recurrence, reminders, time_zone, visibility, created_by)
+            SELECT owner_user_id, couple_id, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15
+            FROM calendar_events WHERE id=$1`,
+          [id, user.id, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.visibility === "partner" ? "partner" : "private", user.id]);
+        }
+        await client.query("COMMIT");
+        return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { destroy = true; }
+        throw error;
+      } finally {
+        client.release(destroy);
+      }
+    }
+    const result = await db.query(`UPDATE calendar_events SET title=$3, description=$4, category=$5, starts_at=$6::timestamptz, ends_at=$7::timestamptz,
+      all_day=$8, location=$9, url=$10, recurrence=$11::jsonb, reminders=$12::jsonb, time_zone=$13::text,
+      visibility=CASE WHEN couple_id IS NOT NULL THEN 'partner' ELSE $14 END, updated_at=NOW()
+      WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1))
+      RETURNING id`, [id, user.id, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.visibility === "partner" ? "partner" : "private"]);
+    if (!result.rowCount) return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+    return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    console.error("Calendar event could not be updated.");
+    return NextResponse.json({ error: "Не удалось изменить событие." }, { status: 500, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function DELETE(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  try {
+    const user = await getCurrentUser();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
+    if (!(await consumeRateLimit(`calendar:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
+    const url = new URL(request.url);
+    const id = url.searchParams.get("id") || "";
+    const occurrenceStart = url.searchParams.get("occurrenceStart");
+    const occurrenceDate = url.searchParams.get("occurrenceDate");
+    const deleteScope = url.searchParams.get("scope") || "series";
+    if (!UUID.test(id)) return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+    if (deleteScope === "future") {
+      const parsed = occurrenceStart ? new Date(occurrenceStart) : null;
+      if (!parsed || !Number.isFinite(parsed.getTime()) || parsed.toISOString() !== occurrenceStart || !occurrenceDate || !isValidDateOnly(occurrenceDate)) {
+        return NextResponse.json({ error: "Выберите корректное повторение." }, { status: 400 });
+      }
+      const client = await db.connect();
+      let destroy = false;
+      try {
+        await client.query("BEGIN");
+        const current = await client.query(`SELECT id, starts_at, recurrence FROM calendar_events
+          WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+            OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
+        if (!current.rowCount) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+        }
+        const existing = current.rows[0];
+        const recurrence = existing.recurrence && typeof existing.recurrence === "object" ? existing.recurrence : {};
+        if (recurrence.frequency === "none" || parsed < new Date(existing.starts_at) || recurrence.until && recurrence.until < occurrenceDate) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Повторение больше недоступно." }, { status: 409 });
+        }
+        if (parsed.getTime() === new Date(existing.starts_at).getTime()) {
+          await client.query("DELETE FROM calendar_events WHERE id=$1", [id]);
+        } else {
+          const [year, month, day] = occurrenceDate.split("-").map(Number);
+          const previousDate = new Date(Date.UTC(year, month - 1, day) - 86400000).toISOString().slice(0, 10);
+          await client.query("UPDATE calendar_events SET recurrence=jsonb_set(recurrence, '{until}', to_jsonb($2::text), true), updated_at=NOW() WHERE id=$1", [id, previousDate]);
+        }
+        await client.query("COMMIT");
+        return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { destroy = true; }
+        throw error;
+      } finally {
+        client.release(destroy);
+      }
+    }
+    if (occurrenceStart !== null) {
+      if (deleteScope !== "one") return NextResponse.json({ error: "Выберите действие с повторением." }, { status: 400 });
+      const parsed = new Date(occurrenceStart);
+      if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== occurrenceStart) return NextResponse.json({ error: "Выберите корректное повторение." }, { status: 400 });
+      const exception = await db.query(`WITH target AS MATERIALIZED (
+          SELECT e.id FROM calendar_events e
+          WHERE e.id=$1 AND e.recurrence->>'frequency' <> 'none'
+            AND ((e.owner_user_id=$3 AND e.couple_id IS NULL) OR e.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$3 LIMIT 1))
+        ), inserted AS (
+          INSERT INTO calendar_event_exceptions (event_id, occurrence_start, created_by)
+          SELECT target.id, $2::timestamptz, $3 FROM target
+          ON CONFLICT (event_id, occurrence_start) DO NOTHING
+          RETURNING event_id
+        )
+        SELECT id FROM target`, [id, occurrenceStart, user.id]);
+      if (!exception.rowCount) return NextResponse.json({ error: "Повторение не найдено." }, { status: 404 });
+      return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const result = await db.query(`DELETE FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+      OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1))`, [id, user.id]);
+    if (!result.rowCount) return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+    return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    console.error("Calendar event could not be deleted.");
+    return NextResponse.json({ error: "Не удалось удалить событие." }, { status: 500, headers: { "Cache-Control": "no-store" } });
+  }
+}

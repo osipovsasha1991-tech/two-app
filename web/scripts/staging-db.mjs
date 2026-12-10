@@ -9,12 +9,13 @@ import {
   checkStagingSchema,
   createStagingPoolConfig,
   formatStagingDatabaseDiagnostic,
+  applyStagingMigrationQueue,
   initializeStagingDatabase,
 } from "./staging-db-core.mjs";
 import { assertStagingTarget } from "../src/lib/staging-config-core.mjs";
 import { runStagingConnectionDiagnostics } from "./staging-connection-diagnostics.mjs";
 
-const modes = new Set(["connection", "diagnose", "permissions", "state", "init", "schema", "rls"]);
+const modes = new Set(["connection", "diagnose", "permissions", "state", "init", "migrate", "schema", "rls"]);
 const [mode, ...extra] = process.argv.slice(2);
 if (!modes.has(mode) || extra.length) {
   console.error("[CONFIGURATION] Use one fixed staging database command mode; arguments cannot contain SQL or a target.");
@@ -52,10 +53,8 @@ async function runStagingDatabaseMode(selectedMode) {
     console.warn(`WARNING: staging-only PostgreSQL operation '${selectedMode}' for database ${target.database}; no production target is permitted.`);
     const pool = (role) => new Pool(createStagingPoolConfig(env, role));
 
-    if (selectedMode === "init") {
-      adminPool = pool("admin");
+    if (selectedMode === "init" || selectedMode === "migrate") {
       migrationPool = pool("migrator");
-      const schemaSql = await readFile(path.resolve(process.cwd(), "database", "schema.sql"), "utf8");
       const migrationsDirectory = path.resolve(process.cwd(), "database", "migrations");
       const names = (await readdir(migrationsDirectory)).filter((name) => name.endsWith(".sql")).sort();
       const migrations = await Promise.all(names.map(async (version) => ({
@@ -63,8 +62,16 @@ async function runStagingDatabaseMode(selectedMode) {
         sql: await readFile(path.join(migrationsDirectory, version), "utf8"),
       })));
       phase = "connection";
-      const result = await initializeStagingDatabase({ adminPool, migrationPool, env, schemaSql, migrations });
-      console.log(`Staging initialization complete for ${result.target}.`);
+      let result;
+      if (selectedMode === "init") {
+        adminPool = pool("admin");
+        const schemaSql = await readFile(path.resolve(process.cwd(), "database", "schema.sql"), "utf8");
+        result = await initializeStagingDatabase({ adminPool, migrationPool, env, schemaSql, migrations });
+        console.log(`Staging initialization complete for ${result.target}.`);
+      } else {
+        result = await applyStagingMigrationQueue({ migrationPool, env, migrations });
+        console.log(`Staging migration queue complete for ${result.target}.`);
+      }
       for (const outcome of result.outcomes) console.log(`${outcome.status}: ${outcome.version}`);
       return;
     }
@@ -79,7 +86,11 @@ async function runStagingDatabaseMode(selectedMode) {
     const migration = env.STAGING_DB_MIGRATOR_ROLE;
     if (selectedMode === "connection") console.log(JSON.stringify(await checkStagingConnection(client, target, runtime)));
     else if (selectedMode === "permissions") console.log(JSON.stringify(await checkStagingPermissions(client, target, runtime, migration)));
-    else if (selectedMode === "state") console.log(JSON.stringify(await checkStagingDatabaseState(client, target, runtime)));
+    else if (selectedMode === "state") {
+      const migrationsDirectory = path.resolve(process.cwd(), "database", "migrations");
+      const migrationVersions = (await readdir(migrationsDirectory)).filter((name) => name.endsWith(".sql")).sort();
+      console.log(JSON.stringify(await checkStagingDatabaseState(client, target, runtime, migrationVersions)));
+    }
     else if (selectedMode === "schema") console.log(JSON.stringify(await checkStagingSchema(client, target, runtime, migration)));
     else console.log(JSON.stringify(await checkStagingRls(client, target, runtime, migration)));
     await client.query("ROLLBACK");

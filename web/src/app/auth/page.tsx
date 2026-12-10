@@ -1,12 +1,14 @@
 
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { getEmailAuthMode } from "@/lib/auth-flow-core.mjs";
+import AppDialog from "@/components/app-dialog";
 
 type Step = "email" | "password";
 type Mode = "login" | "signup";
+type DialogKind = "message" | "recovery-confirm" | "wrong-password";
 
 export default function AuthPage() {
   const router = useRouter();
@@ -19,6 +21,8 @@ export default function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [canResend, setCanResend] = useState(false);
+  const [dialogKind, setDialogKind] = useState<DialogKind>("message");
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const getNextPath = useCallback(() => {
     const next = new URLSearchParams(window.location.search).get("next");
@@ -130,7 +134,13 @@ export default function AuthPage() {
     }
   }
 
-  async function handleForgotPassword() {
+  function handleForgotPassword() {
+    setMessage("");
+    setDialogKind("recovery-confirm");
+  }
+
+  async function sendRecoveryRequest() {
+    setDialogKind("message");
     setMessage("");
     setLoading(true);
 
@@ -153,17 +163,9 @@ export default function AuthPage() {
         );
       }
 
-      setMessage(
-        "Если аккаунт с таким email существует, письмо для восстановления пароля отправлено. Проверь почту."
-      );
-    } catch (error) {
-      console.error("Ошибка восстановления пароля TWO:", error);
-
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Не удалось отправить письмо. Попробуй ещё раз."
-      );
+      setMessage("Письмо для восстановления пароля отправлено. Проверь почту");
+    } catch {
+      setMessage("Не удалось связаться с TWO. Проверь подключение к интернету и попробуй ещё раз.");
     } finally {
       setLoading(false);
     }
@@ -193,10 +195,7 @@ export default function AuthPage() {
         );
       }
 
-      setMessage(
-        result.message ||
-          "Если аккаунт ожидает подтверждения, письмо отправлено повторно. Проверь почту."
-      );
+      setMessage(result.message || "Если аккаунт ожидает подтверждения, письмо отправлено повторно. Проверь почту.");
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -230,8 +229,21 @@ export default function AuthPage() {
 
         const result = await response.json();
 
+        if (response.status === 401) {
+          setCanResend(false);
+          setPassword("");
+          setDialogKind("wrong-password");
+          setMessage("Пароль для указанной электронной почты введён неверно. Попробуй ещё раз");
+          return;
+        }
+
+        if (response.status === 403 && result.emailVerificationRequired === true) {
+          setCanResend(true);
+          setMessage(result.error || "Подтверди email, чтобы войти в TWO.");
+          return;
+        }
+
         if (!response.ok) {
-          if (response.status === 401) setCanResend(true);
           throw new Error(
             result.error || "Не удалось войти. Проверь email и пароль."
           );
@@ -270,6 +282,7 @@ export default function AuthPage() {
     } catch (error) {
       console.error("Ошибка авторизации TWO:", error);
 
+      setDialogKind("message");
       setMessage(
         error instanceof Error
           ? error.message
@@ -280,15 +293,14 @@ export default function AuthPage() {
     }
   }
 
-  const isEmailMessage =
-    message.startsWith("Мы отправили письмо") ||
-    message.startsWith("Если аккаунт") ||
-    message.startsWith("Аккаунт создан") ||
-    message.startsWith("Email подтверждён");
-
-  const modalTitle = isEmailMessage
-    ? "Проверь почту"
-    : "Сообщение TWO";
+  const closeDialog = useCallback(() => {
+    setMessage("");
+    if (dialogKind === "wrong-password") {
+      setPassword("");
+      window.requestAnimationFrame(() => passwordInputRef.current?.focus());
+    }
+    if (dialogKind === "recovery-confirm") setDialogKind("message");
+  }, [dialogKind]);
 
   if (checkingAuth) {
     return (
@@ -320,7 +332,7 @@ export default function AuthPage() {
         <div className="rounded-2xl bg-white p-6 shadow-sm">
           {step === "email" && (
             <>
-              <h2 className="mb-2 font-serif text-2xl">Продолжить с email</h2>
+              <h2 className="mb-2 font-serif text-2xl">Введите email</h2>
 
               <form onSubmit={continueWithEmail} className="space-y-4">
                 <label className="block text-sm">
@@ -372,6 +384,7 @@ export default function AuthPage() {
               <form onSubmit={handleSubmit} className="space-y-4">
                 <label className="block text-sm">
                   <input
+                    ref={passwordInputRef}
                     type="password"
                     required
                     minLength={mode === "login" ? 1 : 6}
@@ -439,52 +452,20 @@ export default function AuthPage() {
         </p>
       </div>
 
-      {message && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="two-modal-title"
-            className="w-full max-w-sm rounded-2xl bg-white p-7 text-center shadow-xl"
-          >
-            <div className="mb-4 flex justify-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#F4F2EC]">
-                <span className="text-2xl">✉</span>
-              </div>
-            </div>
-
-            <h2
-              id="two-modal-title"
-              className="mb-3 font-serif text-2xl text-[#263B32]"
-            >
-              {modalTitle}
-            </h2>
-
-            <p className="mb-6 text-sm leading-relaxed text-[#77776F]">
-              {message}
-            </p>
-
-            {canResend && (
-              <button
-                type="button"
-                onClick={handleResendVerification}
-                disabled={loading}
-                className="mb-3 w-full rounded-xl border border-[#29483A] py-3.5 text-sm font-medium text-[#29483A] disabled:opacity-50"
-              >
-                {loading ? "Отправляем..." : "Отправить письмо ещё раз"}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setMessage("")}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E]"
-            >
-              Понятно
-            </button>
-          </div>
-        </div>
-      )}
+      {message && <AppDialog
+        title={dialogKind === "recovery-confirm" ? "Восстановление пароля" : dialogKind === "wrong-password" ? "Неверный пароль" : canResend ? "Подтвердите email" : message.startsWith("Письмо") || message.startsWith("Аккаунт") || message.startsWith("Email подтверждён") ? "Проверь почту" : "Сообщение TWO"}
+        description={dialogKind === "recovery-confirm" ? "Вы действительно хотите восстановить пароль? Мы отправим ссылку для создания нового пароля на вашу электронную почту" : message}
+        onClose={closeDialog}
+        closeDisabled={loading}
+      >
+        {dialogKind === "recovery-confirm" ? <div className="grid gap-3">
+          <button type="button" onClick={sendRecoveryRequest} disabled={loading} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white transition hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)] disabled:opacity-60">{loading ? "Отправляем..." : "Восстановить пароль"}</button>
+          <button type="button" onClick={closeDialog} disabled={loading} className="w-full rounded-xl border border-[var(--line)] px-4 py-3.5 text-sm text-[var(--muted)]">Отмена</button>
+        </div> : <div className="grid gap-3">
+          {canResend && <button type="button" onClick={handleResendVerification} disabled={loading} className="w-full rounded-xl border border-[var(--forest)] px-4 py-3.5 text-sm font-medium text-[var(--forest)] disabled:opacity-60">{loading ? "Отправляем..." : "Отправить письмо ещё раз"}</button>}
+          <button type="button" onClick={closeDialog} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)]">{dialogKind === "wrong-password" ? "Ввести ещё раз" : "Понятно"}</button>
+        </div>}
+      </AppDialog>}
     </main>
   );
 }

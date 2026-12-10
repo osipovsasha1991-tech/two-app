@@ -13,7 +13,7 @@ import {
   parseStagingEmailAllowlist,
 } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
-import { checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
+import { applyStagingMigrationQueue, checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
 import { appendBaselineOnlyPreflight, appendDatabasePreflight, appendEmptyDatabasePreflight, buildStagingPreflight, classifyStagingDatabaseState, compareMigrationLedger, renderStagingPreflight, stagingPreflightExitCode } from "../scripts/staging-preflight-core.mjs";
 
 const stageHost = "stage-db.example.invalid";
@@ -132,6 +132,9 @@ test("staging access gate accepts only exact Basic credentials and protects craw
   assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "a-long-staging-only-password-123"), true);
   assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "other-password"), false);
   assert.equal(isStagingBasicAuthorizationAllowed("Bearer value", "stage-reviewer", "a-long-staging-only-password-123"), false);
+  assert.equal(isStagingBasicAuthorizationAllowed("Basic !!!", "stage-reviewer", "a-long-staging-only-password-123"), false);
+  assert.equal(isStagingBasicAuthorizationAllowed(`Basic ${Buffer.from([0xff, 0xfe]).toString("base64")}`, "stage-reviewer", "a-long-staging-only-password-123"), false);
+  assert.equal(isStagingBasicAuthorizationAllowed(`Basic ${"A".repeat(5000)}`, "stage-reviewer", "a-long-staging-only-password-123"), false);
 });
 
 test("staging health and cleanup exceptions are narrow and disclose no diagnostics", async () => {
@@ -166,6 +169,9 @@ test("staging S3 object operations accept only generated avatar/couple keys and 
   const uuid = "123e4567-e89b-12d3-a456-426614174000";
   assert.equal(assertAllowedStagingObjectKey(`pending/avatars/${uuid}/${uuid}`), true);
   assert.equal(assertAllowedStagingObjectKey(`couples/${uuid}/${uuid}`), true);
+  assert.equal(assertAllowedStagingObjectKey(`pending/wishlists/${uuid}/${uuid}`), true);
+  assert.equal(assertAllowedStagingObjectKey(`wishlists/${uuid}/${uuid}`), true);
+  assert.equal(assertAllowedStagingObjectKey("wishlists/someone-else/image.png"), false);
   assert.equal(assertAllowedStagingObjectKey("couples/../../two-photos"), false);
 });
 
@@ -177,12 +183,13 @@ test("S3 preflight pins object operations to staging and uses only production He
   assert.doesNotMatch(source, /PutObjectCommand\(\{ Bucket: PRODUCTION_BUCKET|GetObjectCommand\(\{ Bucket: PRODUCTION_BUCKET|DeleteObjectCommand\(\{ Bucket: PRODUCTION_BUCKET/u);
 });
 
-test("runtime role cannot bypass RLS, own tables, or join a privileged role", async () => {
+test("runtime role cannot bypass or own tables and migration role owns the schema tables", async () => {
   const target = { host: stageHost, port: 5432, database: "two_stage" };
   const safeClient = { async query(sql) {
-    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime" }] };
+    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
     if (sql.includes("FROM pg_roles r")) return { rows: [{ rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, has_memberships: false, owns_tables: false }] };
     if (sql.includes("FROM pg_roles WHERE")) return { rows: [{ rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
+    if (sql.includes("AS owned_table_count")) return { rows: [{ table_count: 12, owned_table_count: 12 }] };
     if (sql.includes("has_schema_privilege")) return { rows: [{ can_create: false, can_assume_migrator: false }] };
     throw new Error("Unexpected test query");
   } };
@@ -192,6 +199,11 @@ test("runtime role cannot bypass RLS, own tables, or join a privileged role", as
     return safeClient.query(sql, params);
   } };
   await assert.rejects(checkStagingPermissions(unsafeClient, target, "two_stage_runtime", "two_stage_migrator"), /unsafe attributes/u);
+  const nonOwnerMigrator = { ...safeClient, async query(sql, params) {
+    if (sql.includes("AS owned_table_count")) return { rows: [{ table_count: 12, owned_table_count: 11 }] };
+    return safeClient.query(sql, params);
+  } };
+  await assert.rejects(checkStagingPermissions(nonOwnerMigrator, target, "two_stage_runtime", "two_stage_migrator"), /migration role must own every table/u);
 });
 
 test("staging database state check confirms exact runtime identity and classifies an empty schema using SELECTs only", async () => {
@@ -199,11 +211,40 @@ test("staging database state check confirms exact runtime identity and classifie
   const client = { async query(sql) {
     statements.push(sql);
     if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
+    if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [{ version: "2026120701_invites_rate_limits.sql" }, { version: "2026120801_couple_entries.sql" }] };
     return { rows: [{ has_public_objects: false, has_journal: false, has_baseline_marker: false }] };
   } };
-  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime");
+  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime", [
+    "2026120701_invites_rate_limits.sql", "2026120801_couple_entries.sql", "2026120901_profile_calendar_wishlist.sql",
+  ]);
   assert.equal(state.schemaState, "empty");
   assert.equal(state.canInitialize, true);
+  assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
+});
+
+test("read-only staging state reports registered, pending, and unknown migration versions", async () => {
+  const statements = [];
+  const client = { async query(sql) {
+    statements.push(sql);
+    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
+    if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [
+      { version: "2026120701_invites_rate_limits.sql" },
+      { version: "2026120801_couple_entries.sql" },
+      { version: "2026120802_couple_photos.sql" },
+      { version: "2026120803_storage_deletion_outbox.sql" },
+      { version: "2026120804_couple_rls.sql" },
+      { version: "2026999999_unexpected.sql" },
+    ] };
+    return { rows: [{ has_public_objects: true, has_journal: true, has_baseline_marker: true }] };
+  } };
+  const local = [
+    "2026120701_invites_rate_limits.sql", "2026120801_couple_entries.sql", "2026120802_couple_photos.sql",
+    "2026120803_storage_deletion_outbox.sql", "2026120804_couple_rls.sql", "2026120901_profile_calendar_wishlist.sql",
+  ];
+  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime", local);
+  assert.deepEqual(state.pendingMigrationVersions, ["2026120901_profile_calendar_wishlist.sql"]);
+  assert.deepEqual(state.unknownMigrationVersions, ["2026999999_unexpected.sql"]);
+  assert.equal(state.migrationLedgerConsistent, false);
   assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
 });
 
@@ -277,6 +318,103 @@ test("staging initializer reports the safe admin SQL step for a 42501 denial", a
   assert.equal(diagnostic, "[PERMISSIONS] PostgreSQL denied GRANT USAGE, CREATE to the migration role on public for the administrative role (42501).");
   assert.doesNotMatch(diagnostic, /secret-bearing|stage_admin|two_stage_migrator/iu);
   assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
+});
+
+function makeQueueHarness({ baselineMarker = true, migrationJournal = true, failVersion = null } = {}) {
+  const state = {
+    events: [],
+    applied: new Set([
+      "2026120701_invites_rate_limits.sql",
+      "2026120801_couple_entries.sql",
+      "2026120802_couple_photos.sql",
+      "2026120803_storage_deletion_outbox.sql",
+      "2026120804_couple_rls.sql",
+    ]),
+    baselineMarker,
+    migrationJournal,
+  };
+  let connectionCount = 0;
+  const clientId = "migration-client";
+  const client = {
+    async query(sql, params = []) {
+      state.events.push({ clientId, sql, params });
+      if (sql.includes("has_database_privilege($1, current_database()")) return { rows: [{ migrator_can_connect: true, migrator_can_use: true, migrator_can_create: true, runtime_can_connect: true, runtime_can_use: true, runtime_can_create: false, runtime_can_assume_migrator: false, migrator_owns_all_tables: true, runtime_owns_tables: false }] };
+      if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
+      if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
+      if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_migrator" }] };
+      if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ baseline_marker: state.baselineMarker ? "two_staging_meta.baseline_install" : null, migration_journal: state.migrationJournal ? "schema_migrations" : null }] };
+      if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.baselineMarker ? { rowCount: 1, rows: [{ schema_sha256: "a".repeat(64) }] } : { rowCount: 0, rows: [] };
+      if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [...state.applied].sort().map((version) => ({ version })) };
+      if (sql === "SELECT 1 FROM schema_migrations WHERE version = $1") return { rowCount: state.applied.has(params[0]) ? 1 : 0, rows: [] };
+      if (sql === "-- new staging migration" && params.length === 0 && failVersion) throw new Error("simulated migration error");
+      if (sql.startsWith("INSERT INTO schema_migrations (version) VALUES ($1)")) state.applied.add(params[0]);
+      return { rowCount: 1, rows: [] };
+    },
+    release(destroy) { state.events.push({ clientId, release: true, destroy: Boolean(destroy) }); },
+  };
+  return {
+    state,
+    pool: { async connect() { connectionCount += 1; return client; }, get connectionCount() { return connectionCount; } },
+  };
+}
+
+test("queue-only staging migration resumes an initialized database despite an older baseline digest", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime" };
+  const harness = makeQueueHarness();
+  const versions = [
+    "2026120701_invites_rate_limits.sql",
+    "2026120801_couple_entries.sql",
+    "2026120802_couple_photos.sql",
+    "2026120803_storage_deletion_outbox.sql",
+    "2026120804_couple_rls.sql",
+    "2026120901_profile_calendar_wishlist.sql",
+    "2026120902_calendar_event_occurrences.sql",
+  ];
+  const migrations = versions.map((version, index) => ({ version, sql: index < 5 ? "-- already applied" : "-- new staging migration" }));
+  const result = await applyStagingMigrationQueue({ migrationPool: harness.pool, env, migrations });
+
+  assert.equal(result.target, "two_stage");
+  assert.deepEqual(result.outcomes.filter(({ status }) => status === "applied").map(({ version }) => version), versions.slice(5));
+  assert.deepEqual(result.outcomes.filter(({ status }) => status === "skipped").map(({ version }) => version), versions.slice(0, 5));
+  assert.equal(harness.pool.connectionCount, 1);
+  assert.ok(harness.state.events.every(({ clientId }) => clientId === "migration-client"));
+  assert.ok(harness.state.events.some(({ sql }) => sql.includes("pg_advisory_lock")));
+  assert.ok(harness.state.events.some(({ sql }) => sql.includes("pg_advisory_unlock")));
+  assert.ok(!harness.state.events.some(({ sql }) => sql?.includes("CREATE SCHEMA IF NOT EXISTS two_staging_meta")));
+  assert.ok(!harness.state.events.some(({ sql }) => sql === "-- already applied"));
+  assert.ok(harness.state.events.some(({ sql }) => sql.startsWith("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES")));
+});
+
+test("queue-only migration is exposed as a fixed staging command with no SQL or file arguments", async () => {
+  const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const runner = await readFile(new URL("../scripts/staging-db.mjs", import.meta.url), "utf8");
+  assert.equal(packageJson.scripts["db:staging:migrate"], "node scripts/staging-db.mjs migrate");
+  assert.match(runner, /new Set\(\[.*"migrate"/u);
+  assert.match(runner, /extra\.length/u);
+  assert.match(runner, /applyStagingMigrationQueue\(\{ migrationPool, env, migrations \}\)/u);
+});
+
+test("queue-only staging migration refuses an uninitialized schema before running migration SQL", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime" };
+  for (const options of [{ baselineMarker: false }, { migrationJournal: false }]) {
+    const harness = makeQueueHarness(options);
+    await assert.rejects(applyStagingMigrationQueue({ migrationPool: harness.pool, env, migrations: [{ version: "2026120901_profile_calendar_wishlist.sql", sql: "-- new staging migration" }] }), /baseline marker or migration journal is missing/u);
+    assert.ok(!harness.state.events.some(({ sql }) => sql === "-- new staging migration"));
+    assert.ok(harness.state.events.some(({ sql }) => sql.includes("pg_advisory_unlock")));
+  }
+});
+
+test("staging schema and RLS verification include notification tables and owner policies", async () => {
+  const source = await readFile(new URL("../scripts/staging-db-core.mjs", import.meta.url), "utf8");
+  assert.match(source, /"user_notification_settings", "user_notifications"/u);
+  assert.match(source, /user_notification_settings: \["user_id", "events_enabled"/u);
+  assert.match(source, /user_notifications: \["id", "owner_user_id", "dedupe_key"/u);
+  assert.match(source, /couple_entries: \["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details"\]/u);
+  assert.ok(source.includes('calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone"]'));
+  assert.ok(source.includes('wishlist_items: ["id", "owner_user_id", "title", "url", "description", "image_key", "price", "currency", "priority", "category", "status", "visibility"]'));
+  assert.ok(source.includes('couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "created_by"]'));
+  assert.match(source, /user_notification_settings\.two_notification_settings_owner/u);
+  assert.match(source, /user_notifications\.two_user_notifications_owner/u);
 });
 
 test("unified staging preflight reports missing variables, blocks unverified infrastructure, and compares migration ledger", () => {

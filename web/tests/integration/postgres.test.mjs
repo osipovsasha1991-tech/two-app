@@ -99,6 +99,9 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
   const fixtureUsers = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const coupleIds = [randomUUID(), randomUUID()];
   const outboxKeys = [];
+  const calendarFixtures = {};
+  const albumFixtures = {};
+  const collectionFixtures = {};
   let fixtureUsersCreated = false;
   let firstCoupleOwnerIndex = 0;
   try {
@@ -187,14 +190,29 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       firstCoupleId = (await setup.query("INSERT INTO couples (id, name) VALUES ($1, 'RLS test A') RETURNING id", [coupleIds[0]])).rows[0].id;
       await setup.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'owner')", [firstCoupleId, fixtureUsers[0]]);
       await setup.query("INSERT INTO couple_entries (couple_id, kind, title, created_by) VALUES ($1, 'memory', 'Private A', $2)", [firstCoupleId, fixtureUsers[0]]);
-      await setup.query("INSERT INTO couple_photos (couple_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, 'image/png', 8, $3)", [firstCoupleId, `couples/${firstCoupleId}/${randomUUID()}`, fixtureUsers[0]]);
+      albumFixtures.first = (await setup.query("INSERT INTO couple_albums (couple_id, title, created_by) VALUES ($1, 'Album A', $2) RETURNING id", [firstCoupleId, fixtureUsers[0]])).rows[0].id;
+      await setup.query("INSERT INTO couple_photos (couple_id, album_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, $3, 'image/png', 8, $4)", [firstCoupleId, albumFixtures.first, `couples/${firstCoupleId}/${randomUUID()}`, fixtureUsers[0]]);
+      calendarFixtures.sharedPersonal = (await setup.query(`INSERT INTO calendar_events (owner_user_id, title, starts_at, visibility, created_by)
+        VALUES ($1, 'Shared personal event', '2026-12-10T10:00:00Z', 'partner', $1) RETURNING id`, [fixtureUsers[0]])).rows[0].id;
+      calendarFixtures.privatePersonal = (await setup.query(`INSERT INTO calendar_events (owner_user_id, title, starts_at, visibility, created_by)
+        VALUES ($1, 'Private personal event', '2026-12-11T10:00:00Z', 'private', $1) RETURNING id`, [fixtureUsers[0]])).rows[0].id;
+      calendarFixtures.coupleRecurring = (await setup.query(`INSERT INTO calendar_events (couple_id, title, starts_at, visibility, created_by, recurrence)
+        VALUES ($1, 'Couple recurring event', '2026-12-01T10:00:00Z', 'partner', $2, '{"frequency":"weekly","interval":1,"until":"2026-12-31"}') RETURNING id`, [firstCoupleId, fixtureUsers[0]])).rows[0].id;
+      collectionFixtures.event = (await setup.query("INSERT INTO calendar_events (couple_id, title, starts_at, created_by) VALUES ($1, 'Date idea calendar event', '2026-12-20T18:00:00Z', $2) RETURNING id", [firstCoupleId, fixtureUsers[0]])).rows[0].id;
+      collectionFixtures.entry = (await setup.query(`INSERT INTO couple_entries (couple_id, kind, title, collection_category, calendar_event_id, created_by)
+        VALUES ($1, 'collection', 'Collection date idea', 'date_idea', $2, $3) RETURNING id`, [firstCoupleId, collectionFixtures.event, fixtureUsers[0]])).rows[0].id;
+      await setup.query("INSERT INTO calendar_event_exceptions (event_id, occurrence_start, created_by) VALUES ($1, '2026-12-08T10:00:00Z', $2)", [calendarFixtures.coupleRecurring, fixtureUsers[0]]);
+      await setup.query(`INSERT INTO couple_photos (couple_id, calendar_event_id, is_favorite, object_key, content_type, byte_size, caption, created_by)
+        VALUES ($1, $2, TRUE, $3, 'image/png', 8, 'Event memory', $4)`, [firstCoupleId, calendarFixtures.coupleRecurring, `couples/${firstCoupleId}/${randomUUID()}`, fixtureUsers[0]]);
       competingInvites = [await addInvite(setup, firstCoupleId, fixtureUsers[0]), await addInvite(setup, firstCoupleId, fixtureUsers[0])];
       await setContext(setup, fixtureUsers[3]);
       const otherCouple = (await setup.query("INSERT INTO couples (id, name) VALUES ($1, 'RLS test B') RETURNING id", [coupleIds[1]])).rows[0].id;
       await setup.query("SELECT set_config('app.couple_id', $1, true)", [otherCouple]);
       await setup.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'owner')", [otherCouple, fixtureUsers[3]]);
       await setup.query("INSERT INTO couple_entries (couple_id, kind, title, created_by) VALUES ($1, 'memory', 'Private B', $2)", [otherCouple, fixtureUsers[3]]);
-      await setup.query("INSERT INTO couple_photos (couple_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, 'image/png', 8, $3)", [otherCouple, `couples/${otherCouple}/${randomUUID()}`, fixtureUsers[3]]);
+      albumFixtures.second = (await setup.query("INSERT INTO couple_albums (couple_id, title, created_by) VALUES ($1, 'Album B', $2) RETURNING id", [otherCouple, fixtureUsers[3]])).rows[0].id;
+      await setup.query("INSERT INTO couple_photos (couple_id, album_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, $3, 'image/png', 8, $4)", [otherCouple, albumFixtures.second, `couples/${otherCouple}/${randomUUID()}`, fixtureUsers[3]]);
+      calendarFixtures.otherCouple = (await setup.query("INSERT INTO calendar_events (couple_id, title, starts_at, created_by) VALUES ($1, 'Other couple event', '2026-12-12T10:00:00Z', $2) RETURNING id", [otherCouple, fixtureUsers[3]])).rows[0].id;
       await setup.query("COMMIT");
     } catch (error) {
       try { await setup.query("ROLLBACK"); } catch { setup.release(true); }
@@ -213,7 +231,9 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       try {
         await profile.query("BEGIN");
         await setContext(profile, fixtureUsers[index], index === 0 || index === partnerIndex ? firstCoupleId : index === 3 ? coupleIds[1] : "");
-        await profile.query("INSERT INTO profiles (user_id, display_name) VALUES ($1, $2)", [fixtureUsers[index], `Fixture ${index}`]);
+        const birthday = index === 0 ? "1990-01-02" : index === partnerIndex ? "1995-06-07" : null;
+        const birthdayVisibility = index === 0 || index === partnerIndex ? "private" : "partner";
+        await profile.query("INSERT INTO profiles (user_id, display_name, birthday, birthday_visibility) VALUES ($1, $2, $3, $4)", [fixtureUsers[index], `Fixture ${index}`, birthday, birthdayVisibility]);
         await profile.query("COMMIT");
       } catch (error) { try { await profile.query("ROLLBACK"); } catch { destroy = true; } throw error; }
       finally { profile.release(destroy); }
@@ -224,11 +244,37 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await verify.query("BEGIN");
       await setContext(verify, fixtureUsers[0], firstCoupleId, { owner: true });
       const own = await verify.query("SELECT title FROM couple_entries ORDER BY title");
-      assert.deepEqual(own.rows.map((row) => row.title), ["Private A"]);
+      assert.deepEqual(own.rows.map((row) => row.title), ["Collection date idea", "Private A"]);
+      const linkedCollection = await verify.query("SELECT collection_category, calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
+      assert.deepEqual(linkedCollection.rows[0], { collection_category: "date_idea", calendar_event_id: collectionFixtures.event });
+      await assert.rejects(
+        verify.query("UPDATE couple_entries SET calendar_event_id=$2 WHERE id=$1", [collectionFixtures.entry, calendarFixtures.otherCouple]),
+        (error) => error?.code === "23503",
+        "a collection item cannot link to another couple's calendar event"
+      );
+      await verify.query("DELETE FROM calendar_events WHERE id=$1", [collectionFixtures.event]);
+      const detachedCollection = await verify.query("SELECT calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
+      assert.equal(detachedCollection.rows[0]?.calendar_event_id, null, "deleting a linked event safely detaches the collection item");
       const ownPhotos = await verify.query("SELECT object_key FROM couple_photos");
-      assert.equal(ownPhotos.rowCount, 1, "photo metadata must remain within the active couple");
+      assert.equal(ownPhotos.rowCount, 2, "photo metadata must remain within the active couple");
+      const ownAlbums = await verify.query("SELECT id, title FROM couple_albums ORDER BY title");
+      assert.deepEqual(ownAlbums.rows, [{ id: albumFixtures.first, title: "Album A" }]);
+      const hiddenAlbum = await verify.query("SELECT id FROM couple_albums WHERE id=$1", [albumFixtures.second]);
+      assert.equal(hiddenAlbum.rowCount, 0, "albums from another couple must remain hidden");
+      const hiddenAlbumUpdate = await verify.query("UPDATE couple_albums SET title='stolen' WHERE id=$1", [albumFixtures.second]);
+      assert.equal(hiddenAlbumUpdate.rowCount, 0, "an IDOR-style album update must affect no rows");
+      const albumPhoto = await verify.query("SELECT id FROM couple_photos WHERE album_id=$1", [albumFixtures.first]);
+      assert.equal(albumPhoto.rowCount, 1, "album photo links must be visible inside their pair");
+      const eventPhoto = await verify.query("SELECT calendar_event_id, is_favorite FROM couple_photos WHERE calendar_event_id=$1", [calendarFixtures.coupleRecurring]);
+      assert.equal(eventPhoto.rows[0]?.calendar_event_id, calendarFixtures.coupleRecurring);
+      assert.equal(eventPhoto.rows[0]?.is_favorite, true);
       const visibleProfiles = await verify.query("SELECT user_id FROM profiles ORDER BY user_id");
       assert.deepEqual(visibleProfiles.rows.map((row) => row.user_id).sort(), [fixtureUsers[0], fixtureUsers[partnerIndex]].sort());
+      const privateBirthdays = await verify.query(`SELECT p.user_id FROM profiles p
+        WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
+          SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
+        ))) ORDER BY p.user_id`, [fixtureUsers[0]]);
+      assert.deepEqual(privateBirthdays.rows.map((row) => row.user_id), [fixtureUsers[0]], "a private partner birthday is excluded from calendar/home sources");
       const hiddenProfile = await verify.query("SELECT user_id FROM profiles WHERE user_id = $1", [fixtureUsers[3]]);
       assert.equal(hiddenProfile.rowCount, 0, "profiles from another couple must remain hidden");
       const hiddenUpdate = await verify.query("UPDATE couple_entries SET title = 'stolen' WHERE couple_id = $1", [coupleIds[1]]);
@@ -236,8 +282,63 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       const hiddenDelete = await verify.query("DELETE FROM couple_entries WHERE couple_id = $1", [coupleIds[1]]);
       assert.equal(hiddenDelete.rowCount, 0, "An IDOR-style delete by another couple id must affect no rows.");
       await assert.rejects(verify.query("INSERT INTO couple_entries (couple_id, kind, title) VALUES ($1, 'note', 'forbidden')", [coupleIds[1]]), (error) => error?.code === "42501");
+      const ownerCalendar = await verify.query("SELECT id FROM calendar_events ORDER BY id");
+      const ownerCalendarIds = new Set(ownerCalendar.rows.map((row) => row.id));
+      assert.ok(ownerCalendarIds.has(calendarFixtures.sharedPersonal));
+      assert.ok(ownerCalendarIds.has(calendarFixtures.privatePersonal));
+      assert.ok(ownerCalendarIds.has(calendarFixtures.coupleRecurring));
+      assert.equal(ownerCalendarIds.has(calendarFixtures.otherCouple), false, "calendar rows from another couple must be isolated");
+      const exception = await verify.query("SELECT occurrence_start FROM calendar_event_exceptions WHERE event_id=$1", [calendarFixtures.coupleRecurring]);
+      assert.equal(exception.rowCount, 1, "the couple may read its recurring-event exception");
+      const changedPartnerEvent = await verify.query("UPDATE calendar_events SET title='stolen' WHERE id=$1", [calendarFixtures.sharedPersonal]);
+      assert.equal(changedPartnerEvent.rowCount, 0, "a partner cannot edit another user's personal event");
       await verify.query("ROLLBACK");
     } finally { verify.release(); }
+
+    const birthdaySharing = await pool.connect();
+    let birthdaySharingDestroy = false;
+    try {
+      await birthdaySharing.query("BEGIN");
+      await setContext(birthdaySharing, fixtureUsers[partnerIndex], firstCoupleId);
+      await birthdaySharing.query("UPDATE profiles SET birthday_visibility='partner' WHERE user_id=$1", [fixtureUsers[partnerIndex]]);
+      await birthdaySharing.query("COMMIT");
+    } catch (error) { try { await birthdaySharing.query("ROLLBACK"); } catch { birthdaySharingDestroy = true; } throw error; }
+    finally { birthdaySharing.release(birthdaySharingDestroy); }
+    const sharedBirthday = await pool.connect();
+    try {
+      await sharedBirthday.query("BEGIN");
+      await setContext(sharedBirthday, fixtureUsers[0], firstCoupleId, { owner: true });
+      const visibleBirthdays = await sharedBirthday.query(`SELECT p.user_id FROM profiles p
+        WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
+          SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
+        ))) ORDER BY p.user_id`, [fixtureUsers[0]]);
+      assert.deepEqual(visibleBirthdays.rows.map((row) => row.user_id).sort(), [fixtureUsers[0], fixtureUsers[partnerIndex]].sort(), "a partner birthday appears after its owner shares it");
+      await sharedBirthday.query("ROLLBACK");
+    } finally { sharedBirthday.release(); }
+
+    const partnerCalendar = await pool.connect();
+    try {
+      await partnerCalendar.query("BEGIN");
+      await setContext(partnerCalendar, fixtureUsers[partnerIndex], firstCoupleId);
+      const visibleEvents = await partnerCalendar.query("SELECT id FROM calendar_events ORDER BY id");
+      const visibleEventIds = new Set(visibleEvents.rows.map((row) => row.id));
+      assert.ok(visibleEventIds.has(calendarFixtures.sharedPersonal), "a partner may read an explicitly shared personal event");
+      assert.ok(visibleEventIds.has(calendarFixtures.coupleRecurring));
+      assert.equal(visibleEventIds.has(calendarFixtures.privatePersonal), false, "a private personal event must stay hidden from the partner");
+      assert.equal(visibleEventIds.has(calendarFixtures.otherCouple), false);
+      const visibleExceptions = await partnerCalendar.query("SELECT event_id FROM calendar_event_exceptions WHERE event_id=$1", [calendarFixtures.coupleRecurring]);
+      assert.equal(visibleExceptions.rowCount, 1, "a partner can see an occurrence exception for a shared couple event");
+      await partnerCalendar.query("ROLLBACK");
+    } finally { partnerCalendar.release(); }
+
+    const outsiderCalendar = await pool.connect();
+    try {
+      await outsiderCalendar.query("BEGIN");
+      await setContext(outsiderCalendar, fixtureUsers[2]);
+      const hidden = await outsiderCalendar.query("SELECT id FROM calendar_events WHERE id = ANY($1::uuid[])", [[calendarFixtures.sharedPersonal, calendarFixtures.coupleRecurring, calendarFixtures.otherCouple]]);
+      assert.equal(hidden.rowCount, 0, "a user outside both couples cannot see personal shared or couple events");
+      await outsiderCalendar.query("ROLLBACK");
+    } finally { outsiderCalendar.release(); }
 
     const outboxKey = `couples/${firstCoupleId}/${randomUUID()}`;
     outboxKeys.push(outboxKey);
@@ -256,6 +357,24 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     const outboxCheck = await pool.connect();
     try { await outboxCheck.query("BEGIN"); await outboxCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const outboxLeft = await outboxCheck.query("SELECT count(*)::int AS count FROM object_storage_deletions WHERE object_key = $1", [outboxKey]); assert.equal(outboxLeft.rows[0].count, 0); await outboxCheck.query("ROLLBACK"); }
     finally { outboxCheck.release(); }
+
+    const wishlistImageKey = `wishlists/${fixtureUsers[0]}/${randomUUID()}`;
+    outboxKeys.push(wishlistImageKey);
+    const wishlistSetup = await pool.connect();
+    let wishlistSetupDestroy = false;
+    try {
+      await wishlistSetup.query("BEGIN");
+      await setContext(wishlistSetup, fixtureUsers[0], firstCoupleId);
+      await wishlistSetup.query("INSERT INTO wishlist_items (owner_user_id, title, image_key) VALUES ($1, 'Image outbox fixture', $2)", [fixtureUsers[0], wishlistImageKey]);
+      await wishlistSetup.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [wishlistImageKey]);
+      await wishlistSetup.query("COMMIT");
+    } catch (error) { try { await wishlistSetup.query("ROLLBACK"); } catch { wishlistSetupDestroy = true; } throw error; }
+    finally { wishlistSetup.release(wishlistSetupDestroy); }
+    const wishlistWorker = await pool.connect();
+    const wishlistDeletedKeys = [];
+    const wishlistDeletion = await processObjectDeletionBatch(wishlistWorker, { async deleteStoredImage(key) { wishlistDeletedKeys.push(key); } }, 10);
+    assert.deepEqual(wishlistDeletion, { deleted: 1, failed: 0 });
+    assert.deepEqual(wishlistDeletedKeys, [wishlistImageKey]);
 
     const retryKey = `couples/${firstCoupleId}/${randomUUID()}`;
     outboxKeys.push(retryKey);
@@ -296,6 +415,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await setContext(transferredAccess, fixtureUsers[partnerIndex], firstCoupleId, { owner: true });
       const retained = await transferredAccess.query("SELECT title FROM couple_entries");
       assert.deepEqual(retained.rows.map((row) => row.title), ["Private A"], "the remaining partner must retain shared data after ownership transfer");
+      const retainedAlbum = await transferredAccess.query("SELECT id FROM couple_albums WHERE id=$1", [albumFixtures.first]);
+      assert.equal(retainedAlbum.rowCount, 1, "the remaining partner retains access to shared albums");
       const departedProfile = await transferredAccess.query("SELECT user_id FROM profiles WHERE user_id = $1", [fixtureUsers[0]]);
       assert.equal(departedProfile.rowCount, 0, "the departed member must lose pair-scoped profile visibility");
       await transferredAccess.query("ROLLBACK");
@@ -305,6 +426,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     try {
       await soloDelete.query("BEGIN");
       await setContext(soloDelete, fixtureUsers[3], coupleIds[1], { owner: true });
+      const ownAlbum = await soloDelete.query("SELECT id FROM couple_albums WHERE id=$1", [albumFixtures.second]);
+      assert.equal(ownAlbum.rowCount, 1, "a couple can read its own album");
       const photoKeys = await soloDelete.query("SELECT object_key FROM couple_photos WHERE couple_id = $1", [coupleIds[1]]);
       outboxKeys.push(...photoKeys.rows.map((row) => row.object_key));
       for (const { object_key: key } of photoKeys.rows) await soloDelete.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1) ON CONFLICT DO NOTHING", [key]);

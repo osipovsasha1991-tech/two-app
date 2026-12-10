@@ -172,19 +172,18 @@ The app pool uses the restricted runtime role. `db:staging:init` connects to the
 
 Operator processes must set the staging target, exact `STAGING_DB_TARGETS`, known `PRODUCTION_DB_TARGETS`, `STAGING_DB_SSL=verify-full`, and CA path. Every command requires ephemeral `ALLOW_STAGING_DATABASE_OPERATION=1` plus `STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY`. These flags and admin/migration credentials do not belong in `.env.local` or Timeweb runtime variables. Scripts do not load dotenv files, accept no database name or SQL through CLI arguments, and suppress database/connection details from output.
 
-Only after verifying the newly provisioned `two-test/two_stage` target in the panel, run:
+Only after verifying the exact `two-test/two_stage` target and production denylist in the panel, run the read-only checks:
 
 ```powershell
 npm.cmd run db:staging:connection
 npm.cmd run db:staging:diagnose
 npm.cmd run db:staging:permissions
 npm.cmd run db:staging:state
-npm.cmd run db:staging:init
-npm.cmd run db:staging:schema
-npm.cmd run db:staging:rls
 ```
 
-`connection` verifies identity and `SELECT 1`. `diagnose` reports PASS/FAIL/SKIPPED for configuration/guard, DNS, TCP, PostgreSQL SSLRequest response, TLS CA and hostname verification, PostgreSQL runtime authentication, and a read-only identity/`SELECT 1` transaction. It uses the same fixed staging target allowlist and production denylist. `permissions` verifies both app roles are non-bypass/non-CREATEDB and that runtime owns no tables, has no role memberships, and cannot create schema objects or assume the migration role; `state` classifies the public schema as empty, baseline-only, initialized, or inconsistent using catalog SELECTs; `init` bootstraps the verified-empty schema and fixed migration queue; `schema` checks required tables/columns and role safety; `rls` checks `ENABLE/FORCE ROW LEVEL SECURITY` on all seven pair tables, expected policies, the member-limit trigger and role separation. All diagnostic/check modes use SELECT/catalog reads only and do not write. Owner must provision roles with these exact properties in Timeweb first. Never run these commands against `default_db` or production.
+Run one migration command only after reviewing the state: `npm.cmd run db:staging:init` for a verified-empty database, or `npm.cmd run db:staging:migrate` for an initialized database with a baseline marker and migration journal. Never run both consecutively as a routine release step.
+
+`connection` verifies identity and `SELECT 1`. `diagnose` reports PASS/FAIL/SKIPPED for configuration/guard, DNS, TCP, PostgreSQL SSLRequest response, TLS CA and hostname verification, PostgreSQL runtime authentication, and a read-only identity/`SELECT 1` transaction. It uses the same fixed staging target allowlist and production denylist. `permissions` verifies both roles are non-bypass/non-CREATEDB, runtime owns no tables and has no role memberships, and the migrator owns the public application tables; it also checks that runtime cannot create schema objects or assume the migration role. `state` classifies the public schema and, when the journal exists, returns registered, pending, and unknown migration versions using only catalog/data SELECTs; `init` bootstraps only an empty schema and applies the fixed queue; `migrate` applies the fixed queue to an already initialized database only when the baseline marker and migration journal exist, without comparing the current `schema.sql` digest to the historical baseline; `schema` checks required tables/columns and role safety; `rls` checks `ENABLE/FORCE ROW LEVEL SECURITY` on all protected application tables, including notification tables, expected policies, the member-limit trigger and role separation. All diagnostic/check modes use SELECT/catalog reads only and do not write. Owner must provision roles with these exact properties in Timeweb first. Never run these commands against `default_db` or production.
 
 For the first remote checks, use the interactive `scripts/check-staging-postgres-readonly.ps1` operator script. From `C:\Two\web`, launch exactly:
 
@@ -216,7 +215,7 @@ finally {
 }
 ```
 
-The baseline initializer is a distinct, potentially schema-changing action. Do not run it until the owner has separately confirmed that `two_stage` is empty and ready. After confirmation and successful connection/role checks, set `ALLOW_STAGING_DATABASE_OPERATION=1` and `STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY` only in the current PowerShell process, run `npm.cmd run db:staging:init`, then remove both variables in a `finally` block. The command still independently checks the target and refuses a non-empty schema without its verified marker.
+The baseline initializer is a distinct, potentially schema-changing action. Use it only when the read-only state check confirms that `two_stage` is empty and the owner has separately approved initialization. After confirmation and successful connection/role checks, set `ALLOW_STAGING_DATABASE_OPERATION=1` and `STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY` only in the current PowerShell process, run `npm.cmd run db:staging:init`, then remove both variables in a `finally` block. The command still independently checks the target and refuses a non-empty schema without its verified marker. Do not use `init` to update an already initialized database: the baseline digest intentionally identifies the historical baseline and will differ when `database/schema.sql` evolves.
 
 Exact command form after that separate owner confirmation (credentials must already be in this shell through a protected secret source; this task did not run it):
 
@@ -232,6 +231,24 @@ finally {
   Remove-Item Env:STAGING_DATABASE_CONFIRM -ErrorAction SilentlyContinue
 }
 ```
+
+For an already initialized `two_stage`, use the queue-only command from the reviewed staging release instead. It requires the migration-role password in the temporary operator environment, validates the old baseline marker and ledger, takes the shared advisory lock, applies each unrecorded SQL file transactionally in name order, and refreshes runtime grants. It never executes `database/schema.sql`:
+
+```sh
+set +x
+set -eu
+read -r -s -p 'Staging migration-role password: ' STAGING_DB_MIGRATOR_PASSWORD; printf '\n'
+export STAGING_DB_MIGRATOR_ROLE=two_stage_migrator
+export STAGING_DB_RUNTIME_ROLE=two_stage_runtime
+export ALLOW_STAGING_DATABASE_OPERATION=1
+export STAGING_DATABASE_CONFIRM=I_UNDERSTAND_THIS_IS_STAGING_ONLY
+trap 'unset STAGING_DB_MIGRATOR_PASSWORD ALLOW_STAGING_DATABASE_OPERATION STAGING_DATABASE_CONFIRM' EXIT
+npm run db:staging:migrate
+npm run db:staging:schema
+npm run db:staging:rls
+```
+
+The command skips versions already recorded and stops at the first migration error. If the marker, journal, migration role, SSL target, or production separation check fails, stop and inspect the redacted diagnostic; do not switch to `db:migrate` or `db:staging:init` as a workaround.
 
 The app's RLS context is transaction-local. Keep each request's authenticated user/couple context in its transaction and never reuse a connection with session-level authorization state. Runtime must not have RLS-bypass attributes or table ownership. Confirm these properties on the new DB with the two-user/two-couple integration suite against a separate disposable test target before relying on staging isolation.
 
