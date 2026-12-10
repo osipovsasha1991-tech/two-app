@@ -5,6 +5,9 @@ import { classifyStagingDatabaseState, compareMigrationLedger, normalizeStagingD
 
 export const STAGING_ADVISORY_LOCK_SQL = "SELECT pg_advisory_lock(hashtext('two-schema-migrations'))";
 export const STAGING_ADVISORY_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('two-schema-migrations'))";
+// Frozen bootstrap schema: keep in sync with the baseline hash already recorded by staging.
+// All later schema changes belong in ordered migrations, never in this baseline file.
+export const STAGING_BASELINE_SQL_FILE = "database/baselines/20261208_staging_initial.sql";
 const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_photos", "couple_albums", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications"];
 const SAFE_PERMISSION_STEPS = new Map([
   ["admin-grant-connect", "GRANT CONNECT on two_stage"],
@@ -164,6 +167,12 @@ function roleName(name, label) {
 }
 
 function quoteIdentifier(value) { return `"${value.replaceAll('"', '""')}"`; }
+
+export function stagingBaselineDigest(schemaSql) {
+  if (typeof schemaSql !== "string") throw new Error("Staging baseline SQL must be text.");
+  const canonicalSql = schemaSql.replace(/\r\n?/gu, "\n");
+  return createHash("sha256").update(canonicalSql, "utf8").digest("hex");
+}
 
 function stagingCheckError(message, category = "SCHEMA") {
   const error = new Error(message);
@@ -355,11 +364,11 @@ async function ensureBaseline(client, schemaSql, migrator, runtime, markDestroy,
         }
       },
     });
-    const digest = createHash("sha256").update(schemaSql).digest("hex");
+    const digest = stagingBaselineDigest(schemaSql);
     const marker = await runInitStep(client, "SELECT schema_sha256 FROM two_staging_meta.baseline_install WHERE id = 1", [], {
       role: "migration", stage: "read_baseline_marker", onProgress,
       validate: (result) => {
-        if (result.rowCount && result.rows[0].schema_sha256 !== digest) throw new Error("The recorded staging schema baseline differs from the reviewed local baseline.");
+        if (result.rowCount && result.rows[0].schema_sha256 !== digest) throw new Error("The recorded staging schema baseline differs from the frozen staging bootstrap baseline.");
       },
     });
     if (!marker.rowCount) {

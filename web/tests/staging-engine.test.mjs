@@ -13,7 +13,7 @@ import {
   parseStagingEmailAllowlist,
 } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
-import { applyStagingMigrationQueue, checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase } from "../scripts/staging-db-core.mjs";
+import { applyStagingMigrationQueue, checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase, stagingBaselineDigest, STAGING_BASELINE_SQL_FILE } from "../scripts/staging-db-core.mjs";
 import { appendBaselineOnlyPreflight, appendDatabasePreflight, appendEmptyDatabasePreflight, buildStagingPreflight, classifyStagingDatabaseState, compareMigrationLedger, renderStagingPreflight, stagingPreflightExitCode } from "../scripts/staging-preflight-core.mjs";
 
 const stageHost = "stage-db.example.invalid";
@@ -267,8 +267,20 @@ test("read-only state recognizes a committed baseline marker when the migration 
   assert.equal(state.canInitialize, false);
 });
 
-function makeInitHarness({ failMigration = false, failAdminSql = null, failSql = null, existingPublicObjects = false, markerOwned = true, adminNoMetadataUsage = false } = {}) {
-  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects, failMigration, markerOwned, adminNoMetadataUsage };
+test("the immutable staging bootstrap matches the recorded d21d734 baseline across LF and CRLF", async () => {
+  const baseline = await readFile(new URL(`../${STAGING_BASELINE_SQL_FILE}`, import.meta.url), "utf8");
+  const currentSchema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
+  const storedDigest = "7b9dc1ff4248c093ee8b02c9ab8434ed286fec92686466b66770c5002c12f486";
+  assert.equal(stagingBaselineDigest(baseline), storedDigest);
+  assert.equal(stagingBaselineDigest(baseline.replace(/\n/gu, "\r\n")), storedDigest);
+  assert.notEqual(stagingBaselineDigest(currentSchema), storedDigest);
+  const commandSource = await readFile(new URL("../scripts/staging-db.mjs", import.meta.url), "utf8");
+  assert.match(commandSource, /STAGING_BASELINE_SQL_FILE/u);
+  assert.doesNotMatch(commandSource, /database", "schema\.sql/u);
+});
+
+function makeInitHarness({ failMigration = false, failAdminSql = null, failSql = null, existingPublicObjects = false, markerOwned = true, adminNoMetadataUsage = false, initialMarker = null } = {}) {
+  const state = { marker: initialMarker, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects, failMigration, markerOwned, adminNoMetadataUsage };
   function client(role) {
     return {
       async query(sql, params = []) {
@@ -331,6 +343,46 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   const populated = makeInitHarness({ existingPublicObjects: true });
   await assert.rejects(initializeStagingDatabase({ ...input, adminPool: populated.adminPool, migrationPool: populated.migrationPool }), /non-empty public schema/u);
   assert.ok(!populated.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto"));
+});
+
+test("init resumes a known immutable baseline with no migration journal and applies migrations without rerunning the baseline", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const baselineSql = await readFile(new URL(`../${STAGING_BASELINE_SQL_FILE}`, import.meta.url), "utf8");
+  const baselineHash = "7b9dc1ff4248c093ee8b02c9ab8434ed286fec92686466b66770c5002c12f486";
+  const harness = makeInitHarness({ initialMarker: baselineHash, existingPublicObjects: true });
+  const result = await initializeStagingDatabase({
+    adminPool: harness.adminPool,
+    migrationPool: harness.migrationPool,
+    env,
+    schemaSql: baselineSql,
+    migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+  });
+  assert.equal(result.outcomes[0].status, "applied");
+  assert.equal(harness.state.marker, baselineHash);
+  assert.equal(harness.state.baselineRuns, 0);
+  assert.equal(harness.state.applied.has("2026120701_invites_rate_limits.sql"), true);
+  assert.ok(!harness.state.events.some(({ sql }) => sql === baselineSql));
+});
+
+test("init still rejects an unknown or mismatched baseline hash without applying schema or migrations", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const harness = makeInitHarness({ initialMarker: "f".repeat(64), existingPublicObjects: true });
+  let diagnostic;
+  try {
+    await initializeStagingDatabase({
+      adminPool: harness.adminPool,
+      migrationPool: harness.migrationPool,
+      env,
+      schemaSql: "BASELINE SQL",
+      migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+    });
+  } catch (error) {
+    diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
+  }
+  assert.equal(diagnostic, "[STAGING_INIT] role=migration stage=read_baseline_marker failed; database details suppressed.");
+  assert.equal(harness.state.baselineRuns, 0);
+  assert.equal(harness.state.applied.size, 0);
+  assert.ok(!harness.state.events.some(({ sql }) => sql === "MIGRATION SQL"));
 });
 
 test("administrative staging role can inspect marker existence through pg_catalog without private-schema USAGE", async () => {

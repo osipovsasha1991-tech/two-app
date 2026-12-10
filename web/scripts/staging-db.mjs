@@ -11,6 +11,7 @@ import {
   formatStagingDatabaseDiagnostic,
   applyStagingMigrationQueue,
   initializeStagingDatabase,
+  STAGING_BASELINE_SQL_FILE,
 } from "./staging-db-core.mjs";
 import { assertStagingTarget } from "../src/lib/staging-config-core.mjs";
 import { runStagingConnectionDiagnostics } from "./staging-connection-diagnostics.mjs";
@@ -65,7 +66,7 @@ async function runStagingDatabaseMode(selectedMode) {
       let result;
       if (selectedMode === "init") {
         adminPool = pool("admin");
-        const schemaSql = await readFile(path.resolve(process.cwd(), "database", "schema.sql"), "utf8");
+        const schemaSql = await readFile(path.resolve(process.cwd(), STAGING_BASELINE_SQL_FILE), "utf8");
         result = await initializeStagingDatabase({
           adminPool,
           migrationPool,
