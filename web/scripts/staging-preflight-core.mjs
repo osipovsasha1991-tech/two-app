@@ -27,6 +27,14 @@ export function classifyStagingDatabaseState({ hasPublicObjects, hasJournal, has
   return { kind: "inconsistent", canInitialize: false };
 }
 
+export function normalizeStagingDatabaseStateRow(row) {
+  return {
+    hasPublicObjects: Boolean(row?.has_public_objects),
+    hasJournal: Boolean(row?.has_journal),
+    hasBaselineMarker: Boolean(row?.has_baseline_marker),
+  };
+}
+
 export function buildStagingPreflight(env, { caFileExists, migrationFiles, staticSafety = {} }) {
   const checks = [];
   const add = (name, status, detail) => checks.push({ name, status, detail });

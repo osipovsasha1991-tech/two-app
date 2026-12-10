@@ -66,7 +66,17 @@ async function runStagingDatabaseMode(selectedMode) {
       if (selectedMode === "init") {
         adminPool = pool("admin");
         const schemaSql = await readFile(path.resolve(process.cwd(), "database", "schema.sql"), "utf8");
-        result = await initializeStagingDatabase({ adminPool, migrationPool, env, schemaSql, migrations });
+        result = await initializeStagingDatabase({
+          adminPool,
+          migrationPool,
+          env,
+          schemaSql,
+          migrations,
+          onProgress: ({ status, role, stage, migration }) => {
+            const migrationLabel = migration ? ` migration=${migration}` : "";
+            console.log(`[STAGING_INIT] ${status} role=${role} stage=${stage}${migrationLabel}`);
+          },
+        });
         console.log(`Staging initialization complete for ${result.target}.`);
       } else {
         result = await applyStagingMigrationQueue({ migrationPool, env, migrations });

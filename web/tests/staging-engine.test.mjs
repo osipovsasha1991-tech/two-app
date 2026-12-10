@@ -191,9 +191,15 @@ test("runtime role cannot bypass or own tables and migration role owns the schem
     if (sql.includes("FROM pg_roles WHERE")) return { rows: [{ rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
     if (sql.includes("AS owned_table_count")) return { rows: [{ table_count: 12, owned_table_count: 12 }] };
     if (sql.includes("has_schema_privilege")) return { rows: [{ can_create: false, can_assume_migrator: false }] };
+    if (sql.includes("marker_owned_by_migrator")) return { rows: [{ marker_exists: false, marker_owned_by_migrator: false, migrator_can_read_marker: false, migrator_can_write_marker: false }] };
     throw new Error("Unexpected test query");
   } };
   assert.equal((await checkStagingPermissions(safeClient, target, "two_stage_runtime", "two_stage_migrator")).runtimeSafe, true);
+  const markerNotOwned = { ...safeClient, async query(sql, params) {
+    if (sql.includes("marker_owned_by_migrator")) return { rows: [{ marker_exists: true, marker_owned_by_migrator: false, migrator_can_read_marker: true, migrator_can_write_marker: true }] };
+    return safeClient.query(sql, params);
+  } };
+  await assert.rejects(checkStagingPermissions(markerNotOwned, target, "two_stage_runtime", "two_stage_migrator"), /baseline marker is not owned and writable/u);
   const unsafeClient = { ...safeClient, async query(sql, params) {
     if (sql.includes("FROM pg_roles r")) return { rows: [{ rolsuper: false, rolbypassrls: true, rolcreatedb: false, rolcreaterole: false, has_memberships: false, owns_tables: false }] };
     return safeClient.query(sql, params);
@@ -248,22 +254,37 @@ test("read-only staging state reports registered, pending, and unknown migration
   assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
 });
 
-function makeInitHarness({ failMigration = false, failAdminSql = null, existingPublicObjects = false } = {}) {
-  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects };
+test("read-only state recognizes a committed baseline marker when the migration journal is absent", async () => {
+  const client = { async query(sql) {
+    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
+    return { rows: [{ has_public_objects: true, has_journal: false, has_baseline_marker: true }] };
+  } };
+  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime");
+  assert.equal(state.publicSchemaHasObjects, true);
+  assert.equal(state.baselineMarkerExists, true);
+  assert.equal(state.migrationJournalExists, false);
+  assert.equal(state.schemaState, "baseline-only");
+  assert.equal(state.canInitialize, false);
+});
+
+function makeInitHarness({ failMigration = false, failAdminSql = null, failSql = null, existingPublicObjects = false, markerOwned = true } = {}) {
+  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects, failMigration, markerOwned };
   function client(role) {
     return {
       async query(sql, params = []) {
         state.events.push({ role, sql, params });
         if (role === "stage_admin" && sql === failAdminSql) throw Object.assign(new Error("secret-bearing host and SQL details"), { code: "42501" });
+        if (sql === failSql) throw Object.assign(new Error("secret-bearing SQL, hostname, and credentials"), { code: "42501" });
         if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role }] };
         if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
         if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
         if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ marker: state.marker ? "two_staging_meta.baseline_install" : null }] };
         if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.marker ? { rowCount: 1, rows: [{ schema_sha256: state.marker }] } : { rowCount: 0, rows: [] };
+        if (sql.includes("AS owned_by_migrator")) return { rowCount: 1, rows: [{ owned_by_migrator: state.markerOwned, can_select: true, can_insert: true }] };
         if (sql.includes("SELECT EXISTS") && sql.includes("pg_class")) return { rows: [{ has_objects: state.existingPublicObjects }] };
         if (sql === "SELECT 1 FROM schema_migrations WHERE version = $1") return { rowCount: state.applied.has(params[0]) ? 1 : 0, rows: [] };
         if (sql === "BASELINE SQL") state.baselineRuns += 1;
-        if (sql === "MIGRATION SQL" && failMigration) throw new Error("test migration failure");
+        if (sql === "MIGRATION SQL" && state.failMigration) throw new Error("test migration failure");
         if (sql.startsWith("INSERT INTO two_staging_meta.baseline_install")) state.marker = params[0];
         if (sql === "INSERT INTO schema_migrations (version) VALUES ($1)") state.applied.add(params[0]);
         return { rowCount: 1, rows: [] };
@@ -300,6 +321,10 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   assert.equal(failure.state.applied.size, 0);
   assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
   assert.ok(!failure.state.events.some((event) => event.sql === "MIGRATION SQL" && event.role === "two_stage_migrator" && failure.state.applied.size > 0));
+  failure.state.failMigration = false;
+  const resumed = await initializeStagingDatabase({ ...input, adminPool: failure.adminPool, migrationPool: failure.migrationPool });
+  assert.equal(resumed.outcomes[0].status, "applied");
+  assert.equal(failure.state.baselineRuns, 1, "resume reuses the committed baseline marker instead of re-running schema.sql");
 
   const populated = makeInitHarness({ existingPublicObjects: true });
   await assert.rejects(initializeStagingDatabase({ ...input, adminPool: populated.adminPool, migrationPool: populated.migrationPool }), /non-empty public schema/u);
@@ -315,9 +340,90 @@ test("staging initializer reports the safe admin SQL step for a 42501 denial", a
   } catch (error) {
     diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
   }
-  assert.equal(diagnostic, "[PERMISSIONS] PostgreSQL denied GRANT USAGE, CREATE to the migration role on public for the administrative role (42501).");
+  assert.equal(diagnostic, "[PERMISSIONS] role=administrative stage=grant_migrator_schema_create SQLSTATE=42501; database details suppressed.");
   assert.doesNotMatch(diagnostic, /secret-bearing|stage_admin|two_stage_migrator/iu);
   assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
+});
+
+test("staging initialization reports safe role, stage, and migration for a marker permission failure", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const markerRead = "SELECT schema_sha256 FROM two_staging_meta.baseline_install WHERE id = 1";
+  const failure = makeInitHarness({ failSql: markerRead });
+  const progress = [];
+  let diagnostic;
+  try {
+    await initializeStagingDatabase({
+      adminPool: failure.adminPool,
+      migrationPool: failure.migrationPool,
+      env,
+      schemaSql: "BASELINE SQL",
+      migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+      onProgress: (entry) => progress.push(entry),
+    });
+  } catch (error) {
+    diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
+  }
+  assert.equal(diagnostic, "[PERMISSIONS] role=migration stage=read_baseline_marker SQLSTATE=42501; database details suppressed.");
+  assert.ok(progress.some(({ status, role, stage }) => status === "FAIL" && role === "migration" && stage === "read_baseline_marker"));
+  assert.doesNotMatch(diagnostic, /secret-bearing|stage_admin|two_stage_migrator|runtime-secret|migrator-secret/iu);
+});
+
+test("staging initializer identifies the exact migration stage for SQLSTATE 42501 without leaking the SQL error", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const failure = makeInitHarness({ failSql: "MIGRATION SQL" });
+  let diagnostic;
+  try {
+    await initializeStagingDatabase({
+      adminPool: failure.adminPool,
+      migrationPool: failure.migrationPool,
+      env,
+      schemaSql: "BASELINE SQL",
+      migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+    });
+  } catch (error) {
+    diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
+  }
+  assert.equal(diagnostic, "[PERMISSIONS] role=migration stage=apply_migration_sql migration=2026120701_invites_rate_limits.sql SQLSTATE=42501; database details suppressed.");
+  assert.doesNotMatch(diagnostic, /secret-bearing|hostname|credentials|MIGRATION SQL|stage_admin|runtime-secret/iu);
+  assert.ok(failure.state.events.some((event) => event.sql === "ROLLBACK"));
+  assert.equal(failure.state.applied.size, 0);
+});
+
+test("staging initializer refuses a pre-existing marker owned by another role without reapplying baseline", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const harness = makeInitHarness({ markerOwned: false });
+  let diagnostic;
+  try {
+    await initializeStagingDatabase({
+      adminPool: harness.adminPool,
+      migrationPool: harness.migrationPool,
+      env,
+      schemaSql: "BASELINE SQL",
+      migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+    });
+  } catch (error) {
+    diagnostic = formatStagingDatabaseDiagnostic(error, "connection");
+  }
+  assert.equal(diagnostic, "[PERMISSIONS] role=migration stage=verify_baseline_marker_owner; baseline marker must be owned and writable by the migration role.");
+  assert.equal(harness.state.baselineRuns, 0);
+  assert.equal(harness.state.applied.size, 0);
+});
+
+test("initialization progress includes fixed migration names and safe stage labels", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const harness = makeInitHarness();
+  const progress = [];
+  await initializeStagingDatabase({
+    adminPool: harness.adminPool,
+    migrationPool: harness.migrationPool,
+    env,
+    schemaSql: "BASELINE SQL",
+    migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+    onProgress: (entry) => progress.push(entry),
+  });
+  assert.ok(progress.some((entry) => entry.role === "migration" && entry.stage === "create_baseline_marker" && entry.status === "PASS"));
+  assert.ok(progress.some((entry) => entry.role === "migration" && entry.stage === "apply_migration_sql" && entry.migration === "2026120701_invites_rate_limits.sql" && entry.status === "PASS"));
+  assert.doesNotMatch(JSON.stringify(progress), /stage_admin|two_stage_migrator|runtime-secret|migrator-secret/iu);
 });
 
 function makeQueueHarness({ baselineMarker = true, migrationJournal = true, failVersion = null } = {}) {
