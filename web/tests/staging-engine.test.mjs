@@ -267,17 +267,19 @@ test("read-only state recognizes a committed baseline marker when the migration 
   assert.equal(state.canInitialize, false);
 });
 
-function makeInitHarness({ failMigration = false, failAdminSql = null, failSql = null, existingPublicObjects = false, markerOwned = true } = {}) {
-  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects, failMigration, markerOwned };
+function makeInitHarness({ failMigration = false, failAdminSql = null, failSql = null, existingPublicObjects = false, markerOwned = true, adminNoMetadataUsage = false } = {}) {
+  const state = { marker: null, applied: new Set(), baselineRuns: 0, events: [], existingPublicObjects, failMigration, markerOwned, adminNoMetadataUsage };
   function client(role) {
     return {
       async query(sql, params = []) {
         state.events.push({ role, sql, params });
         if (role === "stage_admin" && sql === failAdminSql) throw Object.assign(new Error("secret-bearing host and SQL details"), { code: "42501" });
+        if (role === "stage_admin" && state.adminNoMetadataUsage && sql.includes("to_regclass('two_staging_meta.baseline_install')")) throw Object.assign(new Error("permission denied for schema two_staging_meta"), { code: "42501" });
         if (sql === failSql) throw Object.assign(new Error("secret-bearing SQL, hostname, and credentials"), { code: "42501" });
         if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role }] };
         if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
         if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
+        if (role === "stage_admin" && sql.includes("AS marker_exists") && sql.includes("pg_catalog.pg_class")) return { rows: [{ marker_exists: Boolean(state.marker) }] };
         if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ marker: state.marker ? "two_staging_meta.baseline_install" : null }] };
         if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.marker ? { rowCount: 1, rows: [{ schema_sha256: state.marker }] } : { rowCount: 0, rows: [] };
         if (sql.includes("AS owned_by_migrator")) return { rowCount: 1, rows: [{ owned_by_migrator: state.markerOwned, can_select: true, can_insert: true }] };
@@ -329,6 +331,23 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   const populated = makeInitHarness({ existingPublicObjects: true });
   await assert.rejects(initializeStagingDatabase({ ...input, adminPool: populated.adminPool, migrationPool: populated.migrationPool }), /non-empty public schema/u);
   assert.ok(!populated.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto"));
+});
+
+test("administrative staging role can inspect marker existence through pg_catalog without private-schema USAGE", async () => {
+  const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
+  const harness = makeInitHarness({ adminNoMetadataUsage: true });
+  const result = await initializeStagingDatabase({
+    adminPool: harness.adminPool,
+    migrationPool: harness.migrationPool,
+    env,
+    schemaSql: "BASELINE SQL",
+    migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
+  });
+  assert.equal(result.outcomes[0].status, "applied");
+  const adminMarkerQuery = harness.state.events.find(({ role, sql }) => role === "stage_admin" && sql.includes("AS marker_exists"));
+  assert.match(adminMarkerQuery.sql, /pg_catalog\.pg_class/u);
+  assert.match(adminMarkerQuery.sql, /pg_catalog\.pg_namespace/u);
+  assert.doesNotMatch(adminMarkerQuery.sql, /to_regclass/u);
 });
 
 test("staging initializer reports the safe admin SQL step for a 42501 denial", async () => {

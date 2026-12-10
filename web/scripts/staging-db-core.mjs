@@ -293,14 +293,23 @@ export async function provisionStagingRoles(adminPool, env, target, onProgress) 
     try {
       await validateInitRole(client, migrator, "Staging migration role", "validate_migration_role", onProgress);
       await validateInitRole(client, runtime, "Staging runtime role", "validate_runtime_role", onProgress);
-      const marker = await runInitStep(client, "SELECT to_regclass('two_staging_meta.baseline_install') AS marker", [], { role: "administrative", stage: "inspect_existing_schema", onProgress });
+      const marker = await runInitStep(client, `
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_class AS c
+          JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'two_staging_meta'
+            AND c.relname = 'baseline_install'
+            AND c.relkind IN ('r','p')
+        ) AS marker_exists
+      `, [], { role: "administrative", stage: "inspect_existing_schema", onProgress });
       const existing = await runInitStep(client, `
         SELECT EXISTS (
-          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','S','f')
         ) AS has_objects
       `, [], { role: "administrative", stage: "inspect_existing_schema", onProgress });
-      if (!marker.rows[0]?.marker && existing.rows[0]?.has_objects) {
+      if (!marker.rows[0]?.marker_exists && existing.rows[0]?.has_objects) {
         reportInitProgress(onProgress, "FAIL", "administrative", "inspect_existing_schema");
         const error = new Error("Refusing staging role setup on a non-empty public schema without the verified baseline marker.");
         error.safeStagingInitContext = safeInitContext("administrative", "inspect_existing_schema");
@@ -331,10 +340,10 @@ async function ensureBaseline(client, schemaSql, migrator, runtime, markDestroy,
     await step(`REVOKE ALL ON SCHEMA two_staging_meta FROM PUBLIC, ${quoteIdentifier(runtime)}`, [], "restrict_metadata_schema");
     await step(`CREATE TABLE IF NOT EXISTS two_staging_meta.baseline_install (id INTEGER PRIMARY KEY CHECK (id = 1), schema_sha256 TEXT NOT NULL, installed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`, [], "create_baseline_marker");
     await runInitStep(client, `
-      SELECT pg_get_userbyid(c.relowner) = current_user AS owned_by_migrator,
+        SELECT pg_catalog.pg_get_userbyid(c.relowner) = current_user AS owned_by_migrator,
         has_table_privilege(c.oid, 'SELECT') AS can_select,
         has_table_privilege(c.oid, 'INSERT') AS can_insert
-      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'two_staging_meta' AND c.relname = 'baseline_install' AND c.relkind IN ('r','p')
     `, [], {
       role: "migration", stage: "verify_baseline_marker_owner", onProgress,
@@ -356,7 +365,7 @@ async function ensureBaseline(client, schemaSql, migrator, runtime, markDestroy,
     if (!marker.rowCount) {
       await runInitStep(client, `
         SELECT EXISTS (
-          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','S','f')
         ) AS has_objects
       `, [], {
@@ -574,16 +583,18 @@ export async function checkStagingPermissions(client, target, runtimeRole, migra
   const grants = await client.query(`SELECT has_schema_privilege($1, 'public', 'CREATE') AS can_create, pg_has_role($1, $2, 'MEMBER') AS can_assume_migrator`, [runtimeRole, migrationRole]);
   if (grants.rows[0]?.can_create || grants.rows[0]?.can_assume_migrator) throw stagingCheckError("Staging runtime role can create schema objects or assume the migration role.", "PERMISSIONS");
   const marker = await client.query(`
-    SELECT to_regclass('two_staging_meta.baseline_install') IS NOT NULL AS marker_exists,
+    WITH marker AS (
+      SELECT c.oid, c.relowner
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'two_staging_meta' AND c.relname = 'baseline_install' AND c.relkind IN ('r','p')
+    )
+    SELECT EXISTS (SELECT 1 FROM marker) AS marker_exists,
       EXISTS (
-        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'two_staging_meta' AND c.relname = 'baseline_install'
-          AND c.relkind IN ('r','p') AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = $1)
+        SELECT 1 FROM marker WHERE relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
       ) AS marker_owned_by_migrator,
-      CASE WHEN to_regclass('two_staging_meta.baseline_install') IS NULL THEN false
-        ELSE has_table_privilege($1, to_regclass('two_staging_meta.baseline_install'), 'SELECT') END AS migrator_can_read_marker,
-      CASE WHEN to_regclass('two_staging_meta.baseline_install') IS NULL THEN false
-        ELSE has_table_privilege($1, to_regclass('two_staging_meta.baseline_install'), 'INSERT') END AS migrator_can_write_marker
+      COALESCE((SELECT has_table_privilege($1, oid, 'SELECT') FROM marker), false) AS migrator_can_read_marker,
+      COALESCE((SELECT has_table_privilege($1, oid, 'INSERT') FROM marker), false) AS migrator_can_write_marker
   `, [migrationRole]);
   const markerState = marker.rows[0];
   if (markerState?.marker_exists && (!markerState.marker_owned_by_migrator || !markerState.migrator_can_read_marker || !markerState.migrator_can_write_marker)) {
