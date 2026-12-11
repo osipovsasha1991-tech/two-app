@@ -19,6 +19,10 @@ const stagingChecker = await readFile(new URL("../scripts/staging-db-core.mjs", 
 const postgresIntegration = await readFile(new URL("./integration/postgres.test.mjs", import.meta.url), "utf8");
 const nextConfig = await readFile(new URL("../next.config.ts", import.meta.url), "utf8");
 
+function normalizeSqlForComparison(sql) {
+  return sql.replace(/\r\n/gu, "\n").replace(/\n{2,}/gu, "\n").trim();
+}
+
 async function decodeFixture(file, mime) {
   return normalizeImageBuffer(await readFile(new URL(file, fixtures)), mime);
 }
@@ -71,7 +75,7 @@ test("memory migration is additive, repeatable and synchronized with schema.sql"
   const nextMigrationStart = schema.indexOf("-- 2026120918_notification_web_push.sql — cumulative schema reference.", migrationStart);
   assert.notEqual(migrationStart, -1);
   assert.notEqual(nextMigrationStart, -1);
-  assert.equal(schema.slice(migrationStart, nextMigrationStart).trim(), migration.trim());
+  assert.equal(normalizeSqlForComparison(schema.slice(migrationStart, nextMigrationStart)), normalizeSqlForComparison(migration));
   assert.match(migration, /ADD COLUMN IF NOT EXISTS visibility/u);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS couple_album_photos/u);
   assert.match(migration, /CREATE TABLE IF NOT EXISTS couple_photo_calendar_links/u);

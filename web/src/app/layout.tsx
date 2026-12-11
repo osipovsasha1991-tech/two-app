@@ -21,12 +21,14 @@ export const metadata: Metadata = {
     description: "Личное пространство для ваших планов, воспоминаний и общей истории.",
     images: ["/landing-couple.png"],
   },
+  appleWebApp: {
+    capable: true,
+    title: "TWO",
+    statusBarStyle: "default",
+  },
 };
 
-export const viewport: Viewport = { themeColor: [
-  { media: "(prefers-color-scheme: light)", color: "#f7f5ef" },
-  { media: "(prefers-color-scheme: dark)", color: "#191d19" },
-] };
+export const viewport: Viewport = { themeColor: "#f7f5ef" };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

@@ -2,6 +2,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --ivory: #f8f6f0;
   --paper: #fffefa;
   --forest: #254638;
@@ -1360,42 +1361,41 @@ a[data-button-variant="primary"]:focus-visible {
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --ivory: #191d19;
-    --paper: #232923;
-    --forest: #38604b;
-    --forest-light: #4a725b;
-    --gold: #c6ad7a;
-    --stone: #aaa69b;
-    --ink: #f1eee5;
-    --muted: #b2b6ae;
-    --line: #3c443d;
-  }
+/* Retain the former palette as an explicit opt-in hook; no UI currently sets it. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --ivory: #191d19;
+  --paper: #232923;
+  --forest: #38604b;
+  --forest-light: #4a725b;
+  --gold: #c6ad7a;
+  --stone: #aaa69b;
+  --ink: #f1eee5;
+  --muted: #b2b6ae;
+  --line: #3c443d;
+}
 
-  html,
-  body,
-  .app-shell {
-    background: var(--ivory);
-    color: var(--ink);
-  }
+html[data-theme="dark"],
+html[data-theme="dark"] body,
+html[data-theme="dark"] .app-shell {
+  background: var(--ivory);
+  color: var(--ink);
+}
 
-  .topbar {
-    background: rgb(25 29 25 / 94%);
-  }
+html[data-theme="dark"] .topbar {
+  background: rgb(25 29 25 / 94%);
+}
 
-  .quick-card,
-  input,
-  textarea,
-  select {
-    background-color: var(--paper);
-    color: var(--ink);
-    border-color: var(--line);
-  }
+html[data-theme="dark"] .quick-card,
+html[data-theme="dark"] input,
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] select {
+  background-color: var(--paper);
+  color: var(--ink);
+  border-color: var(--line);
+}
 
-  input::placeholder,
-  textarea::placeholder {
-    color: var(--muted);
-  }
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder {
+  color: var(--muted);
 }

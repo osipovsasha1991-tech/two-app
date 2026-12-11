@@ -42,13 +42,14 @@ test("green buttons and links declare the shared primary variant", async () => {
   }
   assert.deepEqual(violations, []);
 });
-test("primary button variant keeps a white foreground through states and system themes", async () => {
+test("primary button variant keeps white text and inherited icon color through interaction states", async () => {
   const css = await readFile(path.join(sourceRoot, "app/globals.css"), "utf8");
   assert.match(css, /\.two-button--primary[\s\S]*?color:\s*#fff\s*!important/iu);
   assert.match(css, /button\[data-button-variant="primary"\][\s\S]*?color:\s*#fff\s*!important/iu);
+  assert.match(css, /\.two-button--primary\s+:where\(\*\)[\s\S]*?color:\s*#fff\s*!important/iu);
   assert.match(css, /button\[data-button-variant="primary"\]:where\(:hover, :focus-visible, :active, :disabled\)/u);
   assert.match(css, /\.nav-item\.active\s*\{[^}]*background:\s*var\(--forest\);[^}]*color:\s*#fff\s*!important/isu);
-  assert.match(css, /--forest:\s*#38604b/iu);
+  assert.match(css, /html\[data-theme="dark"\][\s\S]*?--forest:\s*#38604b/iu);
 });
 
 test("profile exposes four content tabs and keeps account security in the settings view", async () => {
