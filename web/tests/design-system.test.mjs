@@ -9,7 +9,27 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourceRoot = path.join(root, "src");
-const greenBackground = /bg-\[var\(--forest\)\]|bg-\[#29483a\]/iu;
+const greenBackground = /bg-\[var\(--(?:forest|color-primary)\)\]|bg-\[#29483a\]/iu;
+
+function parseToken(css, name, scope = ":root") {
+  const block = css.match(new RegExp(`${scope.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\s*\\{([^}]*)\\}`, "u"));
+  assert.ok(block, `missing CSS scope ${scope}`);
+  const token = block[1].match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, "iu"));
+  assert.ok(token, `missing --${name} in ${scope}`);
+  return token[1];
+}
+
+function luminance(hex) {
+  const channels = hex.slice(1).match(/.{2}/gu).map((part) => parseInt(part, 16) / 255).map((value) => (
+    value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  ));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrast(foreground, background) {
+  const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
 
 async function tsxFiles(directory) {
   const files = [];
@@ -42,14 +62,44 @@ test("green buttons and links declare the shared primary variant", async () => {
   }
   assert.deepEqual(violations, []);
 });
-test("primary button variant keeps white text and inherited icon color through interaction states", async () => {
+test("primary button variant uses one white foreground contract without specificity hacks", async () => {
   const css = await readFile(path.join(sourceRoot, "app/globals.css"), "utf8");
-  assert.match(css, /\.two-button--primary[\s\S]*?color:\s*#fff\s*!important/iu);
-  assert.match(css, /button\[data-button-variant="primary"\][\s\S]*?color:\s*#fff\s*!important/iu);
-  assert.match(css, /\.two-button--primary\s+:where\(\*\)[\s\S]*?color:\s*#fff\s*!important/iu);
+  assert.match(css, /\.two-button--primary,[\s\S]*?color:\s*var\(--color-on-primary\)/iu);
+  assert.match(css, /button\[data-button-variant="primary"\][\s\S]*?color:\s*var\(--color-on-primary\)/iu);
+  assert.match(css, /\.two-button--primary\s+:where\(\*\)[\s\S]*?color:\s*var\(--color-on-primary\)/iu);
+  assert.match(css, /\.primary-cta\s*\{[^}]*color:\s*var\(--color-on-primary\)/isu);
+  assert.match(css, /\.primary-cta span\s*\{[^}]*color:\s*var\(--color-on-primary\)/isu);
   assert.match(css, /button\[data-button-variant="primary"\]:where\(:hover, :focus-visible, :active, :disabled\)/u);
-  assert.match(css, /\.nav-item\.active\s*\{[^}]*background:\s*var\(--forest\);[^}]*color:\s*#fff\s*!important/isu);
-  assert.match(css, /html\[data-theme="dark"\][\s\S]*?--forest:\s*#38604b/iu);
+  assert.match(css, /\.nav-item\.active\s*\{[^}]*background:\s*var\(--forest\);[^}]*color:\s*var\(--color-on-primary\)/isu);
+  assert.doesNotMatch(css, /(?:two-button--primary|data-button-variant="primary")[^}]*!important/iu);
+  assert.match(css, /button\[data-button-variant="primary"\]:disabled\s*\{[^}]*background-color:\s*var\(--color-disabled-background\);[^}]*color:\s*var\(--color-disabled-text\)/isu);
+  assert.match(css, /html\[data-theme="dark"\][\s\S]*?--color-primary:\s*#38604b/iu);
+});
+
+test("semantic text, status, focus and control-border tokens meet their contrast targets", async () => {
+  const css = await readFile(path.join(sourceRoot, "app/globals.css"), "utf8");
+  const background = parseToken(css, "color-background");
+  const surface = parseToken(css, "color-surface");
+  const secondarySurface = parseToken(css, "color-surface-secondary");
+  const textTokens = ["color-text-primary", "color-text-secondary", "color-text-muted", "color-accent"];
+  for (const token of textTokens) {
+    const foreground = parseToken(css, token);
+    for (const backdrop of [background, surface, secondarySurface]) {
+      assert.ok(contrast(foreground, backdrop) >= 4.5, `${token} fails 4.5:1 on ${backdrop}`);
+    }
+  }
+  const controlBorder = parseToken(css, "color-control-border");
+  for (const backdrop of [background, surface, secondarySurface]) {
+    assert.ok(contrast(controlBorder, backdrop) >= 3, `control border fails 3:1 on ${backdrop}`);
+  }
+  assert.ok(contrast(parseToken(css, "color-primary"), "#ffffff") >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-primary-hover"), "#ffffff") >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-accent-on-primary"), parseToken(css, "color-primary")) >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-accent-on-primary"), parseToken(css, "color-primary-hover")) >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-disabled-text"), parseToken(css, "color-disabled-background")) >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-error"), secondarySurface) >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-success"), secondarySurface) >= 4.5);
+  assert.ok(contrast(parseToken(css, "color-warning"), secondarySurface) >= 4.5);
 });
 
 test("profile exposes four content tabs and keeps account security in the settings view", async () => {
@@ -68,5 +118,7 @@ test("profile exposes four content tabs and keeps account security in the settin
   assert.match(panels, /sectionHeading = tab === "preferences" \? "Предпочтения" : tab === "wishlist" \? "Желания" : "Мы"/u);
   assert.match(panels, /key !== "flowers" \|\| gender === "woman"/u);
   assert.match(panels, /first_sex: "Первая близость"/u);
+  const entries = await readFile(path.join(sourceRoot, "app/space/couple-entries.tsx"), "utf8");
+  assert.match(entries, /aria-pressed=\{myRating === rating\}/u);
   assert.doesNotMatch(page, /activeTab === "collection"[\s\S]{0,800}ProfilePanels/u);
 });

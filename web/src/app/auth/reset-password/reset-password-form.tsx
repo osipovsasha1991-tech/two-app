@@ -70,10 +70,10 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
   }
 
   return (
-    <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
+    <main className="min-h-screen bg-[var(--color-background)] px-6 py-12 text-[var(--color-text-primary)]">
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">
         <div className="mb-10 text-center">
-          <div className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">
+          <div className="mb-3 text-sm tracking-[0.35em] text-[var(--color-accent)]">
             TWO
           </div>
 
@@ -81,7 +81,7 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
             Новый пароль
           </h1>
 
-          <p className="mt-3 text-sm text-[#77776F]">
+          <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
             Создай новый пароль для своего пространства TWO.
           </p>
         </div>
@@ -101,7 +101,7 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="От 6 до 72 символов"
-                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] bg-white px-4 py-3 outline-none focus:border-[var(--color-focus-ring)]"
                 />
               </label>
 
@@ -117,14 +117,14 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Повтори пароль"
-                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] bg-white px-4 py-3 outline-none focus:border-[var(--color-focus-ring)]"
                 />
               </label>
 
               <button data-button-variant="primary"
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
+                className="w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm text-white transition hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
               >
                 {loading ? "Сохраняем..." : "Сохранить новый пароль"}
               </button>
@@ -133,7 +133,7 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
             <button data-button-variant="primary"
               type="button"
               onClick={() => router.replace("/auth")}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white"
+              className="w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm text-white"
             >
               Вернуться ко входу
             </button>

@@ -304,8 +304,8 @@ export default function AuthPage() {
 
   if (checkingAuth) {
     return (
-      <main className="min-h-screen bg-[#F7F5EF] flex items-center justify-center px-6 text-[#263B32]">
-        <p className="text-sm text-[#77776F]">
+      <main className="min-h-screen bg-[var(--color-background)] flex items-center justify-center px-6 text-[var(--color-text-primary)]">
+        <p className="text-sm text-[var(--color-text-secondary)]">
           Проверяем авторизацию...
         </p>
       </main>
@@ -313,10 +313,10 @@ export default function AuthPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
+    <main className="min-h-screen bg-[var(--color-background)] px-6 py-12 text-[var(--color-text-primary)]">
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">
         <div className="mb-10 text-center">
-          <div className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">
+          <div className="mb-3 text-sm tracking-[0.35em] text-[var(--color-accent)]">
             TWO
           </div>
 
@@ -324,7 +324,7 @@ export default function AuthPage() {
             Пространство для вас двоих
           </h1>
 
-          <p className="mt-3 text-sm text-[#77776F]">
+          <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
             Ваши планы, фотографии и общие воспоминания — в одном месте.
           </p>
         </div>
@@ -343,14 +343,14 @@ export default function AuthPage() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                    className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] bg-white px-4 py-3 outline-none focus:border-[var(--color-focus-ring)]"
                   />
                 </label>
 
                 <button data-button-variant="primary"
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
+                  className="w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm font-medium text-white transition hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
                 >
                   {loading ? "Продолжаем..." : "Продолжить"}
                 </button>
@@ -367,12 +367,12 @@ export default function AuthPage() {
               </h2>
 
               {mode === "login" && (
-                <p className="mb-2 text-sm text-[#77776F]">
+                <p className="mb-2 text-sm text-[var(--color-text-secondary)]">
                   Введи пароль для входа:
                 </p>
               )}
               {mode === "signup" && (
-                <p className="mb-2 text-sm text-[#77776F]">
+                <p className="mb-2 text-sm text-[var(--color-text-secondary)]">
                   Придумай пароль. После подтверждения email ты войдёшь автоматически.
                 </p>
               )}
@@ -401,7 +401,7 @@ export default function AuthPage() {
                         ? "Введите пароль"
                         : "Минимум 6 символов"
                     }
-                    className="mt-2 w-full rounded-xl border border-[#E7E4DC] bg-white px-4 py-3 outline-none focus:border-[#718477]"
+                    className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] bg-white px-4 py-3 outline-none focus:border-[var(--color-focus-ring)]"
                   />
                 </label>
 
@@ -411,7 +411,7 @@ export default function AuthPage() {
                       type="button"
                       onClick={handleForgotPassword}
                       disabled={loading}
-                      className="text-sm text-[#718477] hover:text-[#29483A] disabled:opacity-50"
+                      className="text-sm text-[var(--color-success)] hover:text-[var(--color-primary)] disabled:opacity-50"
                     >
                       Забыли пароль?
                     </button>
@@ -421,7 +421,7 @@ export default function AuthPage() {
                 <button data-button-variant="primary"
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
+                  className="w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm font-medium text-white transition hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
                 >
                   {loading
                     ? "Подождите..."
@@ -439,7 +439,7 @@ export default function AuthPage() {
                   setMessage("");
                   setCanResend(false);
                 }}
-                className="mt-4 w-full py-2 text-sm text-[#77776F]"
+                className="mt-4 w-full py-2 text-sm text-[var(--color-text-secondary)]"
               >
                 Изменить email
               </button>
@@ -447,7 +447,7 @@ export default function AuthPage() {
           )}
         </div>
 
-        <p className="mt-6 text-center text-xs text-[#8A8981]">
+        <p className="mt-6 text-center text-xs text-[var(--color-text-muted)]">
           Личное пространство, созданное для двоих.
         </p>
       </div>

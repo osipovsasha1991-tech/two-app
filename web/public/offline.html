@@ -2,18 +2,18 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
-    <meta name="theme-color" content="#f7f5ef">
+    <meta name="theme-color" content="#f8f6f0">
     <title>Нет соединения — TWO</title>
     <style>
-      html { color-scheme: light; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; background: #f7f5ef; color: #263b32; font: 16px/1.6 system-ui, sans-serif; }
+      html { color-scheme: only light; }
+      body { margin: 0; min-height: 100vh; min-height: 100svh; min-height: 100dvh; display: grid; place-items: center; padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left)); box-sizing: border-box; background: #f8f6f0; color: #252923; font: 16px/1.6 system-ui, sans-serif; }
       main { max-width: 420px; text-align: center; }
-      .brand { color: #29483a; font: 700 15px system-ui, sans-serif; letter-spacing: .2em; }
+      .brand { color: #254638; font: 700 15px system-ui, sans-serif; letter-spacing: .2em; }
       h1 { margin: 28px 0 12px; font: 400 clamp(30px, 8vw, 46px)/1.1 Georgia, serif; }
-      p { color: #77776f; }
-      button { margin-top: 16px; border: 0; border-radius: 999px; padding: 12px 22px; background: #29483a; color: white; font: inherit; }
+      p { color: #62655b; }
+      button { margin-top: 16px; border: 0; border-radius: 999px; padding: 12px 22px; background: #254638; color: white; font: inherit; }
     </style>
   </head>
   <body><main><div class="brand">TWO</div><h1>Пока нет связи</h1><p>Общие планы и личные данные откроются, когда интернет снова появится. Мы не сохраняем их на этом устройстве.</p><button onclick="location.reload()">Попробовать снова</button></main></body>

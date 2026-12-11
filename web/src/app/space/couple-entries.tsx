@@ -575,11 +575,11 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   }
 
   function detailInput(key: keyof DetailDraft, label: string, type = "text") {
-    return <label key={key} className="grid gap-1 text-sm">{label}<input type={type} value={detailDraft[key] ?? ""} onChange={(event) => setDetailDraft((current) => ({ ...current, [key]: event.target.value }))} className="min-w-0 rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>;
+    return <label key={key} className="grid gap-1 text-sm">{label}<input type={type} value={detailDraft[key] ?? ""} onChange={(event) => setDetailDraft((current) => ({ ...current, [key]: event.target.value }))} className="min-w-0 rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>;
   }
 
   function detailTextarea(key: keyof DetailDraft, label: string, hint?: string) {
-    return <label key={key} className="grid gap-1 text-sm">{label}<textarea value={detailDraft[key] ?? ""} onChange={(event) => setDetailDraft((current) => ({ ...current, [key]: event.target.value }))} rows={3} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />{hint && <span className="text-xs text-[#77776f]">{hint}</span>}</label>;
+    return <label key={key} className="grid gap-1 text-sm">{label}<textarea value={detailDraft[key] ?? ""} onChange={(event) => setDetailDraft((current) => ({ ...current, [key]: event.target.value }))} rows={3} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />{hint && <span className="text-xs text-[var(--color-text-secondary)]">{hint}</span>}</label>;
   }
 
   function renderDetailsFields(category: CollectionCategory) {
@@ -589,7 +589,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       {detailTextarea("recipeSteps", "Шаги приготовления", "По одному шагу в строке.")}
       <div className="grid grid-cols-2 gap-3">{detailInput("servings", "Порций", "number")}{detailInput("prepMinutes", "Минут на приготовление", "number")}</div>
       <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={detailDraft.recipeFavorite === "true"} onChange={(event) => setDetailDraft((current) => ({ ...current, recipeFavorite: String(event.target.checked) }))} className="size-5 accent-[#29483A]" />В избранное</label>
-      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.status} onChange={(event) => setDetailDraft((current) => ({ ...current, status: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим приготовить</option><option value="made">Приготовили</option></select></label>
+      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.status} onChange={(event) => setDetailDraft((current) => ({ ...current, status: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим приготовить</option><option value="made">Приготовили</option></select></label>
     </>;
     if (category === "travel") return <>
       <div className="grid grid-cols-2 gap-3">{detailInput("country", "Страна")}{detailInput("city", "Город")}</div>
@@ -598,16 +598,16 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       {detailTextarea("hotels", "Отели", "По одному отелю в строке.")}
       {detailTextarea("transport", "Транспорт", "По одному варианту в строке.")}
       {detailTextarea("bookingUrls", "Ссылки на бронирования", "Только HTTP/HTTPS, по одной ссылке в строке.")}
-      <div className="grid grid-cols-2 gap-3">{detailInput("budget", "Бюджет", "number")}<label className="grid gap-1 text-sm">Валюта<select value={detailDraft.currency} onChange={(event) => setDetailDraft((current) => ({ ...current, currency: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3">{["RUB", "USD", "EUR", "KZT", "BYN", "TRY", "AED", "GEL"].map((currency) => <option key={currency}>{currency}</option>)}</select></label></div>
+      <div className="grid grid-cols-2 gap-3">{detailInput("budget", "Бюджет", "number")}<label className="grid gap-1 text-sm">Валюта<select value={detailDraft.currency} onChange={(event) => setDetailDraft((current) => ({ ...current, currency: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3">{["RUB", "USD", "EUR", "KZT", "BYN", "TRY", "AED", "GEL"].map((currency) => <option key={currency}>{currency}</option>)}</select></label></div>
       {detailTextarea("travelChecklist", "Подготовка", "По одному пункту в строке.")}
     </>;
     if (category === "shopping") return <>
-      <label className="grid gap-1 text-sm">Список покупок<select value={editing ? detailDraft.shoppingListId : selectedShoppingListId} onChange={(event) => { if (editing) setDetailDraft((current) => ({ ...current, shoppingListId: event.target.value })); else setSelectedShoppingListId(event.target.value); }} required className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Выберите список</option>{shoppingLists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>
+      <label className="grid gap-1 text-sm">Список покупок<select value={editing ? detailDraft.shoppingListId : selectedShoppingListId} onChange={(event) => { if (editing) setDetailDraft((current) => ({ ...current, shoppingListId: event.target.value })); else setSelectedShoppingListId(event.target.value); }} required className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="">Выберите список</option>{shoppingLists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>
       <div className="grid grid-cols-2 gap-3">{detailInput("quantity", "Количество")}{detailInput("unit", "Единица")}</div>
       <div className="grid grid-cols-2 gap-3">{detailInput("price", "Цена", "number")}{detailInput("productCategory", "Категория товара")}</div>
       {detailInput("currency", "Валюта")}
     </>;
-    if (category === "media") return <label className="grid gap-1 text-sm">Статус просмотра<select value={detailDraft.mediaStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, mediaStatus: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим посмотреть</option><option value="watching">Смотрим</option><option value="watched">Посмотрели</option></select></label>;
+    if (category === "media") return <label className="grid gap-1 text-sm">Статус просмотра<select value={detailDraft.mediaStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, mediaStatus: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим посмотреть</option><option value="watching">Смотрим</option><option value="watched">Посмотрели</option></select></label>;
     if (category === "date_idea") return <>
       {detailInput("location", "Место")}
       <div className="grid grid-cols-2 gap-3">{detailInput("estimatedCost", "Примерная стоимость", "number")}{detailInput("currency", "Валюта")}</div>
@@ -615,15 +615,15 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
     if (category === "task" || category === "goal") return <>
       {detailInput("dueDate", "Срок", "date")}
       {category === "task" && <label className="grid gap-1 text-sm">Список задач<select value={editing ? detailDraft.taskListId : selectedTaskListId} onChange={(event) => { if (editing) setDetailDraft((current) => ({ ...current, taskListId: event.target.value })); else setSelectedTaskListId(event.target.value); }} required className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Выберите список</option>{taskLists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>}
-      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.taskStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, taskStatus: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="open">Открыто</option><option value="in_progress">В работе</option><option value="done">Выполнено</option></select></label>
-      <label className="grid gap-1 text-sm">Приоритет<select value={detailDraft.priority} onChange={(event) => setDetailDraft((current) => ({ ...current, priority: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option></select></label>
-      <label className="grid gap-1 text-sm">Ответственный<select value={detailDraft.assignee} onChange={(event) => setDetailDraft((current) => ({ ...current, assignee: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="both">Оба участника</option>{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.user_id === currentUserId ? "Я" : member.display_name || "Партнёр"}</option>)}</select></label>
+      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.taskStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, taskStatus: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="open">Открыто</option><option value="in_progress">В работе</option><option value="done">Выполнено</option></select></label>
+      <label className="grid gap-1 text-sm">Приоритет<select value={detailDraft.priority} onChange={(event) => setDetailDraft((current) => ({ ...current, priority: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option></select></label>
+      <label className="grid gap-1 text-sm">Ответственный<select value={detailDraft.assignee} onChange={(event) => setDetailDraft((current) => ({ ...current, assignee: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="both">Оба участника</option>{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.user_id === currentUserId ? "Я" : member.display_name || "Партнёр"}</option>)}</select></label>
       {detailTextarea("checklist", "Чек-лист", "По одному пункту в строке; при редактировании [x] сохраняет выполненный пункт.")}
     </>;
     if (category === "place") return <>
       {detailInput("placeCategory", "Категория места")}
       {detailInput("address", "Адрес")}
-      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.placeStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, placeStatus: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим посетить</option><option value="visited">Посетили</option></select></label>
+      <label className="grid gap-1 text-sm">Статус<select value={detailDraft.placeStatus} onChange={(event) => setDetailDraft((current) => ({ ...current, placeStatus: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="want">Хотим посетить</option><option value="visited">Посетили</option></select></label>
       <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={detailDraft.placeFavorite === "true"} onChange={(event) => setDetailDraft((current) => ({ ...current, placeFavorite: String(event.target.checked) }))} className="size-5 accent-[#29483A]" />В избранное</label>
     </>;
     if (category === "link") return detailInput("linkCategory", "Категория ссылки");
@@ -640,10 +640,10 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       <div className="grid grid-cols-2 gap-3">{detailInput("startsOn", "Начало", "date")}{detailInput("dueDate", "Срок", "date")}</div>
       <label className="grid gap-1 text-sm">Прогресс · {detailDraft.goalProgress}%<input type="range" min="0" max="100" step="1" value={detailDraft.goalProgress} onChange={(event) => setDetailDraft((current) => ({ ...current, goalProgress: event.target.value }))} className="accent-[#29483A]" /></label>
       {detailTextarea("goalMilestones", "Этапы цели", "По одному этапу в строке; префикс [x] отмечает завершённый этап.")}
-      <p className="text-xs text-[#77776f]">История изменения прогресса сохраняется автоматически.</p>
+      <p className="text-xs text-[var(--color-text-secondary)]">История изменения прогресса сохраняется автоматически.</p>
     </>;
     return <>
-      <label className="grid gap-1 text-sm">Периодичность<select value={detailDraft.habitFrequency} onChange={(event) => setDetailDraft((current) => ({ ...current, habitFrequency: event.target.value }))} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="daily">Каждый день</option><option value="weekdays">По будням</option><option value="weekly">Раз в неделю</option><option value="custom">Выбрать дни недели</option></select></label>
+      <label className="grid gap-1 text-sm">Периодичность<select value={detailDraft.habitFrequency} onChange={(event) => setDetailDraft((current) => ({ ...current, habitFrequency: event.target.value }))} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3"><option value="daily">Каждый день</option><option value="weekdays">По будням</option><option value="weekly">Раз в неделю</option><option value="custom">Выбрать дни недели</option></select></label>
       {detailInput("habitStartDate", "Начать с", "date")}
       {detailDraft.habitFrequency === "custom" && <fieldset className="grid gap-2"><legend className="text-sm">Дни недели</legend><div className="flex flex-wrap gap-2">{[[1,"Пн"],[2,"Вт"],[3,"Ср"],[4,"Чт"],[5,"Пт"],[6,"Сб"],[0,"Вс"]].map(([day,label]) => { const selected = detailDraft.habitCustomDays.split(",").includes(String(day)); return <label key={day} className="flex items-center gap-1 rounded-full border border-[var(--line)] px-3 py-2 text-sm"><input type="checkbox" checked={selected} onChange={(event) => setDetailDraft((current) => { const days = new Set(current.habitCustomDays.split(",").filter(Boolean)); if (event.target.checked) days.add(String(day)); else days.delete(String(day)); return { ...current, habitCustomDays: [...days].join(",") }; })} />{label}</label>; })}</div></fieldset>}
     </>;
@@ -652,9 +652,9 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   function renderEntryDetails(entry: Entry) {
     const details = entry.details ?? {};
     const list = (key: string) => Array.isArray(details[key]) ? (details[key] as unknown[]).map((value) => String(value)).join(" · ") : "";
-    if (entry.collectionCategory === "recipe") return <div className="mt-2 grid gap-2 text-sm text-[#77776f]">
-      <p className="font-medium text-[#263b32]">{String(details.servings || 2)} порции{details.prepMinutes !== undefined ? ` · ${String(details.prepMinutes)} мин.` : ""}{details.favorite === true ? " · ★ В избранном" : ""}</p>
-      {Array.isArray(details.ingredients) && details.ingredients.length > 0 && <fieldset className="grid gap-1"><legend className="font-medium text-[#263b32]">Ингредиенты — выберите для покупок:</legend>{(details.ingredients as Array<{ name: string; quantity: string; unit: string }>).map((item, index) => {
+    if (entry.collectionCategory === "recipe") return <div className="mt-2 grid gap-2 text-sm text-[var(--color-text-secondary)]">
+      <p className="font-medium text-[var(--color-text-primary)]">{String(details.servings || 2)} порции{details.prepMinutes !== undefined ? ` · ${String(details.prepMinutes)} мин.` : ""}{details.favorite === true ? " · ★ В избранном" : ""}</p>
+      {Array.isArray(details.ingredients) && details.ingredients.length > 0 && <fieldset className="grid gap-1"><legend className="font-medium text-[var(--color-text-primary)]">Ингредиенты — выберите для покупок:</legend>{(details.ingredients as Array<{ name: string; quantity: string; unit: string }>).map((item, index) => {
         const selected = ingredientSelection[entry.id] ?? (details.ingredients as unknown[]).map((_, ingredientIndex) => ingredientIndex);
         return <label key={entry.id + "-ingredient-" + index} className="flex items-start gap-2"><input type="checkbox" checked={selected.includes(index)} onChange={(event) => setIngredientSelection((current) => { const next = new Set(current[entry.id] ?? (details.ingredients as unknown[]).map((_, ingredientIndex) => ingredientIndex)); if (event.target.checked) next.add(index); else next.delete(index); return { ...current, [entry.id]: [...next].sort((a, b) => a - b) }; })} className="mt-0.5 size-4 accent-[#29483A]" /><span>{item.name}{item.quantity ? " — " + item.quantity : ""}{item.unit ? " " + item.unit : ""}</span></label>;
       })}</fieldset>}
@@ -665,44 +665,44 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       {Array.isArray(details.ingredients) && details.ingredients.length > 0 && <div className="flex flex-wrap items-end gap-2"><label className="grid flex-1 gap-1 text-xs">Список<select aria-label="Список покупок для рецепта" value={selectedShoppingListId} onChange={(event) => setSelectedShoppingListId(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-2"><option value="">Выберите список</option>{shoppingLists.map((shoppingList) => <option key={shoppingList.id} value={shoppingList.id}>{shoppingList.name}</option>)}</select></label><button data-button-variant="primary" type="button" disabled={busy || !selectedShoppingListId || !(ingredientSelection[entry.id] ?? (details.ingredients as unknown[]).map((_, ingredientIndex) => ingredientIndex)).length} onClick={() => void collectionAction(entry, "transfer-ingredients", { shoppingListId: selectedShoppingListId, ingredientIndexes: ingredientSelection[entry.id] ?? (details.ingredients as unknown[]).map((_, ingredientIndex) => ingredientIndex) })} className="w-fit rounded-lg bg-[var(--forest)] px-3 py-2 text-sm text-white disabled:opacity-50">Перенести выбранное</button></div>}
       {!shoppingLists.length && <p className="text-xs">Сначала создайте список покупок в разделе «Покупки».</p>}
     </div>;
-    if (entry.collectionCategory === "travel") return <div className="mt-2 grid gap-1 text-sm text-[#77776f]">
+    if (entry.collectionCategory === "travel") return <div className="mt-2 grid gap-1 text-sm text-[var(--color-text-secondary)]">
       {Boolean(details.city || details.country) && <p>{[details.city, details.country].filter(Boolean).map(String).join(", ")}</p>}
       {Boolean(details.startsOn || details.endsOn) && <p>{String(details.startsOn || "Дата не выбрана")} — {String(details.endsOn || "дата не выбрана")}</p>}
       {list("places") && <p>Посетить: {list("places")}</p>}{list("hotels") && <p>Отели: {list("hotels")}</p>}{list("transport") && <p>Транспорт: {list("transport")}</p>}
       {details.budget !== undefined && <p>Бюджет: {String(details.budget)} {String(details.currency || "RUB")}</p>}
     </div>;
-    if (entry.collectionCategory === "shopping") return <p className="mt-2 text-sm text-[#77776f]">Список: {String(details.listName || "Покупки")}{details.quantity ? ` · ${String(details.quantity)} ${String(details.unit || "")}` : ""}{details.price !== undefined ? ` · ${String(details.price)} ${String(details.currency || "RUB")}` : ""}{details.productCategory ? ` · ${String(details.productCategory)}` : ""}</p>;
+    if (entry.collectionCategory === "shopping") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Список: {String(details.listName || "Покупки")}{details.quantity ? ` · ${String(details.quantity)} ${String(details.unit || "")}` : ""}{details.price !== undefined ? ` · ${String(details.price)} ${String(details.currency || "RUB")}` : ""}{details.productCategory ? ` · ${String(details.productCategory)}` : ""}</p>;
     if (entry.collectionCategory === "media") {
       const ratings = details.ratings && typeof details.ratings === "object" ? details.ratings as Record<string, number> : {};
       const myRating = currentUserId ? ratings[currentUserId] : undefined;
-      return <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-[#77776f]">
+      return <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-secondary)]">
         <span>{details.mediaStatus === "watched" ? "Посмотрели" : details.mediaStatus === "watching" ? "Смотрим" : "Хотим посмотреть"}</span>
-        <span aria-label="Ваша оценка" className="flex gap-1">{[1, 2, 3, 4, 5].map((rating) => <button key={rating} type="button" disabled={busy || !currentUserId} onClick={() => void collectionAction(entry, "rate-media", { rating: myRating === rating ? null : rating })} aria-label={`Оценить на ${rating} из 5`} className={myRating === rating ? "text-[#9a7941]" : "text-[#b8b2a7]"}>★</button>)}</span>
+      <span aria-label="Ваша оценка" className="flex gap-1">{[1, 2, 3, 4, 5].map((rating) => <button key={rating} type="button" disabled={busy || !currentUserId} onClick={() => void collectionAction(entry, "rate-media", { rating: myRating === rating ? null : rating })} aria-label={`Оценить на ${rating} из 5`} aria-pressed={myRating === rating} className={myRating === rating ? "text-[var(--color-accent)]" : "text-[var(--color-text-muted)]"}>★</button>)}</span>
         {Object.keys(ratings).length > 1 && <span>Оценки обоих участников</span>}
       </div>;
     }
-    if (entry.collectionCategory === "date_idea") return <p className="mt-2 text-sm text-[#77776f]">{[details.location, details.estimatedCost !== undefined ? `${String(details.estimatedCost)} ${String(details.currency || "RUB")}` : null].filter(Boolean).join(" · ")}</p>;
+    if (entry.collectionCategory === "date_idea") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{[details.location, details.estimatedCost !== undefined ? `${String(details.estimatedCost)} ${String(details.currency || "RUB")}` : null].filter(Boolean).join(" · ")}</p>;
     if (entry.collectionCategory === "task" || entry.collectionCategory === "goal") {
       const checklist = Array.isArray(details.checklist) ? details.checklist as Array<{ text: string; done: boolean }> : [];
-      return <div className="mt-2 grid gap-2 text-sm text-[#77776f]">
+      return <div className="mt-2 grid gap-2 text-sm text-[var(--color-text-secondary)]">
         {entry.collectionCategory === "task" && <p>Список: {String(details.listName || "Задачи")}</p>}{typeof details.dueDate === "string" && details.dueDate && <p>Срок: {details.dueDate}</p>}<p>Приоритет: {details.priority === "high" ? "Высокий" : details.priority === "low" ? "Низкий" : "Обычный"} · {details.status === "done" ? "Готово" : details.status === "in_progress" ? "В работе" : "Открыто"}</p><p>Ответственный: {details.assignee === "both" ? "Оба участника" : members.find((member) => member.user_id === details.assignee)?.display_name || "Участник пары"}</p>
         {checklist.map((item, index) => <label key={`${entry.id}-check-${index}`} className="flex items-center gap-2"><input type="checkbox" checked={item.done} disabled={busy} onChange={() => void collectionAction(entry, "toggle-checklist", { index })} className="size-4 accent-[#29483A]" />{item.text}</label>)}
       </div>;
     }
-    if (entry.collectionCategory === "place") return <div className="mt-2 grid gap-1 text-sm text-[#77776f]"><p>{String(details.placeCategory || "Другое")} · {details.status === "visited" ? "Посетили" : "Хотим посетить"}{details.favorite === true ? " · ★ В избранном" : ""}</p>{Boolean(details.address) && <><p>{String(details.address)}</p><a href={`https://maps.google.com/?q=${encodeURIComponent(String(details.address))}`} target="_blank" rel="noopener noreferrer" className="w-fit text-[var(--forest)] underline">Открыть адрес на карте ↗</a></>}</div>;
-    if (entry.collectionCategory === "link") return <div className="mt-2 grid gap-1 text-sm text-[#77776f]"><p>{String(details.linkCategory || "Другое")}</p>{entry.url && <a href={entry.url} target="_blank" rel="noopener noreferrer" className="w-fit break-all text-[var(--forest)] underline">Открыть ссылку ↗</a>}</div>;
-    if (entry.collectionCategory === "custom") return <p className="mt-1 text-xs text-[#9a7941]">{String(details.customCategory || "Своя категория")}</p>;
+    if (entry.collectionCategory === "place") return <div className="mt-2 grid gap-1 text-sm text-[var(--color-text-secondary)]"><p>{String(details.placeCategory || "Другое")} · {details.status === "visited" ? "Посетили" : "Хотим посетить"}{details.favorite === true ? " · ★ В избранном" : ""}</p>{Boolean(details.address) && <><p>{String(details.address)}</p><a href={`https://maps.google.com/?q=${encodeURIComponent(String(details.address))}`} target="_blank" rel="noopener noreferrer" className="w-fit text-[var(--forest)] underline">Открыть адрес на карте ↗</a></>}</div>;
+    if (entry.collectionCategory === "link") return <div className="mt-2 grid gap-1 text-sm text-[var(--color-text-secondary)]"><p>{String(details.linkCategory || "Другое")}</p>{entry.url && <a href={entry.url} target="_blank" rel="noopener noreferrer" className="w-fit break-all text-[var(--forest)] underline">Открыть ссылку ↗</a>}</div>;
+    if (entry.collectionCategory === "custom") return <p className="mt-1 text-xs text-[var(--color-accent)]">{String(details.customCategory || "Своя категория")}</p>;
     return null;
   }
 
   function renderSharedEntryDetails(entry: Entry) {
     const details = entry.details ?? {};
-    if (entry.kind === "note") return <p className="mt-2 text-xs text-[#9a7941]">{String(details.category || "Общее")}{details.pinned === true ? " · Закреплено" : ""}</p>;
+    if (entry.kind === "note") return <p className="mt-2 text-xs text-[var(--color-accent)]">{String(details.category || "Общее")}{details.pinned === true ? " · Закреплено" : ""}</p>;
     if (entry.kind === "goal") {
       const progress = typeof details.progress === "number" ? details.progress : 0;
       const history = Array.isArray(details.history) ? details.history as Array<{ progress: number; changedAt: string }> : [];
       const milestones = Array.isArray(details.milestones) ? details.milestones as Array<{ text: string; done: boolean }> : [];
-      return <div className="mt-2 grid gap-2 text-sm text-[#77776f]"><p>{progress}% выполнено{entry.completedAt ? " · Цель достигнута" : ""}</p><div role="progressbar" aria-label={`Прогресс цели ${progress}%`} aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-white"><div className="h-full bg-[var(--forest)]" style={{ width: `${progress}%` }} /></div>{typeof details.startsOn === "string" && <p>Начало: {details.startsOn}</p>}{typeof details.dueDate === "string" && <p>Срок: {details.dueDate}</p>}{milestones.map((item, index) => <p key={`${entry.id}-milestone-${index}`}>{item.done ? "✓" : "○"} {item.text}</p>)}{history.length > 0 && <details><summary className="cursor-pointer text-[var(--forest)]">История прогресса · {history.length}</summary><ol className="mt-2 grid gap-1">{history.slice().reverse().map((item, index) => <li key={`${entry.id}-history-${index}`}>{item.progress}% · {new Date(item.changedAt).toLocaleString("ru-RU")}</li>)}</ol></details>}</div>;
+      return <div className="mt-2 grid gap-2 text-sm text-[var(--color-text-secondary)]"><p>{progress}% выполнено{entry.completedAt ? " · Цель достигнута" : ""}</p><div role="progressbar" aria-label={`Прогресс цели ${progress}%`} aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-white"><div className="h-full bg-[var(--forest)]" style={{ width: `${progress}%` }} /></div>{typeof details.startsOn === "string" && <p>Начало: {details.startsOn}</p>}{typeof details.dueDate === "string" && <p>Срок: {details.dueDate}</p>}{milestones.map((item, index) => <p key={`${entry.id}-milestone-${index}`}>{item.done ? "✓" : "○"} {item.text}</p>)}{history.length > 0 && <details><summary className="cursor-pointer text-[var(--forest)]">История прогресса · {history.length}</summary><ol className="mt-2 grid gap-1">{history.slice().reverse().map((item, index) => <li key={`${entry.id}-history-${index}`}>{item.progress}% · {new Date(item.changedAt).toLocaleString("ru-RU")}</li>)}</ol></details>}</div>;
     }
     if (entry.kind === "habit") {
       const frequency = typeof details.frequency === "string" ? details.frequency : "daily";
@@ -712,7 +712,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       const partner = members.find((member) => member.user_id !== currentUserId);
       const partnerSummary = partner ? summarizeHabitProgress(habitCompletions, entry.id, partner.user_id, frequency, customDays, localDateValue()) : null;
       const history = habitCompletions.filter((item) => item.habitId === entry.id).slice().sort((left, right) => right.completionDate.localeCompare(left.completionDate));
-      return <div className="mt-2 grid gap-2 text-sm text-[#77776f]">
+      return <div className="mt-2 grid gap-2 text-sm text-[var(--color-text-secondary)]">
         <p>Ритм: {frequency === "daily" ? "каждый день" : frequency === "weekdays" ? "по будням" : frequency === "weekly" ? "раз в неделю" : "выбранные дни"}</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><p>Ваша серия: {own?.streak ?? 0} · за 30 дней {own?.completedLast30 ?? 0}/{own?.expectedLast30 ?? 0}</p>{partnerSummary && <p>{partner?.display_name || "Партнёр"}: серия {partnerSummary.streak} · за 30 дней {partnerSummary.completedLast30}/{partnerSummary.expectedLast30}</p>}</div>
         <label className="grid max-w-xs gap-1 text-xs">Дата отметки<input type="date" max={localDateValue()} value={habitDate} onChange={(event) => setHabitDate(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-sm" /></label>
@@ -754,7 +754,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
             const progress = list.itemCount ? Math.round((list.purchasedCount / list.itemCount) * 100) : 0;
             return <article key={list.id} className={`min-w-0 flex-1 basis-56 rounded-xl border p-3 ${shoppingListFilter === list.id ? "border-[var(--gold)]" : "border-[var(--line)]"}`}>
               {editingListId === list.id ? <form onSubmit={(event) => { event.preventDefault(); void renameShoppingList(list); }} className="flex gap-2"><input aria-label="Новое название списка" maxLength={100} required value={editingListName} onChange={(event) => setEditingListName(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-[var(--line)] bg-[var(--ivory)] px-2 py-2 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-lg bg-[var(--forest)] px-3 py-2 text-xs text-white">Сохранить</button></form> : <button type="button" onClick={() => { setShoppingListFilter(list.id); setSelectedShoppingListId(list.id); }} className="w-full text-left"><span className="block font-medium text-[var(--ink)]">{list.name}</span><span className="mt-1 block text-xs text-[var(--muted)]">{list.purchasedCount} из {list.itemCount} куплено</span><span role="progressbar" aria-label={`Выполнено ${progress}%`} aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--ivory)]"><span className="block h-full bg-[var(--forest)]" style={{ width: `${progress}%` }} /></span></button>}
-              <div className="mt-2 flex gap-3 text-xs"><button type="button" onClick={() => { setEditingListId(list.id); setEditingListName(list.name); }} className="text-[var(--forest)] underline">Переименовать</button><button type="button" onClick={() => setPendingDeleteList(list)} className="text-[#8b3c30] underline">Удалить пустой список</button></div>
+              <div className="mt-2 flex gap-3 text-xs"><button type="button" onClick={() => { setEditingListId(list.id); setEditingListName(list.name); }} className="text-[var(--forest)] underline">Переименовать</button><button type="button" onClick={() => setPendingDeleteList(list)} className="text-[var(--color-error)] underline">Удалить пустой список</button></div>
             </article>;
           })}</div>
           <form onSubmit={(event) => void createShoppingList(event)} className="flex flex-wrap gap-2"><input aria-label="Название нового списка покупок" maxLength={100} required value={newShoppingListName} onChange={(event) => setNewShoppingListName(event.target.value)} placeholder="Например, для дома" className="min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Создать список</button></form>
@@ -763,7 +763,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
         {fixedCategory === "task" && <section aria-label="Списки задач" className="mt-4 grid gap-3 rounded-xl border border-[var(--line)] bg-[var(--paper)] p-4">
           <div className="flex flex-wrap gap-2">{taskLists.map((list) => <article key={list.id} className={`min-w-0 flex-1 basis-56 rounded-xl border p-3 ${taskListFilter === list.id ? "border-[var(--gold)]" : "border-[var(--line)]"}`}>
             {editingTaskListId === list.id ? <form onSubmit={(event) => { event.preventDefault(); void renameTaskList(list); }} className="flex gap-2"><input aria-label="Новое название списка задач" maxLength={100} required value={editingTaskListName} onChange={(event) => setEditingTaskListName(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-[var(--line)] bg-[var(--ivory)] px-2 py-2 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-lg bg-[var(--forest)] px-3 py-2 text-xs text-white">Сохранить</button></form> : <button type="button" onClick={() => setTaskListFilter(list.id)} className="w-full text-left"><span className="block font-medium text-[var(--ink)]">{list.name}</span><span className="mt-1 block text-xs text-[var(--muted)]">{list.completedCount} из {list.taskCount} выполнено</span></button>}
-            <div className="mt-2 flex gap-3 text-xs"><button type="button" onClick={() => { setEditingTaskListId(list.id); setEditingTaskListName(list.name); }} className="text-[var(--forest)] underline">Переименовать</button><button type="button" onClick={() => setPendingDeleteTaskList(list)} className="text-[#8b3c30] underline">Удалить пустой список</button></div>
+            <div className="mt-2 flex gap-3 text-xs"><button type="button" onClick={() => { setEditingTaskListId(list.id); setEditingTaskListName(list.name); }} className="text-[var(--forest)] underline">Переименовать</button><button type="button" onClick={() => setPendingDeleteTaskList(list)} className="text-[var(--color-error)] underline">Удалить пустой список</button></div>
           </article>)}</div>
           <form onSubmit={(event) => void createTaskList(event)} className="flex flex-wrap gap-2"><input aria-label="Название нового списка задач" maxLength={100} required value={newTaskListName} onChange={(event) => setNewTaskListName(event.target.value)} placeholder="Например, планы на отпуск" className="min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Создать список</button></form>
           {!taskLists.length && <p className="text-sm text-[var(--muted)]">Создайте первый список, чтобы добавить задачу.</p>}
@@ -771,30 +771,30 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
         <form onSubmit={submit} className="mt-4 grid gap-3">
           <label className="grid gap-1 text-sm">
             Название
-            <input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
+            <input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
           </label>
           <label className="grid gap-1 text-sm">
             {kind === "note" ? "Текст заметки" : "Описание"}
-            <textarea maxLength={kind === "collection" ? 5000 : 10000} rows={compact ? 2 : 3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
+            <textarea maxLength={kind === "collection" ? 5000 : 10000} rows={compact ? 2 : 3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
           </label>
-          {(kind === "plan" || kind === "memory") && <label className="grid gap-1 text-sm">Дата и время<input type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>}
+          {(kind === "plan" || kind === "memory") && <label className="grid gap-1 text-sm">Дата и время<input type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
           {kind === "collection" && (
             <>
               {!fixedCategory && <label className="grid gap-1 text-sm">Раздел коллекции
-                <select value={collectionCategory} onChange={(event) => setCollectionCategory(event.target.value as CollectionCategory)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3">
+                <select value={collectionCategory} onChange={(event) => setCollectionCategory(event.target.value as CollectionCategory)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3">
                   {categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}
                 </select>
               </label>}
               <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderDetailsFields(collectionCategory)}</div>
-              <label className="grid gap-1 text-sm">Ссылка, если есть<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
+              <label className="grid gap-1 text-sm">Ссылка, если есть<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>
               <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={createCalendarEvent} onChange={(event) => setCreateCalendarEvent(event.target.checked)} className="size-5 accent-[#29483A]" />Добавить событие в общий календарь</label>
-              {createCalendarEvent && <label className="grid gap-1 text-sm">Дата и время<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>}
+              {createCalendarEvent && <label className="grid gap-1 text-sm">Дата и время<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
             </>
           )}
           {["note", "goal", "habit"].includes(kind) && <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderSharedDetailsFields(kind as "note" | "goal" | "habit")}</div>}
-          <button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">Добавить {labels[kind]}</button>
+          <button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--color-primary)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">Добавить {labels[kind]}</button>
         </form>
-        {message && <p role="status" className="mt-3 text-sm text-[#8b3c30]">{message}</p>}
+        {message && <p role="status" className="mt-3 text-sm text-[var(--color-error)]">{message}</p>}
         <ul className="mt-5 grid gap-3">
           {visibleEntries.map((entry) => {
             const categoryLabel = categories.find((category) => category.id === entry.collectionCategory)?.label;
@@ -802,53 +802,53 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
             const categoryEntries = kind === "collection" ? entries.filter((item) => (item.collectionCategory ?? "date_idea") === (entry.collectionCategory ?? "date_idea")) : entries;
             const categoryIndex = categoryEntries.findIndex((item) => item.id === entry.id);
             return (
-              <li id={kind === "collection" ? `collection-entry-${entry.id}` : undefined} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className="rounded-xl bg-[#f7f5ef] p-4 outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]">
+              <li id={kind === "collection" ? `collection-entry-${entry.id}` : undefined} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className="rounded-xl bg-[var(--color-background)] p-4 outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]">
                 {editing === entry.id ? (
                   <div className="grid gap-3">
-                    <label className="grid gap-1 text-sm">Название<input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} className="rounded-lg border border-[#d8d2c5] bg-white px-3 py-2" /></label>
-                    <label className="grid gap-1 text-sm">Описание<textarea value={editDescription} onChange={(event) => setEditDescription(event.target.value)} maxLength={10000} rows={3} className="rounded-lg border border-[#d8d2c5] bg-white px-3 py-2" /></label>
-                    {kind === "collection" && !fixedCategory && <label className="grid gap-1 text-sm">Раздел<select value={editCategory} onChange={(event) => { const next = event.target.value as CollectionCategory; setEditCategory(next); setDetailDraft(draftFromDetails(next, {})); }} className="rounded-lg border border-[#d8d2c5] bg-white px-3 py-2">{categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}</select></label>}
+                    <label className="grid gap-1 text-sm">Название<input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>
+                    <label className="grid gap-1 text-sm">Описание<textarea value={editDescription} onChange={(event) => setEditDescription(event.target.value)} maxLength={10000} rows={3} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>
+                    {kind === "collection" && !fixedCategory && <label className="grid gap-1 text-sm">Раздел<select value={editCategory} onChange={(event) => { const next = event.target.value as CollectionCategory; setEditCategory(next); setDetailDraft(draftFromDetails(next, {})); }} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2">{categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}</select></label>}
                     {kind === "collection" && <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderDetailsFields(editCategory)}</div>}
-                    {kind === "collection" && <label className="grid gap-1 text-sm">Ссылка<input type="url" value={editUrl} onChange={(event) => setEditUrl(event.target.value)} maxLength={2048} className="rounded-lg border border-[#d8d2c5] bg-white px-3 py-2" /></label>}
+                    {kind === "collection" && <label className="grid gap-1 text-sm">Ссылка<input type="url" value={editUrl} onChange={(event) => setEditUrl(event.target.value)} maxLength={2048} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>}
                     {["note", "goal", "habit"].includes(kind) && <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderSharedDetailsFields(kind as "note" | "goal" | "habit")}</div>}
-                    <div className="flex gap-2"><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void saveEdit(entry)} className="rounded-lg bg-[#29483A] px-3 py-2 text-sm text-white">Сохранить</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-[#d8d2c5] px-3 py-2 text-sm">Отмена</button></div>
+                    <div className="flex gap-2"><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void saveEdit(entry)} className="rounded-lg bg-[var(--color-primary)] px-3 py-2 text-sm text-white">Сохранить</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-[var(--color-control-border)] px-3 py-2 text-sm">Отмена</button></div>
                   </div>
                 ) : (
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h3 className={`font-medium text-[#263b32] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
+                      <h3 className={`font-medium text-[var(--color-text-primary)] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
                       {(entry.collectionCategory === "recipe" || entry.collectionCategory === "place") && entry.recipePhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: entry.recipePhotoId } }))} aria-label={`Открыть фотографию: ${entry.title}`} className="mt-3 block w-full"><Image src={`/api/couples/photos/${entry.recipePhotoId}`} alt={`Фотография: ${entry.title}`} width={960} height={640} unoptimized loading="lazy" className="max-h-64 w-full rounded-xl object-cover" /></button>}
-                      {categoryLabel && <p className="mt-1 text-xs font-medium text-[#9a7941]">{categoryLabel}</p>}
-                      {entry.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[#77776f]">{entry.description}</p>}
+                      {categoryLabel && <p className="mt-1 text-xs font-medium text-[var(--color-accent)]">{categoryLabel}</p>}
+                      {entry.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--color-text-secondary)]">{entry.description}</p>}
                       {kind === "collection" && renderEntryDetails(entry)}
                       {["note", "goal", "habit"].includes(kind) && renderSharedEntryDetails(entry)}
-                      {kind === "note" && entry.updatedAt && <p className="mt-2 text-xs text-[#77776f]">Изменено {new Date(entry.updatedAt).toLocaleString("ru-RU")}</p>}
-                      {entry.startsAt && <p className="mt-2 text-xs text-[#77776f]">{new Date(entry.startsAt).toLocaleString("ru-RU")}</p>}
-                      {entry.url && <a href={entry.url} target="_blank" rel="noreferrer" className="mt-2 inline-block break-all text-sm text-[#29483a] underline">Открыть ссылку</a>}
+                      {kind === "note" && entry.updatedAt && <p className="mt-2 text-xs text-[var(--color-text-secondary)]">Изменено {new Date(entry.updatedAt).toLocaleString("ru-RU")}</p>}
+                      {entry.startsAt && <p className="mt-2 text-xs text-[var(--color-text-secondary)]">{new Date(entry.startsAt).toLocaleString("ru-RU")}</p>}
+                      {entry.url && <a href={entry.url} target="_blank" rel="noreferrer" className="mt-2 inline-block break-all text-sm text-[var(--color-primary)] underline">Открыть ссылку</a>}
                       {kind === "collection" && <div className="mt-3 flex flex-wrap gap-3">
-                        {entry.calendarEventId && <button type="button" className="text-sm text-[#29483a] underline" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: entry.calendarEventId, eventDate: entry.calendarEventStartsAt } }))}>Открыть в календаре</button>}
-                        <button type="button" className="text-sm text-[#29483a] underline" disabled={busy} onClick={() => openCalendarEditor(entry)}>{entry.calendarEventId ? "Изменить дату" : "Запланировать в календаре"}</button>
+                        {entry.calendarEventId && <button type="button" className="text-sm text-[var(--color-primary)] underline" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: entry.calendarEventId, eventDate: entry.calendarEventStartsAt } }))}>Открыть в календаре</button>}
+                        <button type="button" className="text-sm text-[var(--color-primary)] underline" disabled={busy} onClick={() => openCalendarEditor(entry)}>{entry.calendarEventId ? "Изменить дату" : "Запланировать в календаре"}</button>
                       </div>}
                     </div>
                     <div className="flex shrink-0 flex-wrap justify-end gap-2">
                       {kind === "collection" && <>
-                        <button type="button" disabled={busy || categoryIndex === 0} onClick={() => void move(entry, "up")} aria-label="Переместить выше" className="rounded-lg border border-[#d8d2c5] px-2 py-1 text-sm disabled:opacity-40">↑</button>
-                        <button type="button" disabled={busy || categoryIndex === categoryEntries.length - 1} onClick={() => void move(entry, "down")} aria-label="Переместить ниже" className="rounded-lg border border-[#d8d2c5] px-2 py-1 text-sm disabled:opacity-40">↓</button>
+                        <button type="button" disabled={busy || categoryIndex === 0} onClick={() => void move(entry, "up")} aria-label="Переместить выше" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↑</button>
+                        <button type="button" disabled={busy || categoryIndex === categoryEntries.length - 1} onClick={() => void move(entry, "down")} aria-label="Переместить ниже" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↓</button>
                       </>}
-                      {canComplete && <button type="button" disabled={busy} onClick={() => void toggle(entry)} aria-label={entry.completedAt ? "Вернуть в активные" : entry.collectionCategory === "shopping" ? "Отметить купленным" : "Отметить выполненным"} className="rounded-lg border border-[#d8d2c5] px-2 py-1 text-sm">{entry.completedAt ? "↶" : entry.collectionCategory === "shopping" ? "Куплено" : "✓"}</button>}
-                      <button type="button" disabled={busy} onClick={() => startEdit(entry)} aria-label="Изменить запись" className="rounded-lg border border-[#d8d2c5] px-2 py-1 text-sm">Изменить</button>
-                      <button type="button" disabled={busy} onClick={() => setPendingDelete(entry)} aria-label="Удалить запись" className="rounded-lg border border-[#d8d2c5] px-2 py-1 text-sm">Удалить</button>
+                      {canComplete && <button type="button" disabled={busy} onClick={() => void toggle(entry)} aria-label={entry.completedAt ? "Вернуть в активные" : entry.collectionCategory === "shopping" ? "Отметить купленным" : "Отметить выполненным"} className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm">{entry.completedAt ? "↶" : entry.collectionCategory === "shopping" ? "Куплено" : "✓"}</button>}
+                      <button type="button" disabled={busy} onClick={() => startEdit(entry)} aria-label="Изменить запись" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm">Изменить</button>
+                      <button type="button" disabled={busy} onClick={() => setPendingDelete(entry)} aria-label="Удалить запись" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm">Удалить</button>
                     </div>
                   </div>
                 )}
               </li>
             );
           })}
-          {visibleEntries.length === 0 && <li className="py-3 text-sm text-[#77776f]">Пока здесь пусто. Добавьте первую запись вместе.</li>}
+          {visibleEntries.length === 0 && <li className="py-3 text-sm text-[var(--color-text-secondary)]">Пока здесь пусто. Добавьте первую запись вместе.</li>}
         </ul>
       </section>
       {pendingDelete && <AppDialog title="Удалить запись?" description="Запись будет удалена из общего пространства." onClose={() => setPendingDelete(null)} closeDisabled={busy}>
-        <div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={() => setPendingDelete(null)} className="rounded-xl border border-[#d8d2c5] px-4 py-3">Отмена</button><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void remove(pendingDelete)} className="rounded-xl bg-[#29483A] px-4 py-3 text-white">Удалить</button></div>
+        <div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={() => setPendingDelete(null)} className="rounded-xl border border-[var(--color-control-border)] px-4 py-3">Отмена</button><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void remove(pendingDelete)} className="rounded-xl bg-[var(--color-primary)] px-4 py-3 text-white">Удалить</button></div>
       </AppDialog>}
       {pendingDeleteList && <AppDialog title="Удалить список покупок?" description="Удалить можно только пустой список. Товары останутся защищены от случайного удаления." onClose={() => setPendingDeleteList(null)} closeDisabled={busy}>
         <div className="grid gap-3"><p className="text-sm">{pendingDeleteList.name}</p><div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={() => setPendingDeleteList(null)} className="rounded-xl border border-[var(--line)] px-4 py-3">Отмена</button><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void deleteShoppingList(pendingDeleteList)} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-white">Удалить пустой список</button></div></div>

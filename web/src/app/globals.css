@@ -2,16 +2,40 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light;
-  --ivory: #f8f6f0;
-  --paper: #fffefa;
-  --forest: #254638;
-  --forest-light: #365b49;
-  --gold: #b49a68;
-  --stone: #aaa69b;
-  --ink: #252923;
-  --muted: #85877e;
-  --line: #e9e5dc;
+  color-scheme: only light;
+  --color-background: #f8f6f0;
+  --color-surface: #fffefa;
+  --color-surface-secondary: #f2efe7;
+  --color-primary: #254638;
+  --color-primary-hover: #365b49;
+  --color-primary-active: #1d382d;
+  --color-on-primary: #fff;
+  --color-text-primary: #252923;
+  --color-text-secondary: #62655b;
+  --color-text-muted: #6b6d64;
+  --color-border: #e9e5dc;
+  --color-control-border: #898a81;
+  --color-accent: #806536;
+  --color-accent-on-primary: #e0cc9e;
+  --color-success: #2f6d4a;
+  --color-warning: #80500f;
+  --color-error: #8b3c30;
+  --color-disabled-background: #e9e5dc;
+  --color-disabled-text: #55584f;
+  --color-focus-ring: #806536;
+  --color-overlay: rgb(24 31 26 / 54%);
+  --shadow-card: 0 12px 32px rgb(27 52 40 / 8%);
+
+  /* Backward-compatible aliases while screens migrate to semantic tokens. */
+  --ivory: var(--color-background);
+  --paper: var(--color-surface);
+  --forest: var(--color-primary);
+  --forest-light: var(--color-primary-hover);
+  --gold: var(--color-accent);
+  --stone: var(--color-text-muted);
+  --ink: var(--color-text-primary);
+  --muted: var(--color-text-muted);
+  --line: var(--color-border);
 }
 
 * {
@@ -19,6 +43,7 @@
 }
 
 html {
+  color-scheme: only light;
   min-height: 100%;
   background: var(--ivory);
 }
@@ -38,12 +63,45 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
+input:not([type="checkbox"]):not([type="radio"]),
+textarea,
+select {
+  color: var(--color-text-primary);
+  border-color: var(--color-control-border);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--color-primary);
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 /* One foreground contract for every filled forest-green action. */
 .two-button--primary,
 button[data-button-variant="primary"],
 a[data-button-variant="primary"] {
-  background-color: var(--forest);
-  color: #fff !important;
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
   transition: background-color 160ms ease, opacity 160ms ease;
 }
 
@@ -53,41 +111,44 @@ button[data-button-variant="primary"]:hover:not(:disabled),
 button[data-button-variant="primary"]:active:not(:disabled),
 a[data-button-variant="primary"]:hover,
 a[data-button-variant="primary"]:active {
-  background-color: var(--forest-light);
-  color: #fff !important;
+  background-color: var(--color-primary-hover);
+  color: var(--color-on-primary);
 }
 
 .two-button--primary:disabled,
 button[data-button-variant="primary"]:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  background-color: var(--color-disabled-background);
+  color: var(--color-disabled-text);
+  opacity: 1;
 }
 
+.two-button--primary:disabled :where(*),
+button[data-button-variant="primary"]:disabled :where(*) {
+  color: var(--color-disabled-text);
+}
+
+button[class*="bg-[var(--color-primary)]"],
 button[class*="bg-[var(--forest)]"],
-button[class*="bg-[#29483A]"],
-button[class*="bg-[#29483a]"],
-a[class*="bg-[var(--forest)]"],
-a[class*="bg-[#29483A]"],
-a[class*="bg-[#29483a]"] {
-  color: #fff !important;
+a[class*="bg-[var(--color-primary)]"],
+a[class*="bg-[var(--forest)]"] {
+  color: var(--color-on-primary);
 }
 
 .two-button--primary :where(*),
 button[data-button-variant="primary"] :where(*),
 a[data-button-variant="primary"] :where(*),
+button[class*="bg-[var(--color-primary)]"] :where(*),
 button[class*="bg-[var(--forest)]"] :where(*),
-button[class*="bg-[#29483A]"] :where(*),
-button[class*="bg-[#29483a]"] :where(*),
-a[class*="bg-[var(--forest)]"] :where(*),
-a[class*="bg-[#29483A]"] :where(*),
-a[class*="bg-[#29483a]"] :where(*) {
-  color: #fff !important;
+a[class*="bg-[var(--color-primary)]"] :where(*),
+a[class*="bg-[var(--forest)]"] :where(*) {
+  color: var(--color-on-primary);
 }
 
 .two-button--primary:where(:hover, :focus-visible, :active, :disabled),
 button[data-button-variant="primary"]:where(:hover, :focus-visible, :active, :disabled),
 a[data-button-variant="primary"]:where(:hover, :focus-visible, :active) {
-  color: #fff !important;
+  color: var(--color-on-primary);
 }
 
 .two-button--primary:focus-visible,
@@ -97,19 +158,29 @@ a[data-button-variant="primary"]:focus-visible {
   outline-offset: 3px;
 }
 
+button:focus-visible:not([data-button-variant="primary"]),
+a:focus-visible:not([data-button-variant="primary"]) {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
 .app-shell {
   width: 100%;
   max-width: 720px;
   min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
   margin: 0 auto;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
   padding-bottom: calc(92px + env(safe-area-inset-bottom));
   background: var(--ivory);
   position: relative;
 }
 
 .topbar {
-  height: 72px;
-  padding: 0 26px;
+  height: calc(72px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 26px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -185,11 +256,11 @@ a[data-button-variant="primary"]:focus-visible {
   overflow: hidden;
   border-radius: 5px;
   background: var(--forest);
-  color: #fffefa;
+  color: var(--color-on-primary);
 }
 
 .days-card .light {
-  color: #d0bb91;
+  color: var(--color-accent-on-primary);
 }
 
 .days-number {
@@ -279,8 +350,9 @@ a[data-button-variant="primary"]:focus-visible {
   position: fixed;
   z-index: 10;
   bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  margin-inline: auto;
   width: 100%;
   max-width: 720px;
   min-height: 72px;
@@ -297,7 +369,7 @@ a[data-button-variant="primary"]:focus-visible {
   min-width: 0;
   flex: 1;
   min-height: 54px;
-  margin: 0 2px;
+  margin: 0 1px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -305,7 +377,7 @@ a[data-button-variant="primary"]:focus-visible {
   gap: 5px;
   border: 0;
   background: transparent;
-  color: #99998f;
+  color: var(--color-text-secondary);
   font-size: 10px;
   white-space: nowrap;
 }
@@ -319,11 +391,11 @@ a[data-button-variant="primary"]:focus-visible {
 .nav-item.active {
   border-radius: 14px;
   background: var(--forest);
-  color: #fff !important;
+  color: var(--color-on-primary);
 }
 
 .nav-item.active .nav-icon {
-  color: #fff !important;
+  color: var(--color-on-primary);
 }
 
 .placeholder {
@@ -345,12 +417,11 @@ a[data-button-variant="primary"]:focus-visible {
   border: 0;
   border-radius: 3px;
   background: var(--forest);
-  color: white;
+  color: var(--color-on-primary);
 }
 
 @media (min-width: 721px) {
   .app-shell {
-    min-height: 100vh;
     box-shadow: 0 0 50px rgba(40, 45, 35, 0.05);
   }
 
@@ -624,7 +695,7 @@ a[data-button-variant="primary"]:focus-visible {
 
 .member-profile p {
   margin: 6px 0 0;
-  color: #77776f;
+  color: var(--color-text-secondary);
   font-size: 12px;
 }
 
@@ -641,12 +712,12 @@ a[data-button-variant="primary"]:focus-visible {
 ================================ */
 
 .landing {
-  --landing-bg: #f8f6f0;
-  --landing-paper: #fffefa;
-  --landing-green: #254638;
-  --landing-gold: #b49a68;
-  --landing-ink: #252923;
-  --landing-muted: #85877e;
+  --landing-bg: var(--color-background);
+  --landing-paper: var(--color-surface);
+  --landing-green: var(--color-primary);
+  --landing-gold: var(--color-accent);
+  --landing-ink: var(--color-text-primary);
+  --landing-muted: var(--color-text-secondary);
 
   width: 100%;
   overflow: hidden;
@@ -772,19 +843,19 @@ a[data-button-variant="primary"]:focus-visible {
   gap: 25px;
   border-radius: 3px;
   background: var(--landing-green);
-  color: white !important;
+  color: var(--color-on-primary);
   font-size: 12px;
   letter-spacing: 0.3px;
   transition: background 0.2s, transform 0.2s;
 }
 
 .primary-cta:hover {
-  background: #19372b;
+  background: var(--color-primary-hover);
   transform: translateY(-2px);
 }
 
 .primary-cta span {
-  color: #d7c49b;
+  color: var(--color-on-primary);
   font-size: 18px;
 }
 
@@ -1364,15 +1435,27 @@ a[data-button-variant="primary"]:focus-visible {
 /* Retain the former palette as an explicit opt-in hook; no UI currently sets it. */
 html[data-theme="dark"] {
   color-scheme: dark;
-  --ivory: #191d19;
-  --paper: #232923;
-  --forest: #38604b;
-  --forest-light: #4a725b;
-  --gold: #c6ad7a;
-  --stone: #aaa69b;
-  --ink: #f1eee5;
-  --muted: #b2b6ae;
-  --line: #3c443d;
+  --color-background: #191d19;
+  --color-surface: #232923;
+  --color-surface-secondary: #303730;
+  --color-primary: #38604b;
+  --color-primary-hover: #4a725b;
+  --color-primary-active: #5a806a;
+  --color-on-primary: #fff;
+  --color-text-primary: #f1eee5;
+  --color-text-secondary: #d0d2cb;
+  --color-text-muted: #b2b6ae;
+  --color-border: #3c443d;
+  --color-control-border: #70786f;
+  --color-accent: #c6ad7a;
+  --color-accent-on-primary: #e0cc9e;
+  --color-success: #83c49a;
+  --color-warning: #e2bd78;
+  --color-error: #eea197;
+  --color-disabled-background: #333833;
+  --color-disabled-text: #b2b6ae;
+  --color-focus-ring: #c6ad7a;
+  --color-overlay: rgb(0 0 0 / 64%);
 }
 
 html[data-theme="dark"],

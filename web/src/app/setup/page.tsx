@@ -162,8 +162,8 @@ export default function SetupPage() {
 
   if (checkingAuth) {
     return (
-      <main className="min-h-screen bg-[#F7F5EF] flex items-center justify-center px-6 text-[#263B32]">
-        <p className="text-sm text-[#77776F]">
+      <main className="min-h-screen bg-[var(--color-background)] flex items-center justify-center px-6 text-[var(--color-text-primary)]">
+        <p className="text-sm text-[var(--color-text-secondary)]">
           Проверяем авторизацию...
         </p>
       </main>
@@ -172,25 +172,25 @@ export default function SetupPage() {
 
   if (createdCode) {
     return (
-      <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
+      <main className="min-h-screen bg-[var(--color-background)] px-6 py-12 text-[var(--color-text-primary)]">
         <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">
           <div className="mb-10 text-center">
-            <p className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">
+            <p className="mb-3 text-sm tracking-[0.35em] text-[var(--color-accent)]">
               TWO
             </p>
 
             <h1 className="font-serif text-4xl">
               Ваш мир создан
             </h1>
-            <p className="mt-3 text-sm text-[#77776F]">{createdName}</p>
+            <p className="mt-3 text-sm text-[var(--color-text-secondary)]">{createdName}</p>
 
-            <p className="mt-3 text-sm text-[#77776F]">
+            <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
               Теперь пригласите партнёра, чтобы быть вместе в одном пространстве.
             </p>
           </div>
 
           <div className="rounded-2xl bg-white p-6 text-center shadow-sm">
-            <p className="text-sm text-[#77776F]">
+            <p className="text-sm text-[var(--color-text-secondary)]">
               Ваш код приглашения
             </p>
 
@@ -201,17 +201,17 @@ export default function SetupPage() {
             <button data-button-variant="primary"
               type="button"
               onClick={copyCode}
-              className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E]"
+              className="w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm font-medium text-white hover:bg-[var(--color-primary-hover)]"
             >
               Скопировать код
             </button>
 
-            <p className="mt-6 text-left text-sm text-[#77776F]">Персональная ссылка действует 7 дней</p>
+            <p className="mt-6 text-left text-sm text-[var(--color-text-secondary)]">Персональная ссылка действует 7 дней</p>
             <div className="my-2 break-all rounded-xl bg-[#F4F2EC] p-4 text-left text-sm">{createdLink}</div>
-            <button type="button" onClick={copyLink} className="w-full rounded-xl border border-[#29483A] py-3.5 text-sm font-medium text-[#29483A] hover:bg-[#F4F2EC]">Скопировать ссылку</button>
-            <p className="mt-4 text-xs leading-relaxed text-[#8A8981]">Партнёр должен создать аккаунт, подтвердить email и открыть эту ссылку либо ввести код приглашения.</p>
+            <button type="button" onClick={copyLink} className="w-full rounded-xl border border-[#29483A] py-3.5 text-sm font-medium text-[var(--color-primary)] hover:bg-[#F4F2EC]">Скопировать ссылку</button>
+            <p className="mt-4 text-xs leading-relaxed text-[var(--color-text-muted)]">Партнёр должен создать аккаунт, подтвердить email и открыть эту ссылку либо ввести код приглашения.</p>
 
-            <p className="mt-4 text-xs leading-relaxed text-[#8A8981]">
+            <p className="mt-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
               Отправь этот код партнёру. Ему нужно зарегистрироваться
               в TWO, выбрать «Есть код» и ввести приглашение.
             </p>
@@ -223,7 +223,7 @@ export default function SetupPage() {
             <button
               type="button"
               onClick={() => router.replace("/space")}
-              className="mt-6 text-sm text-[#29483A] underline"
+              className="mt-6 text-sm text-[var(--color-primary)] underline"
             >
               Перейти в TWO
             </button>
@@ -234,10 +234,10 @@ export default function SetupPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#F7F5EF] px-6 py-12 text-[#263B32]">
+    <main className="min-h-screen bg-[var(--color-background)] px-6 py-12 text-[var(--color-text-primary)]">
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center">
         <div className="mb-10 text-center">
-          <p className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">
+          <p className="mb-3 text-sm tracking-[0.35em] text-[var(--color-accent)]">
             TWO
           </p>
 
@@ -245,7 +245,7 @@ export default function SetupPage() {
             Ваш общий мир
           </h1>
 
-          <p className="mt-3 text-sm text-[#77776F]">
+          <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
             Создайте пространство для двоих или присоединитесь к пространству партнёра.
           </p>
         </div>
@@ -260,8 +260,8 @@ export default function SetupPage() {
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
                 mode === "create"
-                  ? "bg-white text-[#263B32] shadow-sm"
-                  : "text-[#77776F]"
+                  ? "bg-white text-[var(--color-text-primary)] shadow-sm"
+                  : "text-[var(--color-text-secondary)]"
               }`}
             >
               Создать
@@ -275,8 +275,8 @@ export default function SetupPage() {
               }}
               className={`flex-1 rounded-lg py-3 text-sm ${
                 mode === "join"
-                  ? "bg-white text-[#263B32] shadow-sm"
-                  : "text-[#77776F]"
+                  ? "bg-white text-[var(--color-text-primary)] shadow-sm"
+                  : "text-[var(--color-text-secondary)]"
               }`}
             >
               Есть код
@@ -293,7 +293,7 @@ export default function SetupPage() {
                   onChange={(e) => setCoupleName(e.target.value)}
                   maxLength={60}
                   placeholder="Например, Наш TWO"
-                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] px-4 py-3 outline-none focus:border-[#718477]"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] px-4 py-3 outline-none focus:border-[var(--color-focus-ring)]"
                 />
               </label>
 
@@ -301,7 +301,7 @@ export default function SetupPage() {
                 type="button"
                 onClick={handleCreate}
                 disabled={loading}
-                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E] disabled:opacity-50"
+                className="mt-5 w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm font-medium text-white hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
               >
                 {loading ? "Создаём..." : "Создать пространство"}
               </button>
@@ -317,7 +317,7 @@ export default function SetupPage() {
                   maxLength={12}
                   autoCapitalize="characters"
                   placeholder="Введите код"
-                  className="mt-2 w-full rounded-xl border border-[#E7E4DC] px-4 py-3 uppercase outline-none focus:border-[#718477]"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-control-border)] px-4 py-3 uppercase outline-none focus:border-[var(--color-focus-ring)]"
                 />
               </label>
 
@@ -325,7 +325,7 @@ export default function SetupPage() {
                 type="button"
                 onClick={handleJoin}
                 disabled={loading || !inviteCode.trim()}
-                className="mt-5 w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E] disabled:opacity-50"
+                className="mt-5 w-full rounded-xl bg-[var(--color-primary)] py-3.5 text-sm font-medium text-white hover:bg-[var(--color-primary-hover)] disabled:opacity-50"
               >
                 {loading ? "Подключаем..." : "Присоединиться"}
               </button>

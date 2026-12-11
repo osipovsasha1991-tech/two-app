@@ -11,7 +11,7 @@ const offline = await readFile(new URL("../public/offline.html", import.meta.url
 const logout = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 
 test("service worker caches only public immutable assets and never private API or navigation responses", () => {
-  assert.match(serviceWorker, /const CACHE_NAME = "two-public-static-v2"/u);
+  assert.match(serviceWorker, /const CACHE_NAME = "two-public-static-v3"/u);
   assert.match(serviceWorker, /url\.pathname\.startsWith\("\/api\/"\) \|\| request\.mode === "navigate"/u);
   assert.match(serviceWorker, /const isImmutableAsset = url\.pathname\.startsWith\("\/_next\/static\/"\)/u);
   assert.match(serviceWorker, /const isPublicIcon = .*manifest\.webmanifest/u);
@@ -34,17 +34,21 @@ test("push notifications stay neutral and clicks open the authenticated space", 
   assert.match(logout, /api\/notifications\/push-subscription[\s\S]*?method: "DELETE"[\s\S]*?subscription\.unsubscribe\(\)/u);
 });
 
-test("application and PWA enforce light appearance and retain an explicit future dark-theme hook", () => {
-  assert.match(globals, /:root\s*\{[^}]*color-scheme:\s*light;/su);
+test("application and PWA force light appearance and retain an explicit future dark-theme hook", () => {
+  assert.match(globals, /:root\s*\{[^}]*color-scheme:\s*only light;/su);
+  assert.match(globals, /html\s*\{[^}]*color-scheme:\s*only light;/su);
   assert.doesNotMatch(globals, /prefers-color-scheme/u);
   assert.match(globals, /html\[data-theme="dark"\]\s*\{/u);
-  assert.match(globals, /html\[data-theme="dark"\][\s\S]*?--ivory:\s*#191d19/u);
+  assert.match(globals, /html\[data-theme="dark"\][\s\S]*?--color-background:\s*#191d19/u);
   assert.doesNotMatch(layout, /prefers-color-scheme/u);
-  assert.match(layout, /themeColor:\s*"#f7f5ef"/u);
+  assert.match(layout, /themeColor:\s*"#f8f6f0"/u);
+  assert.match(layout, /colorScheme:\s*"only light"/u);
+  assert.match(layout, /viewportFit:\s*"cover"/u);
   assert.match(layout, /statusBarStyle:\s*"default"/u);
-  assert.match(manifest, /background_color:\s*"#f7f5ef"/u);
-  assert.match(manifest, /theme_color:\s*"#f7f5ef"/u);
+  assert.match(manifest, /background_color:\s*"#f8f6f0"/u);
+  assert.match(manifest, /theme_color:\s*"#f8f6f0"/u);
   assert.match(offline, /<meta name="color-scheme" content="light">/u);
-  assert.match(offline, /<meta name="theme-color" content="#f7f5ef">/u);
-  assert.match(offline, /html\s*\{\s*color-scheme:\s*light;/u);
+  assert.match(offline, /viewport-fit=cover/u);
+  assert.match(offline, /<meta name="theme-color" content="#f8f6f0">/u);
+  assert.match(offline, /html\s*\{\s*color-scheme:\s*only light;/u);
 });

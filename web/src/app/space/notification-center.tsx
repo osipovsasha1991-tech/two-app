@@ -234,7 +234,7 @@ export default function NotificationCenter() {
             {pushEnabled && <p className="mt-2 text-xs text-[var(--muted)]">Подписка активна на этом устройстве.</p>}
           </div>
         </section>
-        {message && <p role="status" className="text-sm text-[#8b3c30]">{message}</p>}
+        {message && <p role="status" className="text-sm text-[var(--color-error)]">{message}</p>}
         {loading ? <p className="py-4 text-sm text-[var(--muted)]">Загружаем…</p> : items.length ? <ul className="grid gap-2" aria-label="Список уведомлений">
           {items.map((item) => <li key={item.id}>
             <article className={`rounded-2xl border p-4 ${item.read_at ? "border-[var(--line)] bg-[var(--paper)]" : "border-[var(--gold)]/50 bg-[var(--ivory)]"}`}>
