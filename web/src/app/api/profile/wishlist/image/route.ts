@@ -7,6 +7,8 @@ import { isImageType, isUuid } from "@/lib/image-upload";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { enqueueObjectDeletions, processObjectDeletionQueue } from "@/lib/storage-cleanup";
+import { MAX_IMAGE_BYTES } from "@/lib/object-storage";
+import { diagnoseImageFailure, imageFailureMessage } from "@/lib/image-diagnostics.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie", "Referrer-Policy": "no-referrer" };
@@ -37,30 +39,45 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
   if (!(await consumeRateLimit(`wishlist-image:user:${user.id}`, 20, 3600))) return jsonTooManyRequests();
   if (!objectStorage.isConfigured()) return NextResponse.json({ error: "Хранилище фотографий не настроено." }, { status: 503, headers: noStore });
+  const requestId = randomUUID();
+  let failureStage = "request_validation";
   try {
+    failureStage = "request_validation";
     const body = await readBoundedJson(request, 4 * 1024);
     if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Проверьте параметры изображения." }, { status: 400, headers: noStore });
     const input = body as Record<string, unknown>;
     if (!isUuid(input.itemId)) return NextResponse.json({ error: "Желание не найдено." }, { status: 404, headers: noStore });
+    if (input.action === "cancel") {
+      if (!isUuid(input.id)) return NextResponse.json({ error: "Загрузка не найдена." }, { status: 400, headers: noStore });
+      const item = await db.query("SELECT id FROM wishlist_items WHERE id=$1 AND owner_user_id=$2", [input.itemId, user.id]);
+      if (!item.rowCount) return NextResponse.json({ error: "Желание не найдено." }, { status: 404, headers: noStore });
+      failureStage = "remove_image";
+      await objectStorage.deleteStoredImage(`pending/wishlists/${user.id}/${input.id}`);
+      return NextResponse.json({ success: true }, { headers: noStore });
+    }
     if (input.action === "upload") {
-      if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются только JPEG, PNG и WebP." }, { status: 400, headers: noStore });
+      failureStage = "create_upload";
+      if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются JPEG, PNG, WebP, HEIC и HEIF." }, { status: 400, headers: noStore });
       const item = await db.query("SELECT id FROM wishlist_items WHERE id=$1 AND owner_user_id=$2", [input.itemId, user.id]);
       if (!item.rowCount) return NextResponse.json({ error: "Желание не найдено." }, { status: 404, headers: noStore });
       const id = randomUUID();
-      const post = await objectStorage.createImageUpload(`pending/wishlists/${user.id}/${id}`, input.contentType);
+      const post = await objectStorage.createImageUpload(`pending/wishlists/${user.id}/${id}`, input.contentType, MAX_IMAGE_BYTES);
       if (!post) return NextResponse.json({ error: "Хранилище фотографий недоступно." }, { status: 503, headers: noStore });
-      return NextResponse.json({ id, url: post.url, fields: post.fields, maxBytes: 10 * 1024 * 1024 }, { headers: noStore });
+      return NextResponse.json({ id, url: post.url, fields: post.fields, maxBytes: MAX_IMAGE_BYTES }, { headers: noStore });
     }
     if (input.action !== "complete" || !isUuid(input.id)) return NextResponse.json({ error: "Загрузка не найдена." }, { status: 400, headers: noStore });
 
     const pendingKey = `pending/wishlists/${user.id}/${input.id}`;
     const objectKey = `wishlists/${user.id}/${input.id}`;
+    failureStage = "database_connect";
     const client = await db.connect();
     let destroy = false;
     let promotionAttempted = false;
     let commitAttempted = false;
     try {
+      failureStage = "begin_transaction";
       await client.query("BEGIN");
+      failureStage = "verify_upload_context";
       await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const item = await client.query("SELECT image_key FROM wishlist_items WHERE id=$1 AND owner_user_id=$2 FOR UPDATE", [input.itemId, user.id]);
       if (!item.rowCount) {
@@ -69,29 +86,33 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Желание не найдено." }, { status: 404, headers: noStore });
       }
       promotionAttempted = true;
-      const image = await objectStorage.validateAndPromoteImage(pendingKey, objectKey);
+      failureStage = "decode_image";
+      const image = await objectStorage.validateAndPromoteImage(pendingKey, objectKey, MAX_IMAGE_BYTES);
       if (!image) {
         await client.query("ROLLBACK");
         await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);
         return NextResponse.json({ error: "Файл не прошёл проверку типа или размера." }, { status: 400, headers: noStore });
       }
       const oldKey = item.rows[0].image_key as string | null;
+      failureStage = "persist_metadata";
       if (oldKey && oldKey !== objectKey) await enqueueObjectDeletions(client, [oldKey]);
       await client.query("UPDATE wishlist_items SET image_key=$3, updated_at=NOW() WHERE id=$1 AND owner_user_id=$2", [input.itemId, user.id, objectKey]);
       commitAttempted = true;
+      failureStage = "commit_metadata";
       await client.query("COMMIT");
-    } catch {
+    } catch (error) {
       try { await client.query("ROLLBACK"); } catch { destroy = true; }
       if (promotionAttempted && !commitAttempted) await objectStorage.deleteStoredImage(objectKey).catch(() => undefined);
       await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);
-      throw new Error("Wishlist image update failed");
+      throw error;
     } finally { client.release(destroy); }
     await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);
     await processObjectDeletionQueue(10).catch(() => undefined);
     return NextResponse.json({ success: true, imageUrl: `/api/profile/wishlist/image?itemId=${encodeURIComponent(input.itemId)}` }, { headers: noStore });
-  } catch {
-    console.error("Wishlist image upload failed.");
-    return NextResponse.json({ error: "Не удалось сохранить изображение желания." }, { status: 500, headers: noStore });
+  } catch (error) {
+    const diagnostic = diagnoseImageFailure(error, failureStage, requestId);
+    console.error("Wishlist image upload failed.", diagnostic);
+    return NextResponse.json({ error: `${imageFailureMessage(diagnostic.category)} Код: ${requestId}`, requestId }, { status: 500, headers: noStore });
   }
 }
 

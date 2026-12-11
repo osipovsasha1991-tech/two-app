@@ -175,7 +175,9 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
   function add(sourceId, date, title, scope = "couple", category = "other") {
     const key = dateKeyUtc(date);
     const timestamp = date.getTime();
-    if (timestamp < start.getTime() || timestamp >= end.getTime()) return;
+    // Date-only milestones occupy the whole UTC calendar day, including when
+    // a request starts later that day (for example the home page's current time).
+    if (timestamp >= end.getTime() || timestamp + 86400000 <= start.getTime()) return;
     output.push({
       id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
       allDay: true, location: null, url: null, recurrence: { frequency: "none", interval: 1, until: null }, reminders: [],
@@ -205,7 +207,9 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
     const sourceId = milestone.id;
     if (!sourceId) continue;
     if (kind === "custom") {
-      add(`date-${sourceId}`, new Date(`${base}T00:00:00.000Z`), String(milestone.title || "Памятная дата"), "couple", "relationship");
+      for (let year = startYear; year <= endYear; year += 1) {
+        add(`date-${sourceId}`, dateAtYear(base, year), String(milestone.title || "Памятная дата"), "couple", "relationship");
+      }
       continue;
     }
     if (!label) continue;
@@ -286,7 +290,10 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
       .filter((item) => item && typeof item.occurrenceStart === "string" && item.override && typeof item.override === "object" && !Array.isArray(item.override))
       .map((item) => [item.occurrenceStart, item.override]));
     if (frequency === "none") {
-      if (base < end && new Date(event.endsAt || event.startsAt) >= start && !exceptions.has(new Date(event.startsAt).toISOString())) output.push({ ...event, occurrenceId: event.id, occurrenceStart: event.startsAt, occurrenceEnd: event.endsAt ?? null });
+      const eventEnd = event.endsAt
+        ? new Date(event.endsAt)
+        : event.allDay ? new Date(base.getTime() + 86400000) : base;
+      if (base < end && eventEnd > start && !exceptions.has(new Date(event.startsAt).toISOString())) output.push({ ...event, occurrenceId: event.id, occurrenceStart: event.startsAt, occurrenceEnd: event.endsAt ?? null });
       continue;
     }
 

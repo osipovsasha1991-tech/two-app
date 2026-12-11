@@ -480,11 +480,21 @@ test("API logs contain only fixed messages and never exception values", async ()
     "../src/app/api/profile/wishlist/route.ts",
     "../src/app/api/profile/wishlist/image/route.ts",
   ];
+  const diagnosticRoutes = new Set([
+    "../src/app/api/couples/photos/route.ts",
+    "../src/app/api/profile/avatar/route.ts",
+    "../src/app/api/profile/wishlist/image/route.ts",
+  ]);
   for (const route of routes) {
     const source = await readFile(new URL(route, import.meta.url), "utf8");
     for (const match of source.matchAll(/console\.error\(([^)]*)\)/gu)) {
-      assert.match(match[1], /^\s*"[^"\n]*"\s*$/u, `${route} should log only a fixed message`);
+      if (diagnosticRoutes.has(route) && /\bdiagnostic\b/u.test(match[1])) {
+        assert.match(match[1], /^\s*"[^"\n]*",\s*diagnostic\s*$/u, `${route} should log only its safe diagnostic object`);
+      } else {
+        assert.match(match[1], /^\s*"[^"\n]*"\s*$/u, `${route} should log only a fixed message`);
+      }
     }
+    if (diagnosticRoutes.has(route)) assert.match(source, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
   }
 });
 

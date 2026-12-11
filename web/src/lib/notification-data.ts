@@ -23,7 +23,9 @@ export async function loadNotificationSourceData(query: Queryable, userId: strin
       WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
         SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
       )))`, [userId]),
-    query.query("SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE AND sensitive=FALSE"),
+    // Sensitive milestones are hidden by default in the profile. A saved explicit
+    // calendar opt-in is the privacy setting that permits calendar/reminder use.
+    query.query("SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE"),
     query.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE AND birthday IS NOT NULL"),
     query.query(`SELECT id, title, collection_category, details, calendar_event_id, completed_at
       FROM couple_entries WHERE kind='collection' AND collection_category IN ('travel','task','goal')

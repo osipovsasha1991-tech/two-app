@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import AppDialog from "@/components/app-dialog";
 import { CALENDAR_MAX_YEAR, CALENDAR_MIN_YEAR, expandCalendarEvents, getCalendarFieldsAtInstant, getCalendarGridDays, selectCalendarMonth, selectCalendarYear, shiftCalendarMonth, zonedLocalDateTimeToIso } from "@/lib/calendar-core.mjs";
+import { CALENDAR_DATA_UPDATED_EVENT } from "@/lib/calendar-refresh.mjs";
 
 type CalendarEvent = {
   id: string;
@@ -106,6 +107,20 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
   // The effect starts an async refresh; state changes occur after the fetch resolves.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const refreshVisibleCalendar = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    const timer = window.setInterval(refreshVisibleCalendar, 60000);
+    window.addEventListener("focus", refreshVisibleCalendar);
+    window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refreshVisibleCalendar);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshVisibleCalendar);
+      window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refreshVisibleCalendar);
+    };
+  }, [load]);
 
   useEffect(() => {
     if (!focusEventId || !events.length) return;

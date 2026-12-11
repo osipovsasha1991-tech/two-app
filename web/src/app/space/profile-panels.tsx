@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
+import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
+import { notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
 
 type Preference = { id: string; categoryKey: string; categoryLabel: string; answer: string; visibility: "private" | "partner"; isMine: boolean };
 type WishlistItem = { id: string; title: string; url: string | null; description: string; imageUrl: string | null; price: string | null; currency: string; priority: number; category: string; status: "want" | "received" | "archived"; visibility: "private" | "partner"; isMine: boolean; createdAt: string };
@@ -34,6 +36,10 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   const [itemUrl, setItemUrl] = useState("");
   const [itemDescription, setItemDescription] = useState("");
   const [wishlistImage, setWishlistImage] = useState<File | null>(null);
+  const wishlistImagePreview = useMemo(() => wishlistImage ? URL.createObjectURL(wishlistImage) : null, [wishlistImage]);
+  const [wishlistImageProgress, setWishlistImageProgress] = useState(0);
+  const [wishlistImageStage, setWishlistImageStage] = useState<"uploading" | "processing" | null>(null);
+  const [wishlistImageRetry, setWishlistImageRetry] = useState(false);
   const [itemPrice, setItemPrice] = useState("");
   const [itemCurrency, setItemCurrency] = useState("RUB");
   const [itemCategory, setItemCategory] = useState("other");
@@ -58,6 +64,10 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<DeleteRequest | null>(null);
+
+  useEffect(() => {
+    return () => { if (wishlistImagePreview) URL.revokeObjectURL(wishlistImagePreview); };
+  }, [wishlistImagePreview]);
   const visibleWishlistItems = items.filter((item) => (wishlistStatusFilter === "all" || item.status === wishlistStatusFilter)
     && (wishlistCategoryFilter === "all" || item.category === wishlistCategoryFilter)).slice().sort((left, right) => {
     if (left.id === focusWishlistItemId) return -1;
@@ -144,7 +154,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       if (!itemId) throw new Error("Не удалось определить сохранённое желание.");
       savedItemId = itemId;
       if (wishlistImage) await uploadWishlistImage(itemId, wishlistImage);
-      clearWishlistForm(); await load();
+      clearWishlistForm(); setWishlistImageRetry(false); await load();
     } catch (error) {
       if (savedItemId) setEditingItem(savedItemId);
       setMessage(error instanceof Error ? error.message : "Не удалось сохранить желание.");
@@ -153,18 +163,27 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   }
 
   async function uploadWishlistImage(itemId: string, file: File) {
-    if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(file.type) || file.size < 1 || file.size > 10 * 1024 * 1024) throw new Error("Выберите JPEG, PNG или WebP размером до 10 МБ.");
-    const start = await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "upload", itemId, contentType: file.type }) });
-    const upload = await start.json();
-    if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку изображения.");
-    const form = new FormData();
-    for (const [key, value] of Object.entries(upload.fields as Record<string, string>)) form.append(key, value);
-    form.append("file", file);
-    const stored = await fetch(upload.url as string, { method: "POST", body: form });
-    if (!stored.ok) throw new Error("Хранилище не приняло файл. Проверьте CORS bucket.");
-    const complete = await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", itemId, id: upload.id }) });
-    const result = await complete.json();
-    if (!complete.ok) throw new Error(result.error || "Не удалось проверить и сохранить изображение.");
+    const contentType = imageContentType(file);
+    if (!contentType || file.size < 1 || file.size > 40 * 1024 * 1024) throw new Error("Выберите JPEG, PNG, WebP, HEIC или HEIF размером до 40 МБ.");
+    let uploadId: string | null = null;
+    setWishlistImageProgress(0);
+    setWishlistImageStage("uploading");
+    try {
+      const start = await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "upload", itemId, contentType }) });
+      const upload = await start.json();
+      if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку изображения.");
+      uploadId = upload.id as string;
+      await uploadPresignedImage(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setWishlistImageProgress });
+      setWishlistImageStage("processing");
+      const complete = await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", itemId, id: upload.id }) });
+      const result = await complete.json();
+      if (!complete.ok) throw new Error(result.error || "Не удалось проверить и сохранить изображение.");
+      setWishlistImageRetry(false);
+    } catch (error) {
+      setWishlistImageRetry(true);
+      if (uploadId) await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "cancel", itemId, id: uploadId }) }).catch(() => undefined);
+      throw error;
+    } finally { setWishlistImageStage(null); }
   }
 
   function clearWishlistForm() { setEditingItem(null); setItemTitle(""); setItemUrl(""); setItemDescription(""); setWishlistImage(null); setItemPrice(""); setItemCurrency("RUB"); setItemCategory("other"); setItemPriority(2); setItemVisibility("partner"); }
@@ -194,7 +213,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       const payload = { kind: dateKind, title: dateKind === "custom" ? dateTitle : milestoneLabel(dateKind), date: dateValue, sensitive, showOnHome: showDateOnHome, showInCalendar: showDateInCalendar };
       const response = await fetch("/api/couples/milestones", { method: editingDateId ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(editingDateId ? { id: editingDateId, ...payload } : payload) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || "Не удалось сохранить дату.");
-      resetDateForm(); await load();
+      resetDateForm(); notifyCalendarDataUpdated(); await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить дату."); }
     finally { setBusy(false); }
   }
@@ -214,7 +233,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       const payload = { action: "child", name: childName || null, date: childBirthday, showInCalendar: showChildInCalendar };
       const response = await fetch("/api/couples/milestones", { method: editingChildId ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(editingChildId ? { id: editingChildId, ...payload } : payload) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || "Не удалось сохранить дату.");
-      resetChildForm(); await load();
+      resetChildForm(); notifyCalendarDataUpdated(); await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить дату."); }
     finally { setBusy(false); }
   }
@@ -234,6 +253,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
           : `/api/couples/milestones?id=${encodeURIComponent(request.id)}&type=${request.kind === "child" ? "child" : "date"}`;
       const response = await fetch(endpoint, { method: "DELETE" }); const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось удалить запись.");
+      if (request.kind === "date" || request.kind === "child") notifyCalendarDataUpdated();
       setConfirmDelete(null); await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось удалить запись."); }
     finally { setBusy(false); }
@@ -269,10 +289,12 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
           <label className="grid gap-1 text-sm">Название<input required maxLength={180} value={itemTitle} onChange={(event) => setItemTitle(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
           <label className="grid gap-1 text-sm">Ссылка<input type="url" maxLength={2048} value={itemUrl} onChange={(event) => setItemUrl(event.target.value)} placeholder="https://…" className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
           <label className="grid gap-1 text-sm">Описание<textarea maxLength={3000} rows={2} value={itemDescription} onChange={(event) => setItemDescription(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-          <label className="grid gap-1 text-sm">Фотография желания (JPEG, PNG или WebP, до 10 МБ)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setWishlistImage(event.target.files?.[0] ?? null)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] p-3" /></label>
+          <label className="grid gap-1 text-sm">Фотография желания · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" onChange={(event) => setWishlistImage(event.target.files?.[0] ?? null)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] p-3" /></label>
+          {wishlistImagePreview && <Image unoptimized src={wishlistImagePreview} alt="Предварительный просмотр фотографии желания" width={320} height={320} className="max-h-48 w-fit rounded-xl object-contain" />}
+          {wishlistImageStage && <div role="status" className="rounded-lg bg-[var(--paper)] p-3 text-sm">{wishlistImageStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${wishlistImageProgress}%`}<progress aria-label="Прогресс загрузки фото желания" max={100} value={wishlistImageStage === "processing" ? 100 : wishlistImageProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
           <div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Цена<input type="number" min="0" step="0.01" value={itemPrice} onChange={(event) => setItemPrice(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /><select aria-label="Валюта цены" value={itemCurrency} onChange={(event) => setItemCurrency(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-2"><option value="RUB">RUB · ₽</option><option value="USD">USD · $</option><option value="EUR">EUR · €</option><option value="GBP">GBP · £</option><option value="TRY">TRY · ₺</option><option value="AED">AED · د.إ</option></select></label><label className="grid gap-1 text-sm">Приоритет<select value={itemPriority} onChange={(event) => setItemPriority(Number(event.target.value))} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value={1}>Очень хочу</option><option value={2}>Хочу</option><option value={3}>Было бы приятно</option></select></label></div>
           <div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Категория<select value={itemCategory} onChange={(event) => setItemCategory(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3">{[["clothes", "Одежда"], ["beauty", "Косметика"], ["electronics", "Электроника"], ["jewelry", "Украшения"], ["travel", "Путешествия"], ["experience", "Впечатления"], ["books", "Книги"], ["home", "Для дома"], ["other", "Другое"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label className="grid gap-1 text-sm">Доступ<select value={itemVisibility} onChange={(event) => setItemVisibility(event.target.value as "private" | "partner")} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Партнёру</option><option value="private">Только мне</option></select></label></div>
-          <div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Сохраняем…" : editingItem ? "Сохранить" : "Добавить желание"}</button>{editingItem && <button type="button" onClick={clearWishlistForm} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div>
+          <div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Сохраняем…" : wishlistImageRetry ? "Повторить загрузку фото" : editingItem ? "Сохранить" : "Добавить желание"}</button>{editingItem && <button type="button" onClick={clearWishlistForm} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div>
         </form>
         <div className="grid grid-cols-2 gap-2"><label className="grid gap-1 text-xs text-[var(--muted)]">Статус<select value={wishlistStatusFilter} onChange={(event) => setWishlistStatusFilter(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2"><option value="all">Все</option><option value="want">Хочу</option><option value="received">Получено</option><option value="archived">Не актуально</option></select></label><label className="grid gap-1 text-xs text-[var(--muted)]">Категория<select value={wishlistCategoryFilter} onChange={(event) => setWishlistCategoryFilter(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2"><option value="all">Все</option>{[...new Set(items.map((item) => item.category))].map((category) => <option key={category} value={category}>{category}</option>)}</select></label><label className="col-span-2 grid gap-1 text-xs text-[var(--muted)]">Порядок<select value={wishlistSort} onChange={(event) => setWishlistSort(event.target.value as typeof wishlistSort)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2"><option value="priority">По приоритету</option><option value="newest">Сначала новые</option></select></label></div>
         <div className="grid gap-3">{visibleWishlistItems.map((item) => <article key={item.id} className="rounded-xl border border-[var(--line)] p-4">{item.imageUrl && <Image src={item.imageUrl} alt={`Фотография: ${item.title}`} width={960} height={640} unoptimized className="mb-3 max-h-64 w-full rounded-lg object-cover" />}<div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] uppercase tracking-widest text-[var(--gold)]">{item.category} · {item.status === "want" ? "Хочу" : item.status === "received" ? "Получено" : "Не актуально"}</p><h3 className="mt-1 break-words font-medium">{item.title}</h3>{item.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{item.description}</p>}{item.price && <p className="mt-2 text-sm">{Number(item.price).toLocaleString("ru-RU")} {item.currency}</p>}{item.url && <a href={item.url} target="_blank" rel="noreferrer" className="mt-2 inline-block break-all text-sm text-[var(--forest)] underline">Открыть ссылку</a>}</div>{item.isMine ? <div className="flex shrink-0 flex-col gap-2"><button type="button" onClick={() => editWishlist(item)} className="text-sm text-[var(--forest)]">Изменить</button>{item.imageUrl && <button type="button" disabled={busy} onClick={() => void deleteWishlistImage(item.id)} className="text-sm text-[var(--muted)]">Удалить фото</button>}<button type="button" onClick={() => setConfirmDelete({ kind: "wishlist", id: item.id, label: item.title })} className="text-sm text-[var(--color-error)]">Удалить</button></div> : <button type="button" disabled={busy || !hasCouple} onClick={() => void toggleSurprise(item.id)} className="shrink-0 rounded-full border border-[var(--gold)] px-3 py-2 text-xs text-[var(--forest)] disabled:opacity-50">{plannedIds.includes(item.id) ? "Сюрприз запланирован" : "Готовлю сюрприз"}</button>}</div>{item.isMine && <div className="mt-3 flex gap-2"><label className="text-xs text-[var(--muted)]">Статус<select value={item.status} disabled={busy} onChange={async (event) => { setBusy(true); try { const response = await fetch("/api/profile/wishlist", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...item, status: event.target.value }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "Не удалось обновить статус."); await load(); } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось обновить статус."); } finally { setBusy(false); } }} className="ml-2 rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-2"><option value="want">Хочу</option><option value="received">Получено</option><option value="archived">Не актуально</option></select></label></div>}</article>)}{!visibleWishlistItems.length && <p className="text-sm text-[var(--muted)]">В этом фильтре пока нет желаний.</p>}</div>

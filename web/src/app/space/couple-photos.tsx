@@ -3,25 +3,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
+import { imageContentType } from "@/lib/image-upload-client.mjs";
 
 type Photo = { id: string; entryId: string | null; albumId: string | null; albumIds: string[]; tripIds: string[]; albumSortOrder?: number; calendarLinks: Array<{ eventId: string; occurrenceStart: string | null }>; sortOrder: number; calendarEventId: string | null; isFavorite: boolean; visibility: "shared" | "private"; isMine: boolean; contentType: string; caption: string; takenAt: string | null; createdAt: string; url: string; thumbnailUrl: string };
 type Album = { id: string; title: string; description: string; startsOn: string | null; endsOn: string | null; coverPhotoId: string | null; coverUrl: string | null; photoCount: number; visibility: "shared" | "private"; isMine: boolean; tripId: string | null; tripTitle?: string | null };
 type EventOption = { id: string; title: string; startsAt: string; seriesOccurrenceStart?: string; recurrence?: { frequency: string } };
 type RecipeOption = { id: string; title: string; category: "recipe" | "place" };
 const MAX_BYTES = 40 * 1024 * 1024;
-const ACCEPTED = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 const MAX_QUEUE_BYTES = 120 * 1024 * 1024;
-
-function photoMime(file: File): string | null {
-  if (ACCEPTED.has(file.type)) return file.type;
-  const extension = file.name.split(".").at(-1)?.toLowerCase();
-  if (extension === "jpg" || extension === "jpeg") return "image/jpeg";
-  if (extension === "png") return "image/png";
-  if (extension === "webp") return "image/webp";
-  if (extension === "heic") return "image/heic";
-  if (extension === "heif") return "image/heif";
-  return null;
-}
 
 export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null }) {
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -31,7 +20,8 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const [files, setFiles] = useState<File[]>([]);
   const uploadIds = useRef(new WeakMap<File, string>());
   const activeXhr = useRef<XMLHttpRequest | null>(null);
-  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; filePercent: number; totalPercent: number; fileIndex: number; completedCount: number; totalFiles: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; filePercent: number; totalPercent: number; fileIndex: number; completedCount: number; totalFiles: number; phase?: "uploading" | "processing" } | null>(null);
+  const [failedPreviews, setFailedPreviews] = useState<Set<File>>(() => new Set());
   const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
   const previewUrls = useMemo(() => files.map((file) => ({ file, url: URL.createObjectURL(file) })), [files]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -123,7 +113,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
     if (!files.length) return;
     setMessage("");
     if (files.length > 5) { setMessage("За один раз можно загрузить не больше пяти фотографий."); return; }
-    if (files.some((candidate) => !photoMime(candidate))) { setMessage("Поддерживаются JPEG, PNG, WebP, HEIC и HEIF."); return; }
+    if (files.some((candidate) => !imageContentType(candidate))) { setMessage("Поддерживаются JPEG, PNG, WebP, HEIC и HEIF."); return; }
     if (files.some((candidate) => candidate.size < 1 || candidate.size > MAX_BYTES) || files.reduce((total, file) => total + file.size, 0) > MAX_QUEUE_BYTES) {
       setMessage("Размер фотографии — до 40 МБ, общий размер очереди — до 120 МБ."); return;
     }
@@ -137,7 +127,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
     let currentId: string | null = null;
     try {
       for (const [fileIndex, currentFile] of files.entries()) {
-        const contentType = photoMime(currentFile);
+        const contentType = imageContentType(currentFile);
         if (!contentType) throw new Error("Формат фотографии не поддерживается.");
         const uploadId = uploadIds.current.get(currentFile) ?? crypto.randomUUID();
         uploadIds.current.set(currentFile, uploadId);
@@ -163,13 +153,14 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
           activeXhr.current = xhr;
           xhr.open("POST", upload.url as string);
           xhr.upload.onprogress = (progress) => {
-            if (progress.lengthComputable) setUploadProgress({ fileName: currentFile.name, filePercent: Math.round(progress.loaded / progress.total * 100), totalPercent: Math.round((completedBytes + currentFile.size * progress.loaded / progress.total) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length });
+            if (progress.lengthComputable) setUploadProgress({ fileName: currentFile.name, filePercent: Math.round(progress.loaded / progress.total * 100), totalPercent: Math.round((completedBytes + currentFile.size * progress.loaded / progress.total) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length, phase: "uploading" });
           };
           xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error("Хранилище не приняло файл. Проверьте CORS bucket."));
           xhr.onerror = () => reject(new Error("Не удалось передать файл в хранилище. Проверьте подключение к сети."));
           xhr.onabort = () => reject(new Error("Загрузка отменена."));
           xhr.send(form);
         });
+        setUploadProgress({ fileName: currentFile.name, filePercent: 100, totalPercent: Math.round((completedBytes + currentFile.size) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length, phase: "processing" });
         const completed = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: uploadId, caption, takenAt: takenAt ? new Date(`${takenAt}T12:00:00`).toISOString() : null }) });
         const result = await completed.json();
         if (!completed.ok) throw new Error(result.error || "Не удалось проверить и сохранить фотографию.");
@@ -196,9 +187,10 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   function chooseFiles(fileList: FileList | null) {
     const selected = Array.from(fileList ?? []);
     if (selected.length > 5) { setFiles([]); setMessage("За один раз можно загрузить не больше пяти фотографий."); return; }
-    if (selected.some((file) => !photoMime(file))) { setFiles([]); setMessage("Выберите изображение JPEG, PNG, WebP, HEIC или HEIF."); return; }
+    if (selected.some((file) => !imageContentType(file))) { setFiles([]); setMessage("Выберите изображение JPEG, PNG, WebP, HEIC или HEIF."); return; }
     if (selected.some((file) => file.size > MAX_BYTES) || selected.reduce((total,file)=>total+file.size,0)>MAX_QUEUE_BYTES) { setFiles([]); setMessage("Размер фотографии — до 40 МБ, общий размер очереди — до 120 МБ."); return; }
     setFiles(selected);
+    setFailedPreviews(new Set());
     setMessage("");
   }
 
@@ -509,7 +501,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
         <div className="flex items-start justify-between gap-3"><div><p className="eyebrow">ДОБАВИТЬ В ИСТОРИЮ</p><h3 className="mt-1 font-serif text-xl">Новая загрузка</h3></div><button type="button" disabled={busy} onClick={() => setShowUploader(false)} aria-label="Закрыть форму загрузки" className="min-h-10 rounded-full px-3 text-[var(--muted)]">Закрыть</button></div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="grid gap-1 text-sm sm:col-span-2">Фотографии · до 5 файлов, JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ каждый<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required onChange={(event) => chooseFiles(event.target.files)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 py-3" /></label>
-          {files.length > 0 && <div className="grid grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-5">{previewUrls.map(({ file, url }, index) => <div key={file.name + file.lastModified + file.size + index} className="overflow-hidden rounded-xl border border-[var(--line)] bg-white"><div className="relative aspect-square bg-[#e9e6dc]">{url ? <Image src={url} alt={"Предпросмотр: " + file.name} width={320} height={320} unoptimized className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">Предпросмотр недоступен</div>}</div><p className="truncate px-2 pt-2 text-[10px]">{file.name}</p><p className="px-2 pb-2 text-[10px] text-[var(--muted)]">{uploadProgress && index < uploadProgress.completedCount ? "Готово" : uploadProgress?.fileIndex === index ? uploadProgress.filePercent + "% · загружается" : "В очереди"}</p></div>)}</div>}
+          {files.length > 0 && <div className="grid grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-5">{previewUrls.map(({ file, url }, index) => <div key={file.name + file.lastModified + file.size + index} className="overflow-hidden rounded-xl border border-[var(--line)] bg-white"><div className="relative aspect-square bg-[#e9e6dc]">{url && !failedPreviews.has(file) ? <Image src={url} alt={"Предпросмотр: " + file.name} width={320} height={320} unoptimized onError={() => setFailedPreviews((current) => new Set(current).add(file))} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--muted)]">{imageContentType(file)?.startsWith("image/he") ? "Предпросмотр будет доступен после обработки" : "Предпросмотр недоступен"}</div>}</div><p className="truncate px-2 pt-2 text-[10px]">{file.name}</p><p className="px-2 pb-2 text-[10px] text-[var(--muted)]">{uploadProgress && index < uploadProgress.completedCount ? "Готово" : uploadProgress?.fileIndex === index ? uploadProgress.phase === "processing" ? "Обрабатывается…" : uploadProgress.filePercent + "% · загружается" : "В очереди"}</p></div>)}</div>}
           {files.length > 0 && <p className="text-xs text-[var(--muted)] sm:col-span-2">Выбрано: {files.length} · общий предел 120 МБ. Успешные снимки сохранятся, а оставшиеся можно отправить повторно.</p>}
           <label className="grid gap-1 text-sm">Доступ<select disabled={Boolean(albumId)} value={visibility} onChange={(event) => { const next = event.target.value as "private" | "shared"; setVisibility(next); if (albumId && albums.find((album) => album.id === albumId)?.visibility !== next) setAlbumId(""); }} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="private">Личное · только для меня</option><option value="shared">Общее · видно партнёру</option></select></label>
           <label className="grid gap-1 text-sm">Альбом<select value={albumId} onChange={(event) => { const id = event.target.value; setAlbumId(id); const album = albums.find((item) => item.id === id); if (album) setVisibility(album.visibility); }} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Без альбома</option>{uploadAlbums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}</select></label>
@@ -518,8 +510,8 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
           <label className="grid gap-1 text-sm sm:col-span-2">Связать с местом или рецептом<select value={recipeEntryId} onChange={(event) => setRecipeEntryId(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Не связывать</option>{recipes.map((recipe) => <option key={recipe.id} value={recipe.id}>{recipe.category === "place" ? "Место" : "Рецепт"}: {recipe.title}</option>)}</select></label>
           <label className="grid gap-1 text-sm sm:col-span-2">Событие календаря<select value={calendarEventId ? calendarEventId + "|" + occurrenceStart : ""} onChange={(event) => chooseCalendarEvent(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Не связывать</option>{eventOptions.map((event) => <option key={event.value} value={event.value}>{event.title} · {new Date(event.startsAt).toLocaleDateString("ru-RU")}{event.seriesOccurrenceStart ? " · повторение" : ""}</option>)}</select></label>
         </div>
-        {uploadProgress && <div className="mt-4 rounded-xl bg-white p-3"><div className="flex justify-between gap-3 text-xs"><span className="truncate">{uploadProgress.fileName}</span><span>{uploadProgress.totalPercent}% всего</span></div><progress aria-label="Общий прогресс загрузки" max={100} value={uploadProgress.totalPercent} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
-        <div className="mt-4 flex flex-wrap gap-2"><button data-button-variant="primary" disabled={busy || !files.length} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Загружаем…" : files.length > 1 ? "Загрузить фотографии" : "Загрузить фотографию"}</button>{activeUploadId && <button type="button" onClick={cancelUpload} className="min-h-11 rounded-xl border border-[var(--color-error)]/40 px-4 text-sm text-[var(--color-error)]">Отменить текущую загрузку</button>}</div>
+        {uploadProgress && <div className="mt-4 rounded-xl bg-white p-3"><div className="flex justify-between gap-3 text-xs"><span className="truncate">{uploadProgress.phase === "processing" ? "Проверяем и сохраняем " : "Загружаем "}{uploadProgress.fileName}</span><span>{uploadProgress.totalPercent}% всего</span></div><progress aria-label="Общий прогресс загрузки" max={100} value={uploadProgress.totalPercent} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
+        <div className="mt-4 flex flex-wrap gap-2"><button data-button-variant="primary" disabled={busy || !files.length} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Загружаем…" : message && files.length ? "Повторить загрузку оставшихся" : files.length > 1 ? "Загрузить фотографии" : "Загрузить фотографию"}</button>{activeUploadId && <button type="button" onClick={cancelUpload} className="min-h-11 rounded-xl border border-[var(--color-error)]/40 px-4 text-sm text-[var(--color-error)]">Отменить текущую загрузку</button>}</div>
       </form>}
 
       {message && <p role="status" className="mb-4 rounded-xl bg-[#f4eee8] px-4 py-3 text-sm text-[var(--forest)]">{message}</p>}

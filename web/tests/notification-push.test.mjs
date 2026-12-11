@@ -66,6 +66,22 @@ test("scheduled push uses every reminder offset for every expanded recurrence in
   assert.deepEqual(deliveries.map((item) => item.kind), ["event", "event", "event", "event"]);
 });
 
+test("automatic birthdays and relationship dates respect each user's notification toggles and IANA zone", () => {
+  const input = {
+    now: new Date("2026-12-10T12:00:00.000Z"),
+    settings: { ...quietHours, birthdaysEnabled: true, anniversariesEnabled: true, eventsEnabled: true, travelEnabled: true, tasksEnabled: true },
+    automaticEvents: [
+      { id: "auto-birthday-user-2026-12-11", category: "birthday", startsAt: "2026-12-11T00:00:00.000Z" },
+      { id: "auto-date-date-2026-12-11", category: "relationship", startsAt: "2026-12-11T00:00:00.000Z" },
+    ],
+  };
+  const enabled = buildNotificationDeliveryCandidates(input);
+  assert.equal(enabled.length, 2);
+  assert.ok(enabled.every((delivery) => delivery.scheduledAt === "2026-12-11T14:00:00.000Z"), "all-day reminders are scheduled for 09:00 in the configured New York zone");
+  const disabled = buildNotificationDeliveryCandidates({ ...input, settings: { ...input.settings, birthdaysEnabled: false, anniversariesEnabled: false } });
+  assert.deepEqual(disabled, []);
+});
+
 test("local scheduling preserves time zones, quiet windows, and resolves a daylight-saving gap", () => {
   assert.equal(localDateTimeToInstant("2026-03-08", "02:30", "America/New_York")?.toISOString(), "2026-03-08T07:00:00.000Z");
   assert.equal(deferDuringQuietHours("2026-12-11T03:00:00.000Z", quietHours)?.toISOString(), "2026-12-11T13:00:00.000Z");

@@ -21,7 +21,8 @@ export async function GET() {
     const personalEvents = await db.query(`SELECT id, owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day,
         location, url, recurrence, reminders, time_zone, visibility
       FROM calendar_events
-      WHERE starts_at < $2::timestamptz AND (COALESCE(ends_at, starts_at) >= $1::timestamptz
+      WHERE starts_at < $2::timestamptz AND ((all_day AND COALESCE(ends_at, starts_at) >= date_trunc('day', $1::timestamptz))
+        OR COALESCE(ends_at, starts_at) >= $1::timestamptz
         OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
       ORDER BY starts_at LIMIT 500`, [now, rangeEnd]);
     const exceptions = personalEvents.rows.length

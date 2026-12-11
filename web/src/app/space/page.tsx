@@ -12,6 +12,8 @@ import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
 import NotificationCenter from "@/app/space/notification-center";
 import AppDialog from "@/components/app-dialog";
+import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
+import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
 
 const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
@@ -79,6 +81,10 @@ export default function Home() {
   const [profileMessage, setProfileMessage] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [selectedAvatarFile, setSelectedAvatarFile] = useState<File | null>(null);
+  const [avatarProgress, setAvatarProgress] = useState(0);
+  const [avatarStage, setAvatarStage] = useState<"uploading" | "processing" | null>(null);
   const [avatarMessage, setAvatarMessage] = useState("");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -264,6 +270,7 @@ export default function Home() {
       setProfileGender(result.profile.gender ?? "");
       setProfileCity(result.profile.city ?? "");
       setMembers((current) => current.map((member) => member.user_id === profileId ? { ...member, display_name: result.profile.displayName } : member));
+      notifyCalendarDataUpdated();
       setProfileMessage("Имя сохранено.");
     } catch (error) {
       setProfileMessage(error instanceof Error ? error.message : "Не удалось сохранить имя.");
@@ -274,26 +281,42 @@ export default function Home() {
 
   async function handleAvatarChange(file: File | undefined) {
     if (!file) return;
+    setSelectedAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
+    await uploadAvatarFile(file);
+  }
+
+  async function uploadAvatarFile(file: File) {
+    const contentType = imageContentType(file);
+    if (!contentType || file.size < 1 || file.size > 40 * 1024 * 1024) {
+      setAvatarMessage("Выберите JPEG, PNG, WebP, HEIC или HEIF размером до 40 МБ.");
+      return;
+    }
     setUploadingAvatar(true);
     setAvatarMessage("");
+    setAvatarProgress(0);
+    setAvatarStage("uploading");
+    let uploadId: string | null = null;
     try {
-      const start = await fetch("/api/profile/avatar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "upload", contentType: file.type }) });
+      const start = await fetch("/api/profile/avatar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "upload", contentType }) });
       const upload = await start.json();
       if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку.");
-      const form = new FormData();
-      for (const [key, value] of Object.entries(upload.fields as Record<string, string>)) form.append(key, value);
-      form.append("file", file);
-      const stored = await fetch(upload.url as string, { method: "POST", body: form });
-      if (!stored.ok) throw new Error("Хранилище не приняло файл. Проверьте CORS bucket.");
+      uploadId = upload.id as string;
+      await uploadPresignedImage(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setAvatarProgress });
+      setAvatarStage("processing");
       const complete = await fetch("/api/profile/avatar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: upload.id }) });
       const result = await complete.json();
       if (!complete.ok) throw new Error(result.error || "Не удалось сохранить фото.");
       setProfileAvatar(`${result.avatarUrl}?v=${Date.now()}`);
+      setAvatarPreview(null);
+      setSelectedAvatarFile(null);
+      setAvatarProgress(100);
       setMembers((current) => current.map((member) => member.user_id === profileId ? { ...member, avatar_url: `${result.avatarUrl}?userId=${encodeURIComponent(profileId)}&v=${Date.now()}` } : member));
       setAvatarMessage("Фото профиля обновлено.");
     } catch (error) {
+      if (uploadId) await fetch("/api/profile/avatar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "cancel", id: uploadId }) }).catch(() => undefined);
       setAvatarMessage(error instanceof Error ? error.message : "Не удалось обновить фото профиля.");
-    } finally { setUploadingAvatar(false); }
+    } finally { setUploadingAvatar(false); setAvatarStage(null); }
   }
 
   async function handleAvatarRemove() {
@@ -304,6 +327,8 @@ export default function Home() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось удалить фото профиля.");
       setProfileAvatar(null);
+      setAvatarPreview(null);
+      setSelectedAvatarFile(null);
       setMembers((current) => current.map((member) => member.user_id === profileId ? { ...member, avatar_url: null } : member));
       setAvatarMessage("Фото профиля удалено.");
     } catch (error) {
@@ -447,8 +472,11 @@ export default function Home() {
     void refresh();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 60000);
     window.addEventListener("focus", refresh);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+    window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh); };
   }, [checkingAuth, couple?.id]);
+
+  useEffect(() => () => { if (avatarPreview?.startsWith("blob:")) URL.revokeObjectURL(avatarPreview); }, [avatarPreview]);
 
   if (checkingAuth) {
     return (
@@ -586,7 +614,7 @@ export default function Home() {
 
               {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
                 <p className="eyebrow">ОСНОВНОЕ</p>
-                {profileAvatar ? <Image unoptimized width={76} height={76} src={profileAvatar} alt="Ваше фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
+                {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
                 <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
                 <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
                 <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
@@ -594,7 +622,9 @@ export default function Home() {
                 <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
                 <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
                 {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
-                <label className="grid gap-1 text-sm">Фото профиля (JPEG, PNG или WebP, до 10 МБ)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3" /></label>
+                <label className="grid gap-1 text-sm">Фото профиля · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3" /></label>
+                {selectedAvatarFile && avatarStage && <div className="rounded-xl bg-[var(--ivory)] p-3 text-sm" role="status">{avatarStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${avatarProgress}%`}<progress aria-label="Прогресс загрузки фото профиля" max={100} value={avatarStage === "processing" ? 100 : avatarProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
+                {selectedAvatarFile && !uploadingAvatar && avatarMessage && <button type="button" onClick={() => void uploadAvatarFile(selectedAvatarFile)} className="justify-self-start rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Повторить загрузку фото</button>}
                 {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[var(--color-error)] underline">Удалить фото профиля</button>}
                 {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
                 <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>

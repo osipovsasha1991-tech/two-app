@@ -21,8 +21,8 @@ export type ImageVariant = "thumbnail" | "full";
 
 export interface ObjectStorageAdapter {
   isConfigured(): boolean;
-  createImageUpload(key: string, contentType: ImageInputType): Promise<{ url: string; fields: Record<string, string> } | null>;
-  validateAndPromoteImage(sourceKey: string, destinationKey: string): Promise<{ size: number; contentType: ImageType; thumbnailKey: string | null; takenAt: string | null } | null>;
+  createImageUpload(key: string, contentType: ImageInputType, maxBytes?: number): Promise<{ url: string; fields: Record<string, string> } | null>;
+  validateAndPromoteImage(sourceKey: string, destinationKey: string, maxBytes?: number): Promise<{ size: number; contentType: ImageType; thumbnailKey: string | null; takenAt: string | null } | null>;
   deleteStoredImage(key: string): Promise<void>;
   createPrivateImageUrl(key: string, expiresIn?: number, download?: boolean): Promise<string | null>;
 }
@@ -68,17 +68,17 @@ export function isObjectStorageConfigured(): boolean {
   return Boolean(getObjectStorageConfig());
 }
 
-export async function createImageUpload(key: string, contentType: ImageInputType) {
+export async function createImageUpload(key: string, contentType: ImageInputType, maxBytes = MAX_IMAGE_BYTES) {
   const config = getObjectStorageConfig();
   const s3 = getClient();
-  if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
+  if (!config || !s3 || !assertAllowedStagingObjectKey(key) || !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_IMAGE_BYTES) return null;
   const post = await createPresignedPost(s3, {
     Bucket: config.bucket,
     Key: key,
     Expires: MAX_UPLOAD_SECONDS,
     Fields: { "Content-Type": contentType },
     Conditions: [
-      ["content-length-range", 1, MAX_IMAGE_BYTES],
+      ["content-length-range", 1, maxBytes],
       ["eq", "$Content-Type", contentType],
       ["eq", "$key", key],
     ],
@@ -101,45 +101,56 @@ async function readCappedBody(body: AsyncIterable<Uint8Array>, maxBytes: number)
   return Buffer.concat(chunks, total);
 }
 
+async function imageStage<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+  try { return await operation(); }
+  catch (cause) {
+    const error = new Error("Image processing stage failed.", { cause });
+    error.name = "ImagePipelineError";
+    Object.assign(error, { imageStage: stage });
+    throw error;
+  }
+}
+
 /** Read a bounded, ETag-pinned staging snapshot, fully decode and re-encode it, then store only normalized bytes. */
-export async function validateAndPromoteImage(sourceKey: string, destinationKey: string) {
+export async function validateAndPromoteImage(sourceKey: string, destinationKey: string, maxBytes = MAX_IMAGE_BYTES) {
   const config = getObjectStorageConfig();
   const s3 = getClient();
-  if (!config || !s3 || !assertAllowedStagingObjectKey(sourceKey) || !assertAllowedStagingObjectKey(destinationKey)) return null;
-  const head = await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: sourceKey }));
+  if (!config || !s3 || !assertAllowedStagingObjectKey(sourceKey) || !assertAllowedStagingObjectKey(destinationKey)
+      || !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_IMAGE_BYTES) return null;
+  const head = await imageStage("read_source_head", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: sourceKey })));
   const size = Number(head.ContentLength ?? 0);
   const declaredType = head.ContentType ?? "";
   const etag = head.ETag;
-  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_IMAGE_BYTES || !ALLOWED_IMAGE_TYPES.has(declaredType) || !etag) return null;
+  if (!Number.isSafeInteger(size) || size < 1 || size > maxBytes || !ALLOWED_IMAGE_TYPES.has(declaredType) || !etag) return null;
 
-  const object = await s3.send(new GetObjectCommand({
+  const object = await imageStage("read_source_object", () => s3.send(new GetObjectCommand({
     Bucket: config.bucket,
     Key: sourceKey,
-    Range: `bytes=0-${MAX_IMAGE_BYTES - 1}`,
+    Range: `bytes=0-${maxBytes - 1}`,
     IfMatch: etag,
-  }));
+  })));
   const fullSize = object.ContentRange?.match(/\/(\d+)$/u)?.[1];
-  if (Number(object.ContentLength ?? 0) > MAX_IMAGE_BYTES || (fullSize && Number(fullSize) !== size)) return null;
+  if (Number(object.ContentLength ?? 0) > maxBytes || (fullSize && Number(fullSize) !== size)) return null;
   if (!object.Body) return null;
-  const input = await readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_IMAGE_BYTES);
+  const input = await imageStage("read_source_object", () => readCappedBody(object.Body as AsyncIterable<Uint8Array>, maxBytes));
   if (!input || input.length !== size) return null;
 
   const contentType = declaredType as ImageInputType;
-  const normalized = await normalizeImageBuffer(input, contentType);
+  const normalized = await imageStage("normalize_image", () => normalizeImageBuffer(input, contentType));
   if (!normalized) return null;
   const destinationMatch = /^couples\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/iu.exec(destinationKey);
   const thumbnailKey = destinationMatch ? `couples/${destinationMatch[1]}/thumbnails/${destinationMatch[2]}.webp` : null;
   if (thumbnailKey && !assertAllowedStagingObjectKey(thumbnailKey)) return null;
-  const thumbnail = thumbnailKey ? await sharp(normalized.body, { failOn: "error", limitInputPixels: 50_000_000, sequentialRead: true })
+  const thumbnail = thumbnailKey ? await imageStage("create_thumbnail", () => sharp(normalized.body, { failOn: "error", limitInputPixels: 50_000_000, sequentialRead: true })
     .rotate().resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true })
-    .webp({ quality: 78, effort: 4 }).toBuffer() : null;
+    .webp({ quality: 78, effort: 4 }).toBuffer()) : null;
   if (thumbnail && (!thumbnail.length || thumbnail.length > 1024 * 1024)) return null;
-  await s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: destinationKey, Body: normalized.body,
-    ContentLength: normalized.body.length, ContentType: normalized.contentType, CacheControl: "private, no-store" }));
-  if (thumbnailKey && thumbnail) await s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: thumbnailKey, Body: thumbnail,
-    ContentLength: thumbnail.length, ContentType: "image/webp", CacheControl: "private, no-store" }));
-  const verifiedFull = await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: destinationKey }));
-  const verifiedThumbnail = thumbnailKey ? await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: thumbnailKey })) : null;
+  await imageStage("store_image", () => s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: destinationKey, Body: normalized.body,
+    ContentLength: normalized.body.length, ContentType: normalized.contentType, CacheControl: "private, no-store" })));
+  if (thumbnailKey && thumbnail) await imageStage("store_image", () => s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: thumbnailKey, Body: thumbnail,
+    ContentLength: thumbnail.length, ContentType: "image/webp", CacheControl: "private, no-store" })));
+  const verifiedFull = await imageStage("verify_stored_image", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: destinationKey })));
+  const verifiedThumbnail = thumbnailKey ? await imageStage("verify_stored_image", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: thumbnailKey }))) : null;
   if (Number(verifiedFull.ContentLength) !== normalized.body.length || verifiedFull.ContentType !== normalized.contentType ||
       (thumbnailKey && (!verifiedThumbnail || Number(verifiedThumbnail.ContentLength) !== thumbnail?.length || verifiedThumbnail.ContentType !== "image/webp"))) {
     throw new Error("Normalized image storage verification failed.");

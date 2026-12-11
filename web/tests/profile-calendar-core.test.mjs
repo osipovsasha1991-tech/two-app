@@ -169,3 +169,38 @@ test("automatic birthdays and relationship milestones are dynamic, unique, and c
   assert.equal(events.some((event) => event.id.includes("rel-secret")), false, "hidden intimate dates are excluded from the calendar");
   assert.equal(new Set(events.map((event) => event.id)).size, events.length, "generated events have stable unique identifiers");
 });
+
+test("custom memories recur yearly, update from current source data, and include all-day dates for the rest of today", () => {
+  const rangeStart = "2026-06-15T17:30:00.000Z";
+  const rangeEnd = "2027-06-16T00:00:00.000Z";
+  const source = {
+    birthdays: [{ user_id: "birthday-user", display_name: "Аня", birthday: "1990-06-15" }],
+    children: [{ id: "child-1", display_name: "Миша", birthday: "2018-02-28" }],
+    relationshipDates: [
+      { id: "custom-1", kind: "custom", title: "Наш переезд", event_date: "2020-06-15", show_in_calendar: true, show_on_home: true },
+      { id: "hidden", kind: "custom", title: "Личная дата", event_date: "2020-06-15", show_in_calendar: false, show_on_home: false, sensitive: true },
+    ],
+  };
+  const events = buildAutomaticCalendarEvents(source, rangeStart, rangeEnd, "home");
+  assert.ok(events.some((event) => event.id === "auto-birthday-birthday-user-2026-06-15"));
+  assert.ok(events.some((event) => event.id === "auto-date-custom-1-2026-06-15" && event.title === "Наш переезд"));
+  assert.ok(events.some((event) => event.id === "auto-date-custom-1-2027-06-15"));
+  assert.ok(events.some((event) => event.id === "auto-birthday-child-1-2027-02-28"));
+  assert.equal(events.some((event) => event.id.includes("hidden")), false);
+  assert.equal(new Set(events.map((event) => event.id)).size, events.length);
+
+  const changed = buildAutomaticCalendarEvents({ ...source, relationshipDates: [{ ...source.relationshipDates[0], event_date: "2020-07-01" }] }, "2026-06-15T00:00:00.000Z", "2026-07-02T00:00:00.000Z", "home");
+  assert.ok(changed.some((event) => event.id === "auto-date-custom-1-2026-07-01"));
+  assert.equal(changed.some((event) => event.id === "auto-date-custom-1-2026-06-15"), false);
+
+  const expandedToday = expandCalendarEvents(events, rangeStart, rangeEnd);
+  assert.ok(expandedToday.some((event) => event.id === "auto-date-custom-1-2026-06-15"));
+});
+
+test("all-day calendar entries remain visible for the rest of their selected date", () => {
+  const [event] = expandCalendarEvents([{
+    id: "all-day-today", startsAt: "2026-06-15T00:00:00.000Z", endsAt: null, allDay: true,
+    recurrence: { frequency: "none", interval: 1 }, exceptions: [], reminders: [],
+  }], "2026-06-15T17:30:00.000Z", "2026-06-16T00:00:00.000Z");
+  assert.equal(event?.occurrenceStart, "2026-06-15T00:00:00.000Z");
+});

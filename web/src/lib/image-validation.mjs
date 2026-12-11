@@ -14,6 +14,7 @@ const rasterFormats = new Map([
 ]);
 const heifTypes = new Set(["image/heic", "image/heif"]);
 const heifBrands = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"]);
+const heifLogPrefixes = new Set(["Could not create HEIF context", "Could not parse HEIF file", "Error loading image ids", "No images found", "Could not get image data for id", "Decoding image failed"]);
 const heif = heifModule.default ?? heifModule;
 
 // libheif-js can allocate a large RGBA surface. Serialize HEIF work per process so
@@ -72,38 +73,69 @@ async function extractCaptureDate(exif) {
   return null;
 }
 
+function decodeHeifWithoutVendorLogs(input) {
+  // libheif-js logs parse failures with internal handles and decoder messages.
+  // Its decode() call is synchronous; filter only its known log prefixes during
+  // that call so unrelated application logs are left untouched.
+  const originalLog = console.log;
+  console.log = (...args) => {
+    if (typeof args[0] === "string" && heifLogPrefixes.has(args[0])) return;
+    originalLog(...args);
+  };
+  const decoder = new heif.HeifDecoder();
+  try { return { decoder, images: decoder.decode(input) }; }
+  finally { console.log = originalLog; }
+}
+
+function releaseHeifDecode({ decoder, images }) {
+  if (Array.isArray(images)) for (const image of images) image?.free?.();
+  if (decoder?.decoder) {
+    heif.heif_context_free(decoder.decoder);
+    decoder.decoder = null;
+  }
+}
+
 function displayHeif(image, width, height) {
-  return new Promise((resolve, reject) => {
-    const data = new Uint8ClampedArray(width * height * 4);
-    try {
-      image.display({ data, width, height }, (result) => {
-        if (!result?.data || result.width !== width || result.height !== height) {
-          reject(new Error("HEIF decode failed"));
-          return;
-        }
-        resolve(Buffer.from(result.data.buffer, result.data.byteOffset, result.data.byteLength));
-      });
-    } catch {
-      reject(new Error("HEIF decode failed"));
-    }
-  });
+  const result = heif.heif_js_decode_image2(
+    image.handle, heif.heif_colorspace.heif_colorspace_RGB, heif.heif_chroma.heif_chroma_interleaved_RGBA,
+  );
+  if (!result) throw new Error("HEIF decode failed");
+  if (result.code || !Array.isArray(result.channels)) {
+    if (result.image) heif.heif_image_release(result.image);
+    throw new Error("HEIF decode failed");
+  }
+  const channel = result.channels.find((item) => item.id === heif.heif_channel.heif_channel_interleaved);
+  if (!channel || channel.width !== width || channel.height !== height || !channel.data || channel.stride < width * 4) {
+    if (result.image) heif.heif_image_release(result.image);
+    throw new Error("HEIF decode failed");
+  }
+  const data = new Uint8Array(width * height * 4);
+  try {
+    if (channel.stride === width * 4) data.set(channel.data);
+    else for (let row = 0; row < height; row += 1) data.set(channel.data.subarray(row * channel.stride, row * channel.stride + width * 4), row * width * 4);
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  } finally {
+    if (result.image) heif.heif_image_release(result.image);
+  }
 }
 
 async function normalizeHeif(input, metadata) {
   if (!hasHeifFileType(input) || metadata.format !== "heif" || !validDimensions(metadata.width, metadata.height) || (metadata.pages ?? 1) !== 1) return null;
-  const decoder = new heif.HeifDecoder();
-  const images = decoder.decode(input);
-  if (!Array.isArray(images) || images.length !== 1) return null;
-  const image = images[0];
-  const width = image.get_width();
-  const height = image.get_height();
-  if (!validDimensions(width, height)) return null;
-  const pixels = await displayHeif(image, width, height);
-  const body = await sharp(pixels, { raw: { width, height, channels: 4 }, limitInputPixels: MAX_IMAGE_PIXELS, sequentialRead: true })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toBuffer();
-  if (body.length < 1 || body.length > MAX_NORMALIZED_IMAGE_BYTES) return null;
-  return { body, contentType: "image/jpeg", takenAt: await extractCaptureDate(metadata.exif) };
+  const decoded = decodeHeifWithoutVendorLogs(input);
+  try {
+    const images = decoded.images;
+    if (!Array.isArray(images) || images.length !== 1) return null;
+    const image = images[0];
+    const width = image.get_width();
+    const height = image.get_height();
+    if (!validDimensions(width, height)) return null;
+    const pixels = displayHeif(image, width, height);
+    const body = await sharp(pixels, { raw: { width, height, channels: 4 }, limitInputPixels: MAX_IMAGE_PIXELS, sequentialRead: true })
+      .jpeg({ quality: 88, mozjpeg: true })
+      .toBuffer();
+    if (body.length < 1 || body.length > MAX_NORMALIZED_IMAGE_BYTES) return null;
+    return { body, contentType: "image/jpeg", takenAt: await extractCaptureDate(metadata.exif) };
+  } finally { releaseHeifDecode(decoded); }
 }
 
 /**

@@ -12,6 +12,10 @@ const photoView = await readFile(new URL("../src/app/api/couples/photos/[id]/rou
 const albumsApi = await readFile(new URL("../src/app/api/couples/albums/route.ts", import.meta.url), "utf8");
 const calendarApi = await readFile(new URL("../src/app/api/calendar/events/route.ts", import.meta.url), "utf8");
 const storage = await readFile(new URL("../src/lib/object-storage.ts", import.meta.url), "utf8");
+const avatarApi = await readFile(new URL("../src/app/api/profile/avatar/route.ts", import.meta.url), "utf8");
+const wishlistImageApi = await readFile(new URL("../src/app/api/profile/wishlist/image/route.ts", import.meta.url), "utf8");
+const profileUi = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
+const profilePanelsUi = await readFile(new URL("../src/app/space/profile-panels.tsx", import.meta.url), "utf8");
 const migration = await readFile(new URL("../database/migrations/2026120917_memories_privacy_media.sql", import.meta.url), "utf8");
 const schema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
 const schemaChecker = await readFile(new URL("../scripts/check-schema.mjs", import.meta.url), "utf8");
@@ -65,8 +69,46 @@ test("corrupt, mismatched and oversized image input is rejected", async () => {
   assert.equal(await normalizeImageBuffer(Buffer.alloc(MAX_IMAGE_BYTES + 1), "image/jpeg"), null);
 });
 
+test("HEIF decoder failures do not print parser messages or image internals to the console", async () => {
+  const originalLog = console.log;
+  const observed = [];
+  console.log = (...args) => observed.push(args);
+  try { await decodeFixture("broken-truncated.heic", "image/heic"); }
+  finally { console.log = originalLog; }
+  assert.deepEqual(observed, []);
+});
+
+test("JPEG, JPG, PNG and WebP content is decoded and re-encoded as the declared raster format", async () => {
+  const source = sharp({ create: { width: 96, height: 64, channels: 3, background: { r: 74, g: 116, b: 88 } } });
+  const fixtures = [
+    ["image/jpeg", await source.clone().jpeg().toBuffer(), "jpeg"],
+    ["image/png", await source.clone().png().toBuffer(), "png"],
+    ["image/webp", await source.clone().webp().toBuffer(), "webp"],
+  ];
+  for (const [mime, bytes, format] of fixtures) {
+    const result = await normalizeImageBuffer(bytes, mime);
+    assert.ok(result, `${mime} should normalize`);
+    assert.equal(result.contentType, mime);
+    assert.equal((await sharp(result.body).metadata()).format, format);
+  }
+  assert.equal(await normalizeImageBuffer(fixtures[0][1], "image/png"), null, "declared MIME cannot override actual JPEG content");
+});
+
 test("HEIF decoder is externalized for native Node loading in Next server bundles", () => {
   assert.match(nextConfig, /serverExternalPackages:\s*\[\s*["']libheif-js["']\s*,\s*["']exifr["']\s*\]/u);
+});
+
+test("profile and wishlist uploads share the verified HEIC-aware pipeline and report safe request diagnostics", () => {
+  assert.match(profileUi, /imageContentType, uploadPresignedImage/u);
+  assert.match(profileUi, /image\/heic,image\/heif,[.]heic,[.]heif/u);
+  assert.match(profilePanelsUi, /imageContentType, uploadPresignedImage/u);
+  assert.match(profilePanelsUi, /image\/heic,image\/heif,[.]heic,[.]heif/u);
+  assert.match(avatarApi, /validateAndPromoteImage\(pendingKey, objectKey, MAX_IMAGE_BYTES\)/u);
+  assert.match(wishlistImageApi, /validateAndPromoteImage\(pendingKey, objectKey, MAX_IMAGE_BYTES\)/u);
+  for (const route of [photoApi, avatarApi, wishlistImageApi]) {
+    assert.match(route, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
+    assert.doesNotMatch(route, /console\.error\([^\n]*error\b/u);
+  }
 });
 
 test("memory migration is additive, repeatable and synchronized with schema.sql", () => {
@@ -121,6 +163,8 @@ test("memories UI exposes separate tabs, privacy controls, upload states and a v
   }
   assert.match(photoUi, /thumbnailUrl/u);
   assert.match(photoUi, /aria-label="Общий прогресс загрузки"/u);
+  assert.match(photoUi, /Повторить загрузку оставшихся/u);
+  assert.match(photoUi, /Обрабатывается/u);
   assert.match(photoUi, /Свайпните для переключения/u);
   assert.match(photoUi, /Доступ партнёру можно дать отдельно/u);
   assert.doesNotMatch(photoUi, /10 МБ каждый/u);

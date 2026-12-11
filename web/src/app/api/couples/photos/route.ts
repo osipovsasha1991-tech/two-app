@@ -8,6 +8,7 @@ import { readBoundedJson } from "@/lib/request-input.mjs";
 import { enqueueObjectDeletions, processObjectDeletionQueue } from "@/lib/storage-cleanup";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { expandCalendarEvents } from "@/lib/calendar-core.mjs";
+import { diagnoseImageFailure, imageFailureMessage } from "@/lib/image-diagnostics.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", "Vary": "Cookie" };
@@ -126,6 +127,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const requestId = randomUUID();
+  let failureStage = "request_validation";
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers: noStore });
   try {
     const user = await getCurrentUser();
@@ -139,6 +142,7 @@ export async function POST(request: Request) {
     const input = body as Record<string, unknown>;
 
     if (input.action === "upload") {
+      failureStage = "create_upload";
       if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются JPEG, PNG, WebP, HEIC и HEIF." }, { status: 400, headers: noStore });
       const visibility = input.visibility === "shared" ? "shared" : input.visibility === "private" || input.visibility === undefined ? "private" : null;
       if (!visibility) return NextResponse.json({ error: "Выберите доступ к фотографии." }, { status: 400, headers: noStore });
@@ -152,10 +156,13 @@ export async function POST(request: Request) {
       if (input.id !== undefined && !isUuid(input.id)) return NextResponse.json({ error: "Идентификатор загрузки некорректен." }, { status: 400, headers: noStore });
       const id = typeof input.id === "string" ? input.id : randomUUID();
       const pendingKey = `pending/couples/${coupleId}/${id}`;
+      failureStage = "database_connect";
       const client = await db.connect();
       let destroy = false;
       try {
+        failureStage = "begin_transaction";
         await client.query("BEGIN");
+        failureStage = "verify_upload_context";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
         const membership = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
@@ -202,13 +209,16 @@ export async function POST(request: Request) {
           }
         }
         if (!existingUpload.rowCount) {
+        failureStage = "persist_metadata";
         await client.query(`INSERT INTO couple_photo_uploads (id,couple_id,user_id,pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,NOW()+INTERVAL '15 minutes')`,
         [id,coupleId,user.id,pendingKey,input.contentType,visibility,albumId,entryId,calendarEventId,occurrenceStart]);
         await enqueueObjectDeletions(client, [pendingKey], 15 * 60);
         }
+        failureStage = "create_upload";
         const post = await objectStorage.createImageUpload(pendingKey, input.contentType);
         if (!post) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Хранилище фотографий недоступно." }, { status: 503, headers: noStore }); }
+        failureStage = "commit_metadata";
         await client.query("COMMIT");
         return NextResponse.json({ id, url: post.url, fields: post.fields, maxBytes: MAX_UPLOAD_BYTES, visibility }, { headers: noStore });
       } catch (error) {
@@ -234,6 +244,7 @@ export async function POST(request: Request) {
     }
 
     if (input.action === "complete") {
+      failureStage = "read_pending_object";
       if (!isUuid(input.id)) return NextResponse.json({ error: "Загрузка не найдена." }, { status: 400, headers: noStore });
       const caption = typeof input.caption === "string" ? input.caption.trim() : "";
       if (caption.length > 500) return NextResponse.json({ error: "Подпись не должна превышать 500 символов." }, { status: 400, headers: noStore });
@@ -243,6 +254,7 @@ export async function POST(request: Request) {
         takenAt = new Date(input.takenAt);
       }
       const objectKey = `couples/${coupleId}/${input.id}`;
+      failureStage = "database_connect";
       const client = await db.connect();
       let destroy = false;
       let promotionAttempted = false;
@@ -250,7 +262,9 @@ export async function POST(request: Request) {
       let pendingKey = "";
       let thumbnailKey: string | null = null;
       try {
+        failureStage = "begin_transaction";
         await client.query("BEGIN");
+        failureStage = "read_pending_object";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         const member = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1 FOR UPDATE", [user.id]);
         if (member.rows[0]?.couple_id !== coupleId) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
@@ -273,6 +287,7 @@ export async function POST(request: Request) {
         }
         thumbnailKey = `couples/${coupleId}/thumbnails/${input.id}.webp`;
         promotionAttempted = true;
+        failureStage = "decode_image";
         const image = await objectStorage.validateAndPromoteImage(pendingKey, objectKey);
         if (!image || !image.thumbnailKey) {
           await client.query("ROLLBACK");
@@ -280,6 +295,7 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: "Файл не прошёл проверку типа или размера." }, { status: 400, headers: noStore });
         }
         if (image.thumbnailKey !== thumbnailKey) throw new Error("Normalized thumbnail path did not match the requested photo.");
+        failureStage = "persist_metadata";
         const effectiveTakenAt = takenAt ?? (image.takenAt ? new Date(image.takenAt) : null);
         await client.query(`INSERT INTO couple_photos (id,couple_id,entry_id,calendar_event_id,object_key,thumbnail_key,content_type,byte_size,caption,taken_at,created_by,owner_user_id,visibility)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12)`,
@@ -290,6 +306,7 @@ export async function POST(request: Request) {
           VALUES ($1,$2,$3,$4::timestamptz,$5) ON CONFLICT DO NOTHING`, [coupleId,input.id,metadata.calendar_event_id,metadata.occurrence_start,user.id]);
         await client.query("DELETE FROM couple_photo_uploads WHERE id=$1", [input.id]);
         commitAttempted = true;
+        failureStage = "commit_metadata";
         await client.query("COMMIT");
       } catch (error) {
         try { await client.query("ROLLBACK"); } catch { destroy = true; }
@@ -304,9 +321,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, id: input.id }, { status: 201, headers: noStore });
     }
     return NextResponse.json({ error: "Неизвестное действие." }, { status: 400, headers: noStore });
-  } catch {
-    console.error("Couple photo operation failed.");
-    return NextResponse.json({ error: "Не удалось обработать фотографию." }, { status: 500, headers: noStore });
+  } catch (error) {
+    const diagnostic = diagnoseImageFailure(error, failureStage, requestId);
+    console.error("Couple photo operation failed.", diagnostic);
+    return NextResponse.json({ error: `${imageFailureMessage(diagnostic.category)} Код: ${requestId}`, requestId }, { status: 500, headers: noStore });
   }
 }
 
