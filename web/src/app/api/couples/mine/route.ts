@@ -6,6 +6,7 @@ import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/li
 import { readBoundedJson } from "@/lib/request-input.mjs";
 
 export const dynamic = "force-dynamic";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 export async function GET() {
   try {
@@ -23,6 +24,7 @@ export async function GET() {
          c.id,
          c.name,
          c.created_at,
+         CASE WHEN c.cover_photo_id IS NOT NULL THEN '/api/couples/photos/' || c.cover_photo_id::text ELSE NULL END AS "coverPhotoUrl",
          cm.role
        FROM couple_members cm
        JOIN couples c ON c.id = cm.couple_id
@@ -104,8 +106,12 @@ export async function PATCH(request: Request) {
   if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "Укажите название пространства." }, { status: 400 });
   }
-  const name = body && typeof body === "object" && "name" in body && typeof body.name === "string" ? body.name.trim() : "";
-  if (!name || name.length > 60) return NextResponse.json({ error: "Название должно содержать от 1 до 60 символов." }, { status: 400 });
+  const input = body as Record<string, unknown>;
+  const setCover = input.action === "set_cover";
+  const photoId = typeof input.photoId === "string" ? input.photoId : "";
+  if (setCover && !UUID.test(photoId)) return NextResponse.json({ error: "Выберите фотографию пары." }, { status: 400 });
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!setCover && (!name || name.length > 60)) return NextResponse.json({ error: "Название должно содержать от 1 до 60 символов." }, { status: 400 });
 
   let client;
   let destroy = false;
@@ -126,10 +132,22 @@ export async function PATCH(request: Request) {
     const currentMembership = await client.query("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE", [user.id, coupleId]);
     if (currentMembership.rows[0]?.role !== "owner") {
       await client.query("ROLLBACK"); transactionOpen = false;
-      return NextResponse.json({ error: "Изменить название может только владелец пространства." }, { status: 403 });
+      return NextResponse.json({ error: setCover ? "Общую фотографию может изменить владелец пространства." : "Изменить название может только владелец пространства." }, { status: 403 });
+    }
+    if (setCover) {
+      const photo = await client.query("SELECT id FROM couple_photos WHERE id=$1 AND couple_id=$2 FOR KEY SHARE", [photoId, coupleId]);
+      if (!photo.rowCount) {
+        await client.query("ROLLBACK"); transactionOpen = false;
+        return NextResponse.json({ error: "Фотография не найдена в этом пространстве." }, { status: 404 });
+      }
+      const result = await client.query(`UPDATE couples SET cover_photo_id=$2, updated_at=NOW() WHERE id=$1
+        RETURNING id, name, created_at, '/api/couples/photos/' || cover_photo_id::text AS "coverPhotoUrl"`, [coupleId, photoId]);
+      await client.query("COMMIT"); transactionOpen = false;
+      return NextResponse.json({ couple: { ...result.rows[0], role: "owner" } }, { headers: { "Cache-Control": "no-store, private", Vary: "Cookie" } });
     }
     const result = await client.query(
-      "UPDATE couples SET name = $2, updated_at = NOW() WHERE id = $1 RETURNING id, name, created_at",
+      `UPDATE couples SET name = $2, updated_at = NOW() WHERE id = $1
+        RETURNING id, name, created_at, CASE WHEN cover_photo_id IS NOT NULL THEN '/api/couples/photos/' || cover_photo_id::text ELSE NULL END AS "coverPhotoUrl"`,
       [coupleId, name]
     );
     await client.query("COMMIT"); transactionOpen = false;

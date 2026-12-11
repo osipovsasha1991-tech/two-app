@@ -35,7 +35,7 @@ export default function VerifyEmailForm({ initialToken, initialNext }: { initial
         <p className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">TWO</p>
         <h1 className="font-serif text-3xl">Подтверждение email</h1>
         <p className="my-5 text-sm text-[#77776F]">Нажмите кнопку, чтобы подтвердить адрес и перейти ко входу.</p>
-        <button disabled={!token || busy} onClick={confirm} className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium text-white disabled:opacity-50">
+        <button data-button-variant="primary" disabled={!token || busy} onClick={confirm} className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium text-white disabled:opacity-50">
           {busy ? "Подтверждаем…" : "Подтвердить email"}
         </button>
         {message && <p role="alert" className="mt-4 text-sm text-red-700">{message}</p>}

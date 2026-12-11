@@ -59,6 +59,8 @@ Current migration order (apply by filename order after testing the complete queu
 | `2026120909_collection_details.sql` | Adds bounded JSONB details for specialized recipes, trips, shopping, media, goals, and tasks; expands collection categories while preserving old rows. |
 | `2026120910_trip_album_links.sql` | Links at most one memories album to a calendar event within the same couple. |
 | `2026120911_notifications.sql` | Adds per-user in-app reminder settings and an idempotent, RLS-protected notification inbox. It does not configure background delivery or Web Push. |
+| `2026120918_notification_web_push.sql` | Adds quiet-hours/time-zone preferences, encrypted user-owned push subscriptions, and forced-RLS retryable user/delivery queues. |
+| `2026120919_photo_album_legacy_write_compat.sql` | Keeps legacy 3.0 `couple_photos.album_id` writes synchronized with the 3.1 album join table during rollback compatibility. |
 
 The queue contains additive schema work and the album migration backfills existing memory records transactionally; it does not remove existing application rows or objects. Read each SQL file and the schema checks before any production run. None of these migrations runs automatically during build, start, or deployment.
 
@@ -105,4 +107,4 @@ For local API smoke checks, start the app against the disposable test environmen
 
 The normal test suite does not connect to a database or send email. End-to-end account flows still need a dedicated non-production database and SMTP test setup.
 
-See [docs/staging-timeweb.md](docs/staging-timeweb.md) for the staging deployment sequence, owner actions, and rollback plan. See [docs/operations.md](docs/operations.md) for Timeweb environment setup, private S3 and CORS guidance, scheduled outbox cleanup, deployment checks, and recovery steps. See [docs/notifications.md](docs/notifications.md) for the current in-app reminder behavior and the requirements for a separate Web Push delivery stage.
+See [docs/staging-timeweb.md](docs/staging-timeweb.md) for the staging deployment sequence, owner actions, and rollback plan. See [docs/operations.md](docs/operations.md) for Timeweb environment setup, private S3 and CORS guidance, scheduled workers, deployment checks, and recovery steps. See [docs/notifications.md](docs/notifications.md) for in-app reminders, optional Web Push configuration, worker scheduling, and device opt-in.

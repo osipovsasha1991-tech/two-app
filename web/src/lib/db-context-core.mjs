@@ -19,6 +19,7 @@ export async function initializeDatabaseContext(client, sessionTokenHash) {
     ["app.space_created", "0"],
     ["app.signup_user_id", ""],
     ["app.storage_worker", "0"],
+    ["app.notification_worker", "0"],
   ];
   for (const [name, value] of localSettings) {
     await client.query("SELECT set_config($1, $2, true)", [name, value]);

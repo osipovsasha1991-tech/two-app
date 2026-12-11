@@ -9,6 +9,7 @@ export async function processObjectDeletionBatch(client, storage, limit = 10) {
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.storage_worker', '1', true)");
+    await client.query("SELECT two_enqueue_expired_photo_uploads()");
     const queued = await client.query(
       `SELECT object_key FROM object_storage_deletions
        WHERE next_attempt_at <= NOW()

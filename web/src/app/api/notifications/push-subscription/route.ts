@@ -1,0 +1,121 @@
+import { randomUUID } from "node:crypto";
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getCurrentUser } from "@/lib/session";
+import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import {
+  encryptPushSubscription,
+  hashPushEndpoint,
+  isAllowedPushEndpoint,
+  isValidVapidConfig,
+  normalizePushSubscription,
+  parseNotificationSubscriptionSecret,
+} from "@/lib/notification-push-core.mjs";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+const headers = { "Cache-Control": "no-store, private", Vary: "Cookie", "X-Robots-Tag": "noindex, nofollow" };
+
+function pushAvailable() {
+  return Boolean(parseNotificationSubscriptionSecret(process.env.NOTIFICATION_SUBSCRIPTION_SECRET))
+    && isValidVapidConfig(process.env)
+    && typeof process.env.NOTIFICATION_WORKER_SECRET === "string"
+    && Buffer.byteLength(process.env.NOTIFICATION_WORKER_SECRET, "utf8") >= 32;
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > 8192) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 8192) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } catch { return null; }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+async function authorizedUser() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  if (!(await consumeRateLimit(`notifications:push:user:${user.id}`, 30, 3600))) return false;
+  return user;
+}
+
+export async function GET() {
+  try {
+    const user = await authorizedUser();
+    if (user === false) return jsonTooManyRequests();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
+    return NextResponse.json({ available: pushAvailable(), publicKey: pushAvailable() ? process.env.WEB_PUSH_VAPID_PUBLIC_KEY : null }, { headers });
+  } catch {
+    return NextResponse.json({ error: "Не удалось проверить push-настройки." }, { status: 503, headers });
+  }
+}
+
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers });
+  const requestId = randomUUID();
+  try {
+    const user = await authorizedUser();
+    if (user === false) return jsonTooManyRequests();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
+    if (!pushAvailable()) return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
+    const body = await readJson(request);
+    const subscription = normalizePushSubscription(body?.subscription);
+    if (!subscription) return NextResponse.json({ error: "Проверьте данные подписки." }, { status: 400, headers });
+    const secret = process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "";
+    const sealed = encryptPushSubscription(subscription, secret);
+    await db.query(`WITH saved_subscription AS (
+      INSERT INTO user_push_subscriptions
+        (user_id, endpoint_hash, encrypted_subscription, encryption_iv, encryption_tag, updated_at)
+      VALUES ($1::uuid, $2::bytea, $3::bytea, $4::bytea, $5::bytea, NOW())
+      ON CONFLICT (user_id, endpoint_hash) DO UPDATE SET encrypted_subscription=EXCLUDED.encrypted_subscription,
+        encryption_iv=EXCLUDED.encryption_iv, encryption_tag=EXCLUDED.encryption_tag, updated_at=NOW()
+      RETURNING user_id
+    )
+    INSERT INTO notification_user_queue (user_id)
+    SELECT user_id FROM saved_subscription
+    ON CONFLICT (user_id) DO NOTHING`,
+    [user.id, sealed.endpointHash, sealed.ciphertext, sealed.iv, sealed.tag]);
+    return NextResponse.json({ ok: true }, { headers });
+  } catch {
+    console.error("Push subscription could not be saved.", { requestId, stage: "save" });
+    return NextResponse.json({ error: "Не удалось включить push-уведомления.", requestId }, { status: 503, headers });
+  }
+}
+
+export async function DELETE(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers });
+  const requestId = randomUUID();
+  try {
+    const user = await authorizedUser();
+    if (user === false) return jsonTooManyRequests();
+    if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
+    if (!parseNotificationSubscriptionSecret(process.env.NOTIFICATION_SUBSCRIPTION_SECRET)) {
+      return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
+    }
+    const body = await readJson(request);
+    if (typeof body?.endpoint !== "string" || !isAllowedPushEndpoint(body.endpoint)) {
+      return NextResponse.json({ error: "Проверьте данные подписки." }, { status: 400, headers });
+    }
+    const endpointHash = hashPushEndpoint(body.endpoint, process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "");
+    await db.query("DELETE FROM user_push_subscriptions WHERE user_id=$1::uuid AND endpoint_hash=$2::bytea", [user.id, endpointHash]);
+    await db.query(`DELETE FROM notification_user_queue q WHERE q.user_id=$1::uuid
+      AND NOT EXISTS (SELECT 1 FROM user_push_subscriptions s WHERE s.user_id=q.user_id)`, [user.id]);
+    return NextResponse.json({ ok: true }, { headers });
+  } catch {
+    console.error("Push subscription could not be removed.", { requestId, stage: "remove" });
+    return NextResponse.json({ error: "Не удалось выключить push-уведомления.", requestId }, { status: 503, headers });
+  }
+}

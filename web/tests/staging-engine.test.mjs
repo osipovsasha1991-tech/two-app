@@ -97,6 +97,23 @@ test("staging app fails closed on production origin, generic production S3/SMTP 
   assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_S3_BUCKET_SCOPE_CONFIRM: "I_CONFIRMED_NO_READ_WRITE_ON_OTHER_BUCKETS" }), /one-time staging operator/iu);
 });
 
+test("staging Web Push configuration is optional but must be complete when enabled", () => {
+  const env = appConfig();
+  assert.equal(assertStagingApplicationConfig(env), true);
+  const partial = { ...env, WEB_PUSH_VAPID_PUBLIC_KEY: Buffer.alloc(65, 1).toString("base64url") };
+  assert.throws(() => assertStagingApplicationConfig(partial), /Web Push staging configuration must include all/u);
+  const complete = {
+    ...env,
+    WEB_PUSH_VAPID_PUBLIC_KEY: Buffer.alloc(65, 1).toString("base64url"),
+    WEB_PUSH_VAPID_PRIVATE_KEY: Buffer.alloc(32, 2).toString("base64url"),
+    WEB_PUSH_CONTACT: "mailto:ops@example.org",
+    NOTIFICATION_WORKER_SECRET: "a-worker-secret-with-at-least-thirty-two-bytes",
+    NOTIFICATION_SUBSCRIPTION_SECRET: Buffer.alloc(32, 3).toString("base64url"),
+  };
+  assert.equal(assertStagingApplicationConfig(complete), true);
+  assert.throws(() => assertStagingApplicationConfig({ ...complete, WEB_PUSH_CONTACT: undefined }), /all VAPID/u);
+});
+
 test("staging SMTP allowlist normalizes addresses and prevents delivery to outsiders", async () => {
   const recipients = parseStagingEmailAllowlist(JSON.stringify(["tester@example.invalid"]));
   const sent = [];
@@ -271,8 +288,9 @@ test("the immutable staging bootstrap matches the recorded d21d734 baseline acro
   const baseline = await readFile(new URL(`../${STAGING_BASELINE_SQL_FILE}`, import.meta.url), "utf8");
   const currentSchema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
   const storedDigest = "7b9dc1ff4248c093ee8b02c9ab8434ed286fec92686466b66770c5002c12f486";
-  assert.equal(stagingBaselineDigest(baseline), storedDigest);
-  assert.equal(stagingBaselineDigest(baseline.replace(/\n/gu, "\r\n")), storedDigest);
+  const canonicalBaseline = baseline.replace(/\r\n?/gu, "\n");
+  assert.equal(stagingBaselineDigest(canonicalBaseline), storedDigest);
+  assert.equal(stagingBaselineDigest(canonicalBaseline.replace(/\n/gu, "\r\n")), storedDigest);
   assert.notEqual(stagingBaselineDigest(currentSchema), storedDigest);
   const commandSource = await readFile(new URL("../scripts/staging-db.mjs", import.meta.url), "utf8");
   assert.match(commandSource, /STAGING_BASELINE_SQL_FILE/u);
@@ -586,12 +604,21 @@ test("staging schema and RLS verification include notification tables and owner 
   assert.match(source, /"user_notification_settings", "user_notifications"/u);
   assert.match(source, /user_notification_settings: \["user_id", "events_enabled"/u);
   assert.match(source, /user_notifications: \["id", "owner_user_id", "dedupe_key"/u);
-  assert.match(source, /couple_entries: \["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details"\]/u);
-  assert.ok(source.includes('calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone"]'));
+  assert.match(source, /couple_entries: \["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details", "shopping_list_id", "task_list_id", "trip_id"\]/u);
+  assert.match(source, /couple_shopping_lists: \["id", "couple_id", "name", "created_by", "created_at", "updated_at"\]/u);
+  assert.match(source, /couple_task_lists: \["id", "couple_id", "name", "created_by", "created_at", "updated_at"\]/u);
+  assert.match(source, /couple_habit_completions: \["id", "couple_id", "habit_id", "user_id", "completion_date", "created_at"\]/u);
+  assert.ok(source.includes('calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone", "trip_id"]'));
+  assert.ok(source.includes('calendar_event_exceptions: ["event_id", "occurrence_start", "created_by", "override"]'));
   assert.ok(source.includes('wishlist_items: ["id", "owner_user_id", "title", "url", "description", "image_key", "price", "currency", "priority", "category", "status", "visibility"]'));
-  assert.ok(source.includes('couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "created_by"]'));
+  assert.ok(source.includes('couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "trip_id", "visibility", "owner_user_id", "created_by"]'));
+  assert.match(source, /couple_photos: \["id", "couple_id", "entry_id", "calendar_event_id", "album_id", "sort_order", "object_key", "thumbnail_key", "visibility", "owner_user_id"/u);
+  assert.match(source, /couple_photo_uploads: \["id", "couple_id", "user_id", "pending_key", "declared_type", "visibility"/u);
+  assert.ok(source.includes('couples: ["id", "name", "cover_photo_id"]'));
+  assert.match(source, /couples_cover_photo_scope_fk/u);
   assert.match(source, /user_notification_settings\.two_notification_settings_owner/u);
   assert.match(source, /user_notifications\.two_user_notifications_owner/u);
+  assert.match(source, /couple_task_lists\.two_couple_task_lists_access/u);
 });
 
 test("unified staging preflight reports missing variables, blocks unverified infrastructure, and compares migration ledger", () => {

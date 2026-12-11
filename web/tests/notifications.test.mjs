@@ -4,17 +4,22 @@ import test from "node:test";
 import { buildNotificationCandidates, normalizeNotificationSettings } from "../src/lib/notification-core.mjs";
 
 const migration = await readFile(new URL("../database/migrations/2026120911_notifications.sql", import.meta.url), "utf8");
+const pushMigration = await readFile(new URL("../database/migrations/2026120918_notification_web_push.sql", import.meta.url), "utf8");
 const schema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
 const checker = await readFile(new URL("../scripts/check-schema.mjs", import.meta.url), "utf8");
 const route = await readFile(new URL("../src/app/api/notifications/route.ts", import.meta.url), "utf8");
+const notificationData = await readFile(new URL("../src/lib/notification-data.ts", import.meta.url), "utf8");
+const worker = await readFile(new URL("../src/lib/notification-worker.ts", import.meta.url), "utf8");
 const ui = await readFile(new URL("../src/app/space/notification-center.tsx", import.meta.url), "utf8");
 
 test("notification settings accept only the complete fixed boolean contract", () => {
-  assert.deepEqual(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: false, anniversariesEnabled: true, travelEnabled: false, tasksEnabled: true }), {
+  assert.deepEqual(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: false, anniversariesEnabled: true, travelEnabled: false, tasksEnabled: true, timeZone: "Europe/Moscow", quietHoursStart: "22:00", quietHoursEnd: "08:00" }), {
     eventsEnabled: true, birthdaysEnabled: false, anniversariesEnabled: true, travelEnabled: false, tasksEnabled: true,
+    timeZone: "Europe/Moscow", quietHoursStart: "22:00", quietHoursEnd: "08:00",
   });
-  assert.equal(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true }), null);
-  assert.equal(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true, admin: true }), null);
+  assert.equal(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true, timeZone: "UTC", quietHoursStart: "22:00", quietHoursEnd: "22:00" }), null);
+  assert.equal(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true, timeZone: "../../etc/passwd", quietHoursStart: null, quietHoursEnd: null }), null);
+  assert.equal(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true, timeZone: "UTC", quietHoursStart: null, quietHoursEnd: null, admin: true }), null);
 });
 
 test("inbox candidates cover calendar events, automatic dates, trips and due tasks", () => {
@@ -65,6 +70,31 @@ test("candidate generation is bounded, validates dates, and uses stable deduplic
   assert.equal(rows[0].dedupeKey, "calendar:event-1:2026-12-11");
 });
 
+test("recent shared partner actions create private generic inbox items without exposing record contents", () => {
+  const eventId = "00000000-0000-4000-8000-000000000011";
+  const taskId = "00000000-0000-4000-8000-000000000012";
+  const rows = buildNotificationCandidates({
+    now: new Date("2026-12-10T12:00:00Z"),
+    partnerActivities: [
+      { activityType: "event", sourceId: eventId, calendarEventId: eventId, createdAt: "2026-12-10T11:00:00Z", secretTitle: "Личная тема" },
+      { activityType: "task", sourceId: taskId, entryId: taskId, createdAt: "2026-12-10T10:00:00Z", secretTitle: "Личное дело" },
+      { activityType: "finance", sourceId: "00000000-0000-4000-8000-000000000013", createdAt: "2026-12-10T09:00:00Z", amount: "999999" },
+      { activityType: "photo", sourceId: "00000000-0000-4000-8000-000000000014", createdAt: "2026-12-08T09:00:00Z" },
+      { activityType: "event", sourceId: "not-a-uuid", createdAt: "2026-12-10T11:00:00Z" },
+    ],
+  });
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((item) => item.title).sort(), [
+    "Партнёр добавил общий расход",
+    "Партнёр добавил общее дело",
+    "Партнёр добавил общее событие",
+  ].sort());
+  assert.equal(rows.find((item) => item.kind === "task").entryId, taskId);
+  assert.equal(rows.find((item) => item.kind === "event").calendarEventId, eventId);
+  assert.ok(rows.every((item) => !JSON.stringify(item).includes("Личная тема") && !JSON.stringify(item).includes("Личное дело") && !JSON.stringify(item).includes("999999")));
+  assert.equal(rows.find((item) => item.title.includes("расход")).dedupeKey, "partner-activity:finance:00000000-0000-4000-8000-000000000013");
+});
+
 test("notification migration and baseline enforce per-user RLS and durable deduplication", () => {
   for (const source of [migration, schema]) {
     assert.match(source, /CREATE TABLE IF NOT EXISTS user_notification_settings/u);
@@ -82,13 +112,38 @@ test("notification migration and baseline enforce per-user RLS and durable dedup
   assert.match(checker, /two_user_notifications_owner/u);
 });
 
+test("Web Push migration stores encrypted user-owned subscriptions and a forced-RLS worker outbox", () => {
+  for (const source of [pushMigration, schema]) {
+    assert.match(source, /CREATE TABLE IF NOT EXISTS user_push_subscriptions/u);
+    assert.match(source, /encrypted_subscription BYTEA/u);
+    assert.match(source, /endpoint_hash BYTEA/u);
+    assert.match(source, /CREATE TABLE IF NOT EXISTS notification_user_queue/u);
+    assert.match(source, /CREATE TABLE IF NOT EXISTS notification_delivery_outbox/u);
+    assert.match(source, /UNIQUE \(user_id, subscription_id, delivery_key\)/u);
+    for (const table of ["user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox"]) {
+      assert.match(source, new RegExp(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`, "u"));
+      assert.match(source, new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`, "u"));
+    }
+    assert.match(source, /two_notification_user_queue_self_insert/u);
+    assert.match(source, /two_notification_delivery_outbox_worker/u);
+  }
+  assert.match(worker, /FOR UPDATE SKIP LOCKED/u);
+  assert.match(worker, /SET lease_until=NOW\(\) \+ INTERVAL '5 minutes', lease_token=gen_random_uuid\(\)/u);
+  assert.match(checker, /notification_delivery_outbox/u);
+});
+
 test("API keeps notification responses private and only updates rows through owner-scoped RLS", () => {
   assert.match(route, /Cache-Control["']?: ["']no-store, private/u);
   assert.match(route, /isSameOriginRequest\(request\)/u);
-  assert.match(route, /ON CONFLICT \(owner_user_id, dedupe_key\) DO NOTHING/u);
+  assert.match(notificationData, /ON CONFLICT \(owner_user_id, dedupe_key\) DO NOTHING/u);
+  assert.match(notificationData, /created_by<>\$1::uuid/u);
+  assert.match(notificationData, /e\.visibility='partner'/u);
+  assert.match(notificationData, /photo\.visibility='shared'/u);
+  assert.match(notificationData, /NOW\(\) - INTERVAL '24 hours'/u);
   assert.match(route, /UPDATE user_notifications SET read_at=NOW\(\) WHERE read_at IS NULL/u);
   assert.match(route, /ORDER BY created_at DESC LIMIT \$1/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id\)/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id\)/u);
-  assert.match(ui, /Фоновые push-уведомления пока не отправляются/u);
+  assert.match(ui, /Системные уведомления/u);
+  assert.match(ui, /Notification\.requestPermission\(\)/u);
 });

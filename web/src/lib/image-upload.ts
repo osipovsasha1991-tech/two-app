@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { ALLOWED_IMAGE_TYPES, type ImageType } from "@/lib/object-storage";
+import { ALLOWED_IMAGE_TYPES, type ImageInputType } from "@/lib/object-storage";
 
 export function newUploadId() { return randomUUID(); }
-export function isImageType(value: unknown): value is ImageType {
+export function isImageType(value: unknown): value is ImageInputType {
   return typeof value === "string" && ALLOWED_IMAGE_TYPES.has(value);
 }
 export function isUuid(value: unknown): value is string {

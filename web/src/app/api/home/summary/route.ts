@@ -13,7 +13,7 @@ export async function GET() {
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
     if (!(await consumeRateLimit(`home-summary:user:${user.id}`, 120, 3600))) return jsonTooManyRequests();
 
-    const membership = await db.query(`SELECT c.id, c.name, c.created_at, cm.role FROM couple_members cm
+    const membership = await db.query(`SELECT c.id, c.name, c.created_at, c.cover_photo_id, cm.role FROM couple_members cm
       JOIN couples c ON c.id=cm.couple_id WHERE cm.user_id=$1 LIMIT 1`, [user.id]);
     const couple = membership.rows[0] ?? null;
     const now = new Date();
@@ -75,7 +75,10 @@ export async function GET() {
       : -1;
 
     return NextResponse.json({
-      couple: couple ? { id: couple.id, name: couple.name, role: couple.role } : null,
+      couple: couple ? {
+        id: couple.id, name: couple.name, role: couple.role,
+        coverPhotoUrl: couple.cover_photo_id ? `/api/couples/photos/${couple.cover_photo_id}` : null,
+      } : null,
       daysTogether,
       daysFromRelationshipStart: Boolean(relationshipStart),
       nextEvents: recurringEvents.slice(0, 3).map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category })),
@@ -85,6 +88,9 @@ export async function GET() {
       suggestions: suggestionIndex >= 0 ? [{ category: partnerPreferences.rows[suggestionIndex].category_label, answer: partnerPreferences.rows[suggestionIndex].answer }] : [],
       recentMemories: photos.rows.map((photo) => ({ ...photo, url: `/api/couples/photos/${photo.id}` })),
       onThisDay: onThisDay.rows.map((photo) => ({ ...photo, url: `/api/couples/photos/${photo.id}` })),
+      financeOverview: await db.query(`SELECT currency,SUM(amount)::numeric(18,4)::text AS amount,COUNT(*)::int AS "expenseCount"
+        FROM couple_finance_expenses WHERE couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
+          AND paid_on >= date_trunc('month', CURRENT_DATE)::date GROUP BY currency ORDER BY currency`, [user.id]).then((result) => result.rows),
     }, { headers: noStore });
   } catch {
     console.error("Home summary could not be loaded.");

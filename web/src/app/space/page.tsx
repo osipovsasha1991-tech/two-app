@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import CoupleEntries from "@/app/space/couple-entries";
+import CollectionWorkspace from "@/app/space/collection-workspace";
 import InvitePanel from "@/app/space/invite-panel";
 import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
@@ -35,6 +36,7 @@ type CoupleData = {
 };
 
 type HomeSummary = {
+  couple: { id: string; name: string; role: string; coverPhotoUrl: string | null } | null;
   daysTogether: number | null;
   daysFromRelationshipStart: boolean;
   nextEvents: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
@@ -44,12 +46,15 @@ type HomeSummary = {
   suggestions: Array<{ category: string; answer: string }>;
   recentMemories: Array<{ id: string; caption: string; taken_at: string | null; url: string }>;
   onThisDay: Array<{ id: string; caption: string; taken_at: string; url: string }>;
+  financeOverview?: Array<{ currency: string; amount: string; expenseCount: number }>;
 };
 
 export default function Home() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState("home");
+  const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
+  const [profileSettings, setProfileSettings] = useState(false);
   const [daysTogether, setDaysTogether] = useState<number | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [signingOut, setSigningOut] = useState(false);
@@ -81,6 +86,8 @@ export default function Home() {
   const [tripAlbumBusy, setTripAlbumBusy] = useState(false);
   const [tripAlbumMessage, setTripAlbumMessage] = useState("");
   const [focusCollectionEntryId, setFocusCollectionEntryId] = useState<string | null>(null);
+  const [focusWishlistItemId, setFocusWishlistItemId] = useState<string | null>(null);
+  const [focusPhotoId, setFocusPhotoId] = useState<string | null>(null);
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
   const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
 
@@ -89,10 +96,23 @@ export default function Home() {
 
   function activateTab(tab: string, updateUrl = true) {
     if (!tabs.some((item) => item.id === tab)) return;
+    if (tab !== "profile") setFocusWishlistItemId(null);
+    if (tab !== "memories") setFocusPhotoId(null);
     setActiveTab(tab);
     if (updateUrl && typeof window !== "undefined") {
       window.history.pushState({ twoTab: tab }, "", `/space?tab=${encodeURIComponent(tab)}`);
     }
+  }
+
+  function openPartnerWishlistItem(itemId: string) {
+    setProfileSection("wishlist");
+    setFocusWishlistItemId(itemId);
+    activateTab("profile");
+  }
+
+  function openRecentMemory(photoId: string) {
+    setFocusPhotoId(photoId);
+    activateTab("memories");
   }
 
   const coupleNames = members.map((member) => member.display_name?.trim()).filter((name): name is string => Boolean(name)).join(" & ");
@@ -105,6 +125,24 @@ export default function Home() {
     setSignOutError(false);
 
     try {
+      if ("serviceWorker" in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.getRegistration();
+          const subscription = await registration?.pushManager.getSubscription();
+          if (subscription) {
+            await fetch("/api/notifications/push-subscription", {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ endpoint: subscription.endpoint }),
+              cache: "no-store",
+            });
+            await subscription.unsubscribe();
+          }
+        } catch {
+          // A signed-out device should stop local push where possible; stale endpoints are removed on delivery.
+        }
+      }
+
       const response = await fetch("/api/auth/logout", {
         method: "POST",
       });
@@ -348,8 +386,10 @@ export default function Home() {
       if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
       const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
       const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
+      const photoId = typeof data.photoId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.photoId) ? data.photoId : null;
       const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
       setActiveTab(tab);
+      setFocusPhotoId(tab === "memories" ? photoId : null);
       setFocusCollectionEntryId(entryId);
       setFocusCalendarEventId(eventId);
       setFocusCalendarEventDate(eventDate);
@@ -361,6 +401,18 @@ export default function Home() {
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
+  }, []);
+
+  useEffect(() => {
+    const updateCover = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== "object") return;
+      const photoId = (detail as Record<string, unknown>).photoId;
+      if (typeof photoId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(photoId)) return;
+      setHomeSummary((current) => current?.couple ? { ...current, couple: { ...current.couple, coverPhotoUrl: `/api/couples/photos/${photoId}` } } : current);
+    };
+    window.addEventListener("two:couple-cover-updated", updateCover);
+    return () => window.removeEventListener("two:couple-cover-updated", updateCover);
   }, []);
 
   useEffect(() => {
@@ -436,6 +488,7 @@ export default function Home() {
             <div className="-mt-5 mb-4 flex justify-end"><NotificationCenter /></div>
 
             {couple ? <section className="days-card">
+              {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mb-5 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
               <p className="eyebrow light">ВАША ИСТОРИЯ</p>
               <div className="days-number">{homeSummary?.daysTogether ?? daysTogether ?? "—"}</div>
               <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
@@ -484,125 +537,73 @@ export default function Home() {
             })}</div></section>}
             {!!homeSummary?.nextTasks.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[#77776f]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
             {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[#29483A] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[#d3bd83]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: homeSummary.nextTrip?.id, eventDate: homeSummary.nextTrip?.startsAt } }))} className="rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть в календаре</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="rounded-full bg-white px-4 py-2 text-sm font-medium text-[#29483A] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
-            {!!homeSummary?.partnerWishlist.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => activateTab("collection")} className="rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[#77776f]">{item.category} · желание партнёра</span></button>)}</div></section>}
+            {!!homeSummary?.financeOverview?.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary)=> <div key={summary.currency} className="rounded-xl bg-[#f7f5ef] px-4 py-3"><p className="font-serif text-xl">{summary.amount} {summary.currency}</p><p className="text-xs text-[#77776f]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={()=>activateTab("collection")} className="mt-3 text-sm text-[#29483A] underline">Открыть общую коллекцию</button></section>}
+            {!!homeSummary?.partnerWishlist.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[#f7f5ef] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[#77776f]">{item.category} · желание партнёра</span></button>)}</div></section>}
             {!!homeSummary?.suggestions.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-[#29483A] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[#d3bd83]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
-            {!!homeSummary?.recentMemories.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[#29483A]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => activateTab("memories")} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
-            {!!homeSummary?.onThisDay.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => activateTab("memories")} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+            {!!homeSummary?.recentMemories.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[#29483A]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+            {!!homeSummary?.onThisDay.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
           </>
         ) : activeTab === "calendar" ? (
           <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} />
         ) : activeTab === "collection" ? (
           <>
-            {couple && <CoupleEntries kind="collection" title="Наша коллекция" focusEntryId={focusCollectionEntryId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} />}
-            <ProfilePanels hasCouple={Boolean(couple)} gender={profileGender} initialTab="wishlist" showTabs={false} />
+            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
           </>
         ) : activeTab === "memories" ? (
-          couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>
+          couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>
         ) : activeTab === "profile" ? (
           <section className="couple-page">
-            <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ПРОФИЛЬ"}</p>
+            <header className="flex items-start justify-between gap-4">
+              <div><p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ПРОФИЛЬ"}</p><h1 className="couple-title">Ваш <em>профиль.</em></h1></div>
+              <button type="button" onClick={() => setProfileSettings(true)} aria-label="Настройки аккаунта" title="Настройки аккаунта" className="grid size-12 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] transition hover:bg-[var(--ivory)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--forest)]">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 2.94-.09-.03a1.7 1.7 0 0 0-1.78.4l-.07.07h-3.4l-.02-.1a1.7 1.7 0 0 0-1.3-1.3l-.1-.02-1.7-2.94.07-.06A1.7 1.7 0 0 0 9.6 14l-.03-.09-2.94-1.7v-.42l2.94-1.7.03-.09a1.7 1.7 0 0 0-.4-1.78L9.13 8.16l1.7-2.94.1.02a1.7 1.7 0 0 0 1.3-1.3l.02-.1h3.4l.07.07a1.7 1.7 0 0 0 1.78.4l.09-.03 1.7 2.94-.06.06A1.7 1.7 0 0 0 19.4 9l.03.09 2.94 1.7v.42l-2.94 1.7-.03.09z" transform="translate(-2 -1)"/></svg>
+              </button>
+            </header>
 
-            <h1 className="couple-title">
-              Это <em>мы.</em>
-            </h1>
-
-            {couple && <div className="member-profile-grid" aria-label="Участники пары">
-              {members.map((member) => (
-                <article className="member-profile" key={member.user_id}>
-                  {member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
-                  <h2>{member.display_name || "Участник TWO"}</h2>
-                  <p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p>
-                </article>
-              ))}
-            </div>}
-
-            {couple && <div className="couple-names">
-              <h2>{coupleNames}</h2>
-              <p>Два человека. Один общий мир.</p>
-            </div>}
-
-            {couple?.role === "owner" && (
-              <form onSubmit={handleCoupleNameChange} className="mt-5 grid gap-2 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
-                <label className="grid gap-1 text-sm">Название пространства
-                  <input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
-                </label>
-                <button disabled={savingCoupleName} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем..." : "Сохранить"}</button>
-                {coupleNameMessage && <p role="status" className="text-sm text-[#29483A]">{coupleNameMessage}</p>}
+            {profileSettings ? <section className="mt-5 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-6">
+              <button type="button" onClick={() => setProfileSettings(false)} className="mb-5 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
+              <p className="eyebrow">НАСТРОЙКИ АККАУНТА</p><h2 className="mt-2 font-serif text-2xl">Безопасность</h2>
+              <form onSubmit={handlePasswordChange} className="mt-5 grid gap-3">
+                <label className="grid gap-1 text-sm">Текущий пароль<input autoComplete="current-password" type="password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                <label className="grid gap-1 text-sm">Новый пароль<input autoComplete="new-password" type="password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                <button data-button-variant="primary" disabled={changingPassword} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{changingPassword ? "Сохраняем…" : "Сохранить новый пароль"}</button>
               </form>
-            )}
-
-            <form onSubmit={handleProfileChange} className="mt-5 grid gap-2 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
-              <p className="eyebrow">ВАШ ПРОФИЛЬ</p>
-              {profileAvatar ? <Image unoptimized width={76} height={76} src={profileAvatar} alt="Ваше фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
-              <label className="grid gap-1 text-sm">Ваше имя
-                <input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
-              </label>
-              <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
-              <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
-              <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
-              <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
-              <button disabled={savingProfile} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем..." : "Сохранить имя"}</button>
-              {profileMessage && <p role="status" className="text-sm text-[#29483A]">{profileMessage}</p>}
-              <label className="grid gap-1 text-sm">Фото профиля (JPEG, PNG или WebP, до 10 МБ)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] p-3" /></label>
-              {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[#8b3c30] underline">Удалить фото профиля</button>}
-              {avatarMessage && <p role="status" className="text-sm text-[#29483A]">{avatarMessage}</p>}
-              <p className="text-xs text-[#77776f]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
-            </form>
-
-            {couple && <div className="couple-counter">
-              <p className="eyebrow light">КАЖДЫЙ ДЕНЬ — ВАШ</p>
-              <div className="couple-number">{daysTogether ?? "—"}</div>
-              <h3>дней в TWO</h3>
-              <p>С {coupleCreatedDate}</p>
-            </div>}
-
-            {couple && <section className="story-section">
-              <p className="eyebrow">ВАША ИСТОРИЯ</p>
-              <h2>Важные даты</h2>
-
-              <div className="date-row">
-                <div className="date-symbol">♡</div>
-                <div>
-                  <strong>Начало вашего пространства</strong>
-                  <small>Дата создания TWO</small>
-                </div>
-                <span>{coupleCreatedDate}</span>
+              {passwordMessage && <p role="status" className="mt-3 text-sm text-[var(--forest)]">{passwordMessage}</p>}
+            </section> : <>
+              <div role="tablist" aria-label="Разделы профиля" className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
               </div>
-            </section>}
 
-            {couple && <div className="couple-note">
-              <span>∞</span>
-              <p>Самые важные моменты ещё впереди.</p>
-            </div>}
+              {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="mt-5 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-6">
+                <p className="eyebrow">ОСНОВНОЕ</p>
+                {profileAvatar ? <Image unoptimized width={76} height={76} src={profileAvatar} alt="Ваше фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
+                <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
+                <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
+                <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
+                {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
+                <label className="grid gap-1 text-sm">Фото профиля (JPEG, PNG или WebP, до 10 МБ)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3" /></label>
+                {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[#8b3c30] underline">Удалить фото профиля</button>}
+                {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
+                <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
+              </form>}
 
-            <section className="mt-8 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
-              <p className="eyebrow">БЕЗОПАСНОСТЬ</p>
-              <h2 className="mt-2 text-xl">Изменить пароль</h2>
-              <form onSubmit={handlePasswordChange} className="mt-4 grid gap-3">
-                <label className="grid gap-1 text-sm">
-                  Текущий пароль
-                  <input autoComplete="current-password" type="password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
-                </label>
-                <label className="grid gap-1 text-sm">
-                  Новый пароль
-                  <input autoComplete="new-password" type="password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" />
-                </label>
-                <button disabled={changingPassword} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">
-                  {changingPassword ? "Сохраняем..." : "Сохранить новый пароль"}
-                </button>
-              </form>
-              {passwordMessage && <p role="status" className="mt-3 text-sm text-[#29483A]">{passwordMessage}</p>}
-            </section>
-            <ProfilePanels hasCouple={Boolean(couple)} gender={profileGender} />
-            {couple && <><CoupleEntries kind="note" title="Общие заметки" compact /><CoupleEntries kind="goal" title="Общие цели" compact /><CoupleEntries kind="habit" title="Привычки вместе" compact /></>}
-            {couple?.role === "owner" && <InvitePanel />}
-            {couple && <section className="mt-8 rounded-2xl border border-[#e7d8d1] bg-white/70 p-5">
-              <p className="eyebrow">СОСТАВ ПАРЫ</p>
-              <h2 className="mt-2 text-xl">Выйти из пространства</h2>
-              <p className="mt-2 text-sm text-[#77776f]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p>
-              <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[#8b3c30] px-4 py-3 text-sm text-[#8b3c30] disabled:opacity-60">Выйти из пары</button>
-              {leaveMessage && <p role="alert" className="mt-3 text-sm text-[#8b3c30]">{leaveMessage}</p>}
-            </section>}
+              {(profileSection === "preferences" || profileSection === "wishlist") && <ProfilePanels key={profileSection} hasCouple={Boolean(couple)} gender={profileGender} initialTab={profileSection} showTabs={false} panelId={`profile-panel-${profileSection}`} labelId={`profile-tab-${profileSection}`} focusWishlistItemId={profileSection === "wishlist" ? focusWishlistItemId : null} />}
+              {profileSection === "we" && <div id="profile-panel-we" role="tabpanel" aria-labelledby="profile-tab-we" className="mt-5 grid gap-5">
+                {couple && <>
+                  <div className="member-profile-grid" aria-label="Участники пары">{members.map((member) => <article className="member-profile" key={member.user_id}>{member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}<h2>{member.display_name || "Участник TWO"}</h2><p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p></article>)}</div>
+                  <div className="couple-names"><h2>{coupleNames || couple.name}</h2><p>{couple.name}</p></div>
+                  {couple.role === "owner" && <form onSubmit={handleCoupleNameChange} className="grid gap-2 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><label className="grid gap-1 text-sm">Название пространства<input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><button data-button-variant="primary" disabled={savingCoupleName} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем…" : "Сохранить название"}</button>{coupleNameMessage && <p role="status" className="text-sm text-[var(--forest)]">{coupleNameMessage}</p>}</form>}
+                  <div className="couple-counter"><p className="eyebrow light">КАЖДЫЙ ДЕНЬ — ВАШ</p><div className="couple-number">{daysTogether ?? "—"}</div><h3>дней в TWO</h3><p>С {coupleCreatedDate}</p></div>
+                  <ProfilePanels hasCouple gender={profileGender} initialTab="shared" showTabs={false} />
+                  {couple.role === "owner" && <InvitePanel />}
+                  <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[#8b3c30] px-4 py-3 text-sm text-[#8b3c30] disabled:opacity-60">Выйти из пары</button>{leaveMessage && <p role="alert" className="mt-3 text-sm text-[#8b3c30]">{leaveMessage}</p>}</section>
+                </>}
+                {!couple && <ProfilePanels hasCouple={false} gender={profileGender} initialTab="shared" showTabs={false} />}
+              </div>}
+            </>}
           </section>
         ) : (
           <section className="placeholder">
@@ -622,6 +623,7 @@ export default function Home() {
             type="button"
             key={tab.id}
             className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
+            data-button-variant={activeTab === tab.id ? "primary" : "secondary"}
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={() => activateTab(tab.id)}
           >
@@ -643,7 +645,7 @@ export default function Home() {
           <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(false)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>
         </div>
       </AppDialog>}
-      {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
+      {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
     </main>
   );
 }

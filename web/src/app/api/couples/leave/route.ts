@@ -64,8 +64,8 @@ export async function POST(request: Request) {
 
     await client.query("DELETE FROM couple_invites WHERE couple_id = $1", [coupleId]);
     if (departure.kind === "delete-solo-space") {
-      const photoKeys = await client.query("SELECT object_key FROM couple_photos WHERE couple_id = $1", [coupleId]);
-      await enqueueObjectDeletions(client, photoKeys.rows.map((row) => row.object_key as string));
+      const photoKeys = await client.query("SELECT object_key,thumbnail_key FROM couple_photos WHERE couple_id = $1", [coupleId]);
+      await enqueueObjectDeletions(client, photoKeys.rows.flatMap((row) => [row.object_key, row.thumbnail_key].filter((key): key is string => typeof key === "string")));
       await client.query("DELETE FROM couples WHERE id = $1", [coupleId]);
       await client.query("COMMIT");
       await processObjectDeletionQueue(10).catch(() => undefined);

@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
-import { normalizeCollectionCategory, normalizeCollectionDetails, normalizeCollectionFilter, normalizeCollectionOrder } from "@/lib/collection-core.mjs";
+import { normalizeCollectionCategory, normalizeCollectionDetails, normalizeCollectionFilter, normalizeCollectionOrder, normalizeSharedEntryDetails, normalizeIngredientSelection, recordGoalProgressChange } from "@/lib/collection-core.mjs";
 import { isValidIanaTimeZone } from "@/lib/calendar-core.mjs";
 
 const ENTRY_KINDS = new Set(["plan", "memory", "collection", "note", "goal", "habit"]);
@@ -13,6 +13,11 @@ type CollectionDetailsResult = { details: CollectionDetails; error?: string };
 
 function normalizeDetails(category: string | null, value: unknown): CollectionDetailsResult {
   const result = normalizeCollectionDetails(category, value);
+  return { details: result.details ?? {}, error: result.error };
+}
+
+function normalizeSharedDetails(kind: "note" | "goal" | "habit", value: unknown): CollectionDetailsResult {
+  const result = normalizeSharedEntryDetails(kind, value);
   return { details: result.details ?? {}, error: result.error };
 }
 
@@ -111,21 +116,36 @@ export async function GET(request: Request) {
       `SELECT entry.id, entry.kind, entry.title, entry.body AS description, entry.url, entry.starts_at AS "startsAt",
               entry.completed_at AS "completedAt", COALESCE(entry.collection_category, 'date_idea') AS "collectionCategory",
               entry.details,
+              entry.shopping_list_id AS "shoppingListId", shopping_list.name AS "shoppingListName",
+              entry.task_list_id AS "taskListId", task_list.name AS "taskListName",
               entry.calendar_event_id AS "calendarEventId", linked_event.starts_at AS "calendarEventStartsAt",
               recipe_photo.id AS "recipePhotoId",
               entry.sort_order AS "sortOrder", entry.created_at AS "createdAt", entry.updated_at AS "updatedAt"
        FROM couple_entries entry
        LEFT JOIN calendar_events linked_event ON linked_event.id = entry.calendar_event_id AND linked_event.couple_id = entry.couple_id
+       LEFT JOIN couple_shopping_lists shopping_list ON shopping_list.id=entry.shopping_list_id AND shopping_list.couple_id=entry.couple_id
+       LEFT JOIN couple_task_lists task_list ON task_list.id=entry.task_list_id AND task_list.couple_id=entry.couple_id
        LEFT JOIN LATERAL (SELECT photo.id FROM couple_photos photo WHERE photo.entry_id=entry.id AND photo.couple_id=entry.couple_id ORDER BY photo.created_at DESC, photo.id DESC LIMIT 1) recipe_photo ON TRUE
        WHERE entry.couple_id = $1 AND entry.kind = $2::text
          AND ($3::text IS NULL OR COALESCE(entry.collection_category, 'date_idea') = $3::text)
-       ORDER BY CASE WHEN $2::text = 'plan' THEN entry.starts_at END ASC NULLS LAST,
+       ORDER BY CASE WHEN $2::text = 'note' AND entry.details->>'pinned'='true' THEN 0 END ASC NULLS LAST,
+                CASE WHEN $2::text = 'plan' THEN entry.starts_at END ASC NULLS LAST,
                 CASE WHEN $2::text = 'collection' THEN COALESCE(entry.collection_category, 'date_idea') END ASC NULLS LAST,
                 CASE WHEN $2::text = 'collection' THEN entry.sort_order END ASC NULLS LAST, entry.created_at DESC
        LIMIT 200`,
       [membership.coupleId, kind, categoryFilter === "all" ? null : categoryFilter]
     );
-    return NextResponse.json({ entries: result.rows }, { headers: { "Cache-Control": "no-store" } });
+    let habitCompletions: unknown[] = [];
+    if (kind === "habit") {
+      const completionRows = await db.query(
+        `SELECT habit_id AS "habitId", user_id AS "userId", completion_date::text AS "completionDate"
+         FROM couple_habit_completions WHERE couple_id=$2 AND habit_id=ANY($1::uuid[]) AND completion_date >= CURRENT_DATE - 365
+         ORDER BY completion_date DESC, created_at DESC`,
+        [result.rows.map((row) => row.id), membership.coupleId]
+      );
+      habitCompletions = completionRows.rows;
+    }
+    return NextResponse.json({ entries: result.rows, ...(kind === "habit" ? { habitCompletions } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     console.error("Couple entries could not be loaded.");
     return NextResponse.json({ error: "Не удалось загрузить записи." }, { status: 500 });
@@ -147,10 +167,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Проверьте название и описание." }, { status: 400 });
     }
     const collectionCategory = kind === "collection" ? normalizeCollectionCategory(input.collectionCategory) : null;
-    const detailsResult = kind === "collection" ? normalizeDetails(collectionCategory, input.details ?? {}) : { details: {} };
+    const detailsResult = kind === "collection" ? normalizeDetails(collectionCategory, input.details ?? {})
+      : ["note", "goal", "habit"].includes(kind) ? normalizeSharedDetails(kind as "note" | "goal" | "habit", input.details ?? {}) : { details: {} };
     const createCalendarEvent = input.createCalendarEvent === true;
     const timeZone = input.timeZone === undefined ? "UTC" : input.timeZone;
-    if ((kind === "collection" && (!collectionCategory || detailsResult.error)) || (input.createCalendarEvent !== undefined && typeof input.createCalendarEvent !== "boolean") ||
+    if ((kind === "collection" && (!collectionCategory || detailsResult.error)) || (["note", "goal", "habit"].includes(kind) && detailsResult.error) || (input.createCalendarEvent !== undefined && typeof input.createCalendarEvent !== "boolean") ||
         (createCalendarEvent && !isValidIanaTimeZone(timeZone)) ||
         (createCalendarEvent && (kind !== "collection" || !entry.startsAt || entry.description.length > 5000)) ||
         (kind === "collection" && entry.startsAt && !createCalendarEvent)) {
@@ -168,17 +189,61 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Ответственным может быть только участник вашей пары." }, { status: 400 });
       }
     }
+    let shoppingListId: string | null = null;
+    if (kind === "collection" && collectionCategory === "shopping") {
+      const requestedId = typeof detailsResult.details.shoppingListId === "string" ? detailsResult.details.shoppingListId : null;
+      let list;
+      if (requestedId) {
+        const found = await transaction.client.query("SELECT id,name FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2 FOR KEY SHARE", [transaction.coupleId, requestedId]);
+        list = found.rows[0];
+      } else {
+        const listName = String(detailsResult.details.listName || "Покупки").slice(0, 100);
+        await transaction.client.query("INSERT INTO couple_shopping_lists (couple_id,name,created_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [transaction.coupleId, listName, membership.user.id]);
+        const found = await transaction.client.query("SELECT id,name FROM couple_shopping_lists WHERE couple_id=$1 AND lower(name)=lower($2) LIMIT 1", [transaction.coupleId, listName]);
+        list = found.rows[0];
+      }
+      if (!list) {
+        await transaction.client.query("ROLLBACK");
+        return NextResponse.json({ error: "Выберите список покупок вашей пары." }, { status: 400 });
+      }
+      shoppingListId = String(list.id);
+      const normalized = normalizeDetails("shopping", { ...detailsResult.details, shoppingListId, listName: list.name });
+      if (normalized.error) throw new Error("shopping_list_details_invalid");
+      detailsResult.details = normalized.details ?? {};
+    }
+    let taskListId: string | null = null;
+    if (kind === "collection" && collectionCategory === "task") {
+      const requestedId = typeof detailsResult.details.taskListId === "string" ? detailsResult.details.taskListId : null;
+      let list;
+      if (requestedId) {
+        const found = await transaction.client.query("SELECT id,name FROM couple_task_lists WHERE couple_id=$1 AND id=$2 FOR KEY SHARE", [transaction.coupleId, requestedId]);
+        list = found.rows[0];
+      } else {
+        const listName = String(detailsResult.details.listName || "Задачи").slice(0, 100);
+        await transaction.client.query("INSERT INTO couple_task_lists (couple_id,name,created_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [transaction.coupleId, listName, membership.user.id]);
+        const found = await transaction.client.query("SELECT id,name FROM couple_task_lists WHERE couple_id=$1 AND lower(name)=lower($2) LIMIT 1", [transaction.coupleId, listName]);
+        list = found.rows[0];
+      }
+      if (!list) {
+        await transaction.client.query("ROLLBACK");
+        return NextResponse.json({ error: "Выберите список задач вашей пары." }, { status: 400 });
+      }
+      taskListId = String(list.id);
+      const normalized = normalizeDetails("task", { ...detailsResult.details, taskListId, listName: list.name });
+      if (normalized.error) throw new Error("task_list_details_invalid");
+      detailsResult.details = normalized.details ?? {};
+    }
     const result = await transaction.client.query(
-      `INSERT INTO couple_entries (couple_id, kind, title, body, url, starts_at, completed_at, collection_category, details, sort_order, created_by)
+      `INSERT INTO couple_entries (couple_id, kind, title, body, url, starts_at, completed_at, collection_category, details, sort_order, shopping_list_id, task_list_id, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, CASE WHEN $2::text = 'collection' THEN
          COALESCE((SELECT MAX(sort_order) + 1 FROM couple_entries WHERE couple_id = $1 AND kind = 'collection'
-                   AND COALESCE(collection_category, 'date_idea') = $8::text), 0) ELSE 0 END, $10)
+                   AND COALESCE(collection_category, 'date_idea') = $8::text), 0) ELSE 0 END, $10, $11, $12)
        RETURNING id, kind, title, body AS description, url, starts_at AS "startsAt",
                  completed_at AS "completedAt", collection_category AS "collectionCategory",
-                 details,
+                 details, shopping_list_id AS "shoppingListId", task_list_id AS "taskListId",
                  calendar_event_id AS "calendarEventId", sort_order AS "sortOrder",
                  created_at AS "createdAt", updated_at AS "updatedAt"`,
-      [transaction.coupleId, kind, entry.title, entry.description, entry.url, entry.startsAt, completedAt, collectionCategory, JSON.stringify(detailsResult.details), membership.user.id]
+      [transaction.coupleId, kind, entry.title, entry.description, entry.url, entry.startsAt, completedAt, collectionCategory, JSON.stringify(detailsResult.details), shoppingListId, taskListId, membership.user.id]
     );
     if (createCalendarEvent) {
       const event = await transaction.client.query(
@@ -193,7 +258,7 @@ export async function POST(request: Request) {
          WHERE id = $1 AND couple_id = $2
           RETURNING id, kind, title, body AS description, url, starts_at AS "startsAt",
                    completed_at AS "completedAt", collection_category AS "collectionCategory",
-                   details,
+                   details, shopping_list_id AS "shoppingListId", task_list_id AS "taskListId",
                    calendar_event_id AS "calendarEventId", sort_order AS "sortOrder",
                    created_at AS "createdAt", updated_at AS "updatedAt"`,
         [result.rows[0].id, transaction.coupleId, event.rows[0].id]
@@ -222,7 +287,8 @@ export async function PATCH(request: Request) {
     if (!input) return NextResponse.json({ error: "Проверьте введённые данные." }, { status: 400 });
     const id = typeof input.id === "string" ? input.id : "";
     if (input.action === "transfer-ingredients") {
-      if (!UUID_PATTERN.test(id)) return NextResponse.json({ error: "Рецепт не найден." }, { status: 404 });
+      const requestedListId = typeof input.shoppingListId === "string" ? input.shoppingListId : "";
+      if (!UUID_PATTERN.test(id) || !UUID_PATTERN.test(requestedListId)) return NextResponse.json({ error: "Выберите рецепт и список покупок." }, { status: 400 });
       const transaction = await beginMembershipTransaction(membership.user.id);
       if ("response" in transaction) return transaction.response;
       let destroy = false;
@@ -240,19 +306,93 @@ export async function PATCH(request: Request) {
           await transaction.client.query("ROLLBACK");
           return NextResponse.json({ error: "В рецепте пока нет ингредиентов для списка покупок." }, { status: 409 });
         }
+        const selectedIndexes = normalizeIngredientSelection(input.ingredientIndexes, normalized.details.ingredients.length);
+        if (!selectedIndexes) {
+          await transaction.client.query("ROLLBACK");
+          return NextResponse.json({ error: "Выберите хотя бы один ингредиент." }, { status: 400 });
+        }
+        const targetList = await transaction.client.query("SELECT id,name FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2 FOR KEY SHARE", [transaction.coupleId, requestedListId]);
+        if (!targetList.rowCount) {
+          await transaction.client.query("ROLLBACK");
+          return NextResponse.json({ error: "Список покупок не найден." }, { status: 404 });
+        }
+        const selectedIngredients = selectedIndexes.map((ingredientIndex) => ({
+          ...normalized.details!.ingredients![ingredientIndex],
+          source_index: ingredientIndex,
+        }));
         const inserted = await transaction.client.query(
-          `INSERT INTO couple_entries (couple_id, kind, title, body, collection_category, details, created_by)
+          `INSERT INTO couple_entries (couple_id, kind, title, body, collection_category, details, shopping_list_id, created_by)
            SELECT $1, 'collection', ingredient.name, '', 'shopping',
-             jsonb_build_object('listName', $3::text, 'quantity', ingredient.quantity, 'unit', ingredient.unit, 'purchased', false, 'currency', 'RUB',
-               'sourceRecipeId', $5::text, 'sourceIngredientIndex', ingredient.position::integer - 1), $2
-           FROM jsonb_to_recordset($4::jsonb) WITH ORDINALITY AS ingredient(name text, quantity text, unit text, position bigint)
+             jsonb_build_object('listName', $3::text, 'shoppingListId', $6::text, 'quantity', ingredient.quantity, 'unit', ingredient.unit, 'purchased', false, 'currency', 'RUB',
+               'sourceRecipeId', $5::text, 'sourceIngredientIndex', ingredient.source_index::integer), $6, $2
+           FROM jsonb_to_recordset($4::jsonb) AS ingredient(name text, quantity text, unit text, source_index integer)
            WHERE NOT EXISTS (SELECT 1 FROM couple_entries prior WHERE prior.couple_id=$1 AND prior.kind='collection' AND prior.collection_category='shopping'
-             AND prior.details->>'sourceRecipeId'=$5::text AND prior.details->>'sourceIngredientIndex'=(ingredient.position::integer - 1)::text)
+             AND prior.details->>'sourceRecipeId'=$5::text AND prior.details->>'sourceIngredientIndex'=ingredient.source_index::text)
            RETURNING id`,
-          [transaction.coupleId, membership.user.id, String(source.rows[0].title).slice(0, 100), JSON.stringify(normalized.details?.ingredients), id]
+          [transaction.coupleId, membership.user.id, String(targetList.rows[0].name).slice(0, 100), JSON.stringify(selectedIngredients), id, requestedListId]
         );
         await transaction.client.query("COMMIT");
-        return NextResponse.json({ success: true, count: inserted.rowCount ?? 0 }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ success: true, count: inserted.rowCount ?? 0, listName: targetList.rows[0].name }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        try { await transaction.client.query("ROLLBACK"); } catch { destroy = true; throw error; }
+        throw error;
+      } finally { transaction.client.release(destroy); }
+    }
+    if (input.action === "toggle-habit-completion") {
+      const completionDate = typeof input.completionDate === "string" ? input.completionDate : "";
+      const timeZone = typeof input.timeZone === "string" ? input.timeZone : "";
+      const validDate = /^\d{4}-\d{2}-\d{2}$/u.test(completionDate) && Number.isFinite(Date.parse(`${completionDate}T00:00:00.000Z`)) && new Date(`${completionDate}T00:00:00.000Z`).toISOString().slice(0, 10) === completionDate;
+      let today = "";
+      if (isValidIanaTimeZone(timeZone)) {
+        const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+        const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+        today = `${values.year}-${values.month}-${values.day}`;
+      }
+      if (!UUID_PATTERN.test(id) || !validDate || !today || completionDate > today) return NextResponse.json({ error: "Выберите корректную дату выполнения привычки." }, { status: 400 });
+      const transaction = await beginMembershipTransaction(membership.user.id);
+      if ("response" in transaction) return transaction.response;
+      let destroy = false;
+      try {
+        const habit = await transaction.client.query("SELECT details FROM couple_entries WHERE id=$1 AND couple_id=$2 AND kind='habit' FOR UPDATE", [id, transaction.coupleId]);
+        if (!habit.rowCount) {
+          await transaction.client.query("ROLLBACK");
+          return NextResponse.json({ error: "Привычка не найдена." }, { status: 404 });
+        }
+        const normalized = normalizeSharedEntryDetails("habit", habit.rows[0].details);
+        const startDate = typeof normalized.details?.startDate === "string" ? normalized.details.startDate : null;
+        if (startDate && completionDate < startDate) {
+          await transaction.client.query("ROLLBACK");
+          return NextResponse.json({ error: "Нельзя отметить выполнение раньше даты начала привычки." }, { status: 400 });
+        }
+        const frequency = String(normalized.details?.frequency || "daily");
+        const weekday = new Date(`${completionDate}T00:00:00.000Z`).getUTCDay();
+        const customDays = Array.isArray(normalized.details?.customDays) ? normalized.details.customDays as number[] : [];
+        const scheduled = frequency === "daily" || (frequency === "weekdays" && weekday >= 1 && weekday <= 5) || (frequency === "custom" && customDays.includes(weekday)) || frequency === "weekly";
+        if (!scheduled) {
+          await transaction.client.query("ROLLBACK");
+          return NextResponse.json({ error: "Эта дата не входит в расписание привычки." }, { status: 400 });
+        }
+        const existing = await transaction.client.query("SELECT id FROM couple_habit_completions WHERE habit_id=$1 AND user_id=$2 AND completion_date=$3::date FOR UPDATE", [id, membership.user.id, completionDate]);
+        let completed = false;
+        if (existing.rowCount) {
+          await transaction.client.query("DELETE FROM couple_habit_completions WHERE id=$1 AND couple_id=$2", [existing.rows[0].id, transaction.coupleId]);
+        } else {
+          if (frequency === "weekly") {
+            const weekCompletion = await transaction.client.query(
+              `SELECT id FROM couple_habit_completions WHERE habit_id=$1 AND user_id=$2
+               AND completion_date >= date_trunc('week',$3::date)::date
+               AND completion_date < date_trunc('week',$3::date)::date + 7 FOR UPDATE`, [id, membership.user.id, completionDate]
+            );
+            if (weekCompletion.rowCount) {
+              await transaction.client.query("ROLLBACK");
+              return NextResponse.json({ error: "Эта привычка уже отмечена на этой неделе." }, { status: 409 });
+            }
+          }
+          await transaction.client.query("INSERT INTO couple_habit_completions (couple_id,habit_id,user_id,completion_date) VALUES ($1,$2,$3,$4::date) ON CONFLICT (habit_id,user_id,completion_date) DO NOTHING", [transaction.coupleId, id, membership.user.id, completionDate]);
+          completed = true;
+        }
+        await transaction.client.query("COMMIT");
+        return NextResponse.json({ success: true, completed, completionDate }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         try { await transaction.client.query("ROLLBACK"); } catch { destroy = true; throw error; }
         throw error;
@@ -314,13 +454,16 @@ export async function PATCH(request: Request) {
       } finally { transaction.client.release(destroy); }
     }
     if (input.action === "clear-shopping-completed") {
+      const listId = input.shoppingListId === null || input.shoppingListId === undefined ? null : typeof input.shoppingListId === "string" ? input.shoppingListId : "invalid";
+      if (listId === "invalid" || (listId && !UUID_PATTERN.test(listId))) return NextResponse.json({ error: "Список покупок не найден." }, { status: 400 });
       const transaction = await beginMembershipTransaction(membership.user.id);
       if ("response" in transaction) return transaction.response;
       let destroy = false;
       try {
         const deleted = await transaction.client.query(
           `DELETE FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='shopping'
-             AND (completed_at IS NOT NULL OR details->>'purchased'='true') RETURNING id`, [transaction.coupleId]
+             AND ($2::uuid IS NULL OR shopping_list_id=$2::uuid)
+             AND (completed_at IS NOT NULL OR details->>'purchased'='true') RETURNING id`, [transaction.coupleId, listId]
         );
         await transaction.client.query("COMMIT");
         return NextResponse.json({ success: true, count: deleted.rowCount ?? 0 }, { headers: { "Cache-Control": "no-store" } });
@@ -445,15 +588,72 @@ export async function PATCH(request: Request) {
     }
     const collectionCategory = input.kind === "collection" ? normalizeCollectionCategory(input.collectionCategory) : null;
     const detailsProvided = Object.hasOwn(input, "details");
-    const detailsResult = input.kind === "collection" ? normalizeDetails(collectionCategory, detailsProvided ? input.details : {}) : { details: {} };
+    const detailsResult = input.kind === "collection" ? normalizeDetails(collectionCategory, detailsProvided ? input.details : {})
+      : ["note", "goal", "habit"].includes(input.kind) ? normalizeSharedDetails(input.kind as "note" | "goal" | "habit", detailsProvided ? input.details : {}) : { details: {} };
     const requestedOrder = input.sortOrder === undefined ? null : normalizeCollectionOrder(input.sortOrder);
-    if ((input.kind === "collection" && (!collectionCategory || (detailsProvided && detailsResult.error))) || (input.sortOrder !== undefined && requestedOrder === null)) {
+    if ((input.kind === "collection" && (!collectionCategory || (detailsProvided && detailsResult.error))) || (["note", "goal", "habit"].includes(input.kind) && detailsProvided && detailsResult.error) || (input.sortOrder !== undefined && requestedOrder === null)) {
       return NextResponse.json({ error: detailsProvided ? detailsResult.error || "Проверьте категорию и порядок записи." : "Проверьте категорию и порядок записи." }, { status: 400 });
     }
     const transaction = await beginMembershipTransaction(membership.user.id);
     if ("response" in transaction) return transaction.response;
     let destroy = false;
     try {
+    const current = await transaction.client.query("SELECT details,shopping_list_id AS \"shoppingListId\",task_list_id AS \"taskListId\" FROM couple_entries WHERE id=$1 AND couple_id=$2 AND kind=$3 FOR UPDATE", [id, transaction.coupleId, input.kind]);
+    if (!current.rowCount) {
+      await transaction.client.query("ROLLBACK");
+      return NextResponse.json({ error: "Запись не найдена." }, { status: 404 });
+    }
+    let updatedDetails = detailsProvided ? detailsResult.details : current.rows[0].details as Record<string, unknown>;
+    let shoppingListId: string | null = null;
+    let taskListId: string | null = null;
+    if (input.kind === "goal" && detailsProvided) {
+      updatedDetails = recordGoalProgressChange(current.rows[0].details as Record<string, unknown>, updatedDetails);
+      const normalizedGoal = normalizeSharedEntryDetails("goal", updatedDetails);
+      if (normalizedGoal.error) throw new Error("goal_progress_invalid");
+      updatedDetails = normalizedGoal.details ?? {};
+    }
+    if (input.kind === "collection" && collectionCategory === "shopping") {
+      const requestedId = typeof updatedDetails.shoppingListId === "string" ? updatedDetails.shoppingListId : String(current.rows[0].shoppingListId || "");
+      let list;
+      if (requestedId) {
+        const found = await transaction.client.query("SELECT id,name FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2 FOR KEY SHARE", [transaction.coupleId, requestedId]);
+        list = found.rows[0];
+      } else {
+        const listName = String(updatedDetails.listName || "Покупки").slice(0, 100);
+        await transaction.client.query("INSERT INTO couple_shopping_lists (couple_id,name,created_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [transaction.coupleId, listName, membership.user.id]);
+        const found = await transaction.client.query("SELECT id,name FROM couple_shopping_lists WHERE couple_id=$1 AND lower(name)=lower($2) LIMIT 1", [transaction.coupleId, listName]);
+        list = found.rows[0];
+      }
+      if (!list) {
+        await transaction.client.query("ROLLBACK");
+        return NextResponse.json({ error: "Выберите список покупок вашей пары." }, { status: 400 });
+      }
+      shoppingListId = String(list.id);
+      const normalizedShopping = normalizeDetails("shopping", { ...updatedDetails, shoppingListId, listName: list.name });
+      if (normalizedShopping.error) throw new Error("shopping_list_details_invalid");
+      updatedDetails = normalizedShopping.details ?? {};
+    }
+    if (input.kind === "collection" && collectionCategory === "task") {
+      const requestedId = typeof updatedDetails.taskListId === "string" ? updatedDetails.taskListId : String(current.rows[0].taskListId || "");
+      let list;
+      if (requestedId) {
+        const found = await transaction.client.query("SELECT id,name FROM couple_task_lists WHERE couple_id=$1 AND id=$2 FOR KEY SHARE", [transaction.coupleId, requestedId]);
+        list = found.rows[0];
+      } else {
+        const listName = String(updatedDetails.listName || "Задачи").trim().slice(0, 100) || "Задачи";
+        await transaction.client.query("INSERT INTO couple_task_lists (couple_id,name,created_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [transaction.coupleId, listName, membership.user.id]);
+        const found = await transaction.client.query("SELECT id,name FROM couple_task_lists WHERE couple_id=$1 AND lower(name)=lower($2) LIMIT 1", [transaction.coupleId, listName]);
+        list = found.rows[0];
+      }
+      if (!list) {
+        await transaction.client.query("ROLLBACK");
+        return NextResponse.json({ error: "Выберите список задач вашей пары." }, { status: 400 });
+      }
+      taskListId = String(list.id);
+      const normalizedTask = normalizeDetails("task", { ...updatedDetails, taskListId, listName: list.name });
+      if (normalizedTask.error) throw new Error("task_list_details_invalid");
+      updatedDetails = normalizedTask.details ?? {};
+    }
     if (input.kind === "collection" && detailsProvided && detailsResult.details.assignee && detailsResult.details.assignee !== "both") {
       const assignee = await transaction.client.query("SELECT 1 FROM couple_members WHERE couple_id=$1 AND user_id=$2", [transaction.coupleId, detailsResult.details.assignee]);
       if (!assignee.rowCount) {
@@ -467,13 +667,15 @@ export async function PATCH(request: Request) {
            completed_at = CASE WHEN $7 THEN COALESCE(completed_at, NOW()) ELSE NULL END,
             collection_category = $9, sort_order = COALESCE($10::integer, sort_order),
             details = CASE WHEN $11::boolean THEN $12::jsonb WHEN $9::text IS DISTINCT FROM collection_category THEN '{}'::jsonb ELSE details END,
+            shopping_list_id = CASE WHEN $9::text='shopping' THEN $13::uuid ELSE NULL END,
+            task_list_id = CASE WHEN $9::text='task' THEN $14::uuid ELSE NULL END,
             updated_at = NOW()
        WHERE id = $1 AND couple_id = $2 AND kind = $8
        RETURNING id, kind, title, body AS description, url, starts_at AS "startsAt",
                  completed_at AS "completedAt", collection_category AS "collectionCategory",
-                  details, calendar_event_id AS "calendarEventId", sort_order AS "sortOrder",
+                 details, shopping_list_id AS "shoppingListId", task_list_id AS "taskListId", calendar_event_id AS "calendarEventId", sort_order AS "sortOrder",
                  created_at AS "createdAt", updated_at AS "updatedAt"`,
-       [id, transaction.coupleId, entry.title, entry.description, entry.url, entry.startsAt, entry.completed, input.kind, collectionCategory, requestedOrder, detailsProvided, JSON.stringify(detailsResult.details)]
+       [id, transaction.coupleId, entry.title, entry.description, entry.url, entry.startsAt, entry.completed, input.kind, collectionCategory, requestedOrder, detailsProvided, JSON.stringify(updatedDetails), shoppingListId, taskListId]
     );
     if (!result.rows[0]) {
       await transaction.client.query("ROLLBACK");

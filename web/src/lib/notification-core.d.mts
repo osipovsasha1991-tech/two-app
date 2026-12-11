@@ -4,6 +4,9 @@ export interface NotificationSettings {
   anniversariesEnabled: boolean;
   travelEnabled: boolean;
   tasksEnabled: boolean;
+  timeZone: string;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
 }
 
 export interface NotificationCandidate {

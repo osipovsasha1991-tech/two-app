@@ -17,6 +17,36 @@ self.addEventListener("message", (event) => {
   if (event.data === "TWO_SKIP_WAITING") self.skipWaiting();
 });
 
+self.addEventListener("push", (event) => {
+  let tag;
+  try {
+    const data = event.data?.json();
+    if (typeof data?.tag === "string" && /^two-[a-f0-9]{24}$/.test(data.tag)) tag = data.tag;
+  } catch { /* Notification content and destinations stay fixed in the worker. */ }
+  event.waitUntil(self.registration.showNotification("TWO", {
+    body: "В TWO есть новое напоминание.",
+    icon: "/icon1",
+    badge: "/icon1",
+    ...(tag ? { tag } : {}),
+    renotify: false,
+    data: { path: "/space" },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const target = new URL("/space", self.location.origin).href;
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      if (new URL(client.url).origin !== self.location.origin) continue;
+      const navigated = await client.navigate(target);
+      if (navigated) return navigated.focus();
+    }
+    return self.clients.openWindow(target);
+  })());
+});
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);

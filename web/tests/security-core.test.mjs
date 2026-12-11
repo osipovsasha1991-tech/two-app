@@ -356,7 +356,7 @@ test("couple entry API scopes every operation to the signed-in member's couple",
   assert.match(route, /async function beginMembershipTransaction/);
   assert.ok(route.indexOf("SELECT id FROM users WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE"));
   assert.ok(route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE"));
-  assert.equal((route.match(/beginMembershipTransaction\(membership\.user\.id\)/g) ?? []).length, 9, "all mutating entry actions must revalidate membership under the couple lock");
+  assert.equal((route.match(/beginMembershipTransaction\(membership\.user\.id\)/g) ?? []).length, 10, "all mutating entry actions must revalidate membership under the couple lock");
   assert.match(route, /transaction\.client\.query\("ROLLBACK"\)/);
   assert.match(route, /transaction\.client\.release\(destroy\)/);
 });
@@ -396,7 +396,7 @@ test("couple name changes require same-origin owner membership and bounded input
   assert.ok(route.indexOf("SELECT id FROM users WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1"));
   assert.ok(route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE"));
   assert.match(route, /await client\.query\("COMMIT"\)/);
-  assert.match(route, /WHERE id = \$1 RETURNING id, name, created_at/);
+  assert.match(route, /WHERE id = \$1\s+RETURNING id, name, created_at/);
   assert.match(page, /method: "PATCH"/);
   assert.match(page, /Название пространства/);
 });
@@ -595,7 +595,7 @@ test("photo and avatar APIs enforce same-origin, pair membership, and private st
   assert.match(photo, /SELECT couple_id FROM couple_members WHERE user_id = \$1/);
   assert.match(photo, /objectStorage\.validateAndPromoteImage\(pendingKey, objectKey\)/);
   assert.match(photo, /readBoundedJson\(request, 16 \* 1024\)/);
-  assert.match(photo, /10 \* 1024 \* 1024/);
+  assert.match(photo, /MAX_UPLOAD_BYTES = 40 \* 1024 \* 1024/);
   assert.match(photo, /pg_advisory_xact_lock/);
   assert.match(photoView, /WHERE p\.id = \$1 AND cm\.user_id = \$2/);
   assert.match(avatar, /isSameOriginRequest\(request\)/);
@@ -630,7 +630,7 @@ test("uploaded images are decoded, MIME-matched, bounded, and re-encoded", async
   assert.equal((await sharp(normalized.body).metadata()).format, "png");
   assert.equal(await normalizeImageBuffer(validPng, "image/jpeg"), null);
   assert.equal(await normalizeImageBuffer(Buffer.from("not an image"), "image/png"), null);
-  const oversized = await sharp({ create: { width: 8_001, height: 1, channels: 3, background: "red" } }).png().toBuffer();
+  const oversized = await sharp({ create: { width: 10_001, height: 1, channels: 3, background: "red" } }).png().toBuffer();
   assert.equal(await normalizeImageBuffer(oversized, "image/png"), null);
 });
 
@@ -674,9 +674,9 @@ test("object storage deletion failures leave photo and avatar metadata retryable
   const photos = await readFile(new URL("../src/app/api/couples/photos/route.ts", import.meta.url), "utf8");
   const avatar = await readFile(new URL("../src/app/api/profile/avatar/route.ts", import.meta.url), "utf8");
   const leave = await readFile(new URL("../src/app/api/couples/leave/route.ts", import.meta.url), "utf8");
-  assert.ok(photos.indexOf("await enqueueObjectDeletions(client, [photo.rows[0].object_key])") < photos.indexOf('DELETE FROM couple_photos WHERE id = $1 AND couple_id = $2'));
+  assert.ok(photos.indexOf("await enqueueObjectDeletions(client, [photo.rows[0].object_key, photo.rows[0].thumbnail_key]") < photos.indexOf('DELETE FROM couple_photos WHERE id = $1 AND couple_id = $2'));
   assert.ok(avatar.indexOf("if (oldKey) await enqueueObjectDeletions(client, [oldKey])") < avatar.indexOf("UPDATE profiles SET avatar_key = NULL"));
-  assert.ok(leave.indexOf("await enqueueObjectDeletions(client, photoKeys.rows.map") < leave.indexOf('DELETE FROM couples WHERE id = $1'));
+  assert.ok(leave.indexOf("await enqueueObjectDeletions(client, photoKeys.rows.flatMap") < leave.indexOf('DELETE FROM couples WHERE id = $1'));
 });
 
 test("PWA service worker caches public assets only and provides an offline fallback", async () => {

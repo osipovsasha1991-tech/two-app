@@ -4,29 +4,53 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 
-type Photo = { id: string; entryId: string | null; albumId: string | null; sortOrder: number; calendarEventId: string | null; isFavorite: boolean; contentType: string; caption: string; takenAt: string | null; createdAt: string; url: string };
-type Album = { id: string; title: string; description: string; startsOn: string | null; endsOn: string | null; coverPhotoId: string | null; photoCount: number };
-type EventOption = { id: string; title: string; startsAt: string; recurrence?: { frequency: string } };
-type RecipeOption = { id: string; title: string };
-const MAX_BYTES = 10 * 1024 * 1024;
-const ACCEPTED = new Set(["image/jpeg", "image/png", "image/webp"]);
+type Photo = { id: string; entryId: string | null; albumId: string | null; albumIds: string[]; tripIds: string[]; albumSortOrder?: number; calendarLinks: Array<{ eventId: string; occurrenceStart: string | null }>; sortOrder: number; calendarEventId: string | null; isFavorite: boolean; visibility: "shared" | "private"; isMine: boolean; contentType: string; caption: string; takenAt: string | null; createdAt: string; url: string; thumbnailUrl: string };
+type Album = { id: string; title: string; description: string; startsOn: string | null; endsOn: string | null; coverPhotoId: string | null; coverUrl: string | null; photoCount: number; visibility: "shared" | "private"; isMine: boolean; tripId: string | null; tripTitle?: string | null };
+type EventOption = { id: string; title: string; startsAt: string; seriesOccurrenceStart?: string; recurrence?: { frequency: string } };
+type RecipeOption = { id: string; title: string; category: "recipe" | "place" };
+const MAX_BYTES = 40 * 1024 * 1024;
+const ACCEPTED = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+const MAX_QUEUE_BYTES = 120 * 1024 * 1024;
 
-export default function CouplePhotos() {
+function photoMime(file: File): string | null {
+  if (ACCEPTED.has(file.type)) return file.type;
+  const extension = file.name.split(".").at(-1)?.toLowerCase();
+  if (extension === "jpg" || extension === "jpeg") return "image/jpeg";
+  if (extension === "png") return "image/png";
+  if (extension === "webp") return "image/webp";
+  if (extension === "heic") return "image/heic";
+  if (extension === "heif") return "image/heif";
+  return null;
+}
+
+export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null }) {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [events, setEvents] = useState<EventOption[]>([]);
   const [recipes, setRecipes] = useState<RecipeOption[]>([]);
   const [files, setFiles] = useState<File[]>([]);
+  const uploadIds = useRef(new WeakMap<File, string>());
+  const activeXhr = useRef<XMLHttpRequest | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; filePercent: number; totalPercent: number; fileIndex: number; completedCount: number; totalFiles: number } | null>(null);
+  const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
+  const previewUrls = useMemo(() => files.map((file) => ({ file, url: URL.createObjectURL(file) })), [files]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [caption, setCaption] = useState("");
   const [takenAt, setTakenAt] = useState("");
-  const [albumId, setAlbumId] = useState("");
+  const [albumId, setAlbumId] = useState(initialAlbumId ?? "");
   const [calendarEventId, setCalendarEventId] = useState("");
+  const [occurrenceStart, setOccurrenceStart] = useState("");
+  const [visibility, setVisibility] = useState<"private" | "shared">("private");
   const [recipeEntryId, setRecipeEntryId] = useState("");
   const [filter, setFilter] = useState<"all" | "favorites" | "chronology">("all");
-  const [selectedAlbumId, setSelectedAlbumId] = useState("");
+  const [galleryTab, setGalleryTab] = useState<"all" | "shared" | "personal" | "albums" | "trips">("all");
+  const [search, setSearch] = useState("");
+  const [monthFilter, setMonthFilter] = useState("");
+  const [albumVisibility, setAlbumVisibility] = useState<"shared" | "private">("private");
+  const [selectedAlbumId, setSelectedAlbumId] = useState(initialAlbumId ?? "");
   const [showAlbumForm, setShowAlbumForm] = useState(false);
+  const [showUploader, setShowUploader] = useState(false);
   const [editingAlbum, setEditingAlbum] = useState<Album | null>(null);
   const [pendingDeleteAlbum, setPendingDeleteAlbum] = useState<Album | null>(null);
   const [albumTitle, setAlbumTitle] = useState("");
@@ -42,22 +66,40 @@ export default function CouplePhotos() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const touchStartX = useRef<number | null>(null);
+  const pinchStartDistance = useRef<number | null>(null);
+  const handledFocusPhotoId = useRef<string | null>(null);
+
+  useEffect(() => () => { for (const preview of previewUrls) if (preview.url) URL.revokeObjectURL(preview.url); }, [previewUrls]);
 
   const load = useCallback(async (cursor?: string, append = false) => {
-    const [photoResponse, albumResponse, recipeResponse] = await Promise.all([
-      fetch(`/api/couples/photos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, { cache: "no-store" }),
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (selectedAlbumId) params.set("albumId", selectedAlbumId);
+    if (galleryTab === "shared") params.set("scope", "shared");
+    if (galleryTab === "personal") params.set("scope", "private");
+    if (galleryTab === "trips") params.set("tripOnly", "1");
+    if (monthFilter) params.set("month", monthFilter);
+    if (search.trim()) params.set("q", search.trim());
+    if (filter === "favorites") params.set("favorite", "1");
+    const [photoResponse, albumResponse, recipeResponse, placeResponse] = await Promise.all([
+      fetch(`/api/couples/photos${params.size ? `?${params}` : ""}`, { cache: "no-store" }),
       fetch("/api/couples/albums", { cache: "no-store" }),
       fetch("/api/couples/entries?kind=collection&category=recipe", { cache: "no-store" }),
+      fetch("/api/couples/entries?kind=collection&category=place", { cache: "no-store" }),
     ]);
-    const [photoBody, albumBody, recipeBody] = await Promise.all([photoResponse.json(), albumResponse.json(), recipeResponse.json()]);
+    const [photoBody, albumBody, recipeBody, placeBody] = await Promise.all([photoResponse.json(), albumResponse.json(), recipeResponse.json(), placeResponse.json()]);
     if (!photoResponse.ok) throw new Error(photoBody.error || "Не удалось загрузить фотографии.");
     if (!albumResponse.ok) throw new Error(albumBody.error || "Не удалось загрузить альбомы.");
     if (!recipeResponse.ok) throw new Error(recipeBody.error || "Не удалось загрузить рецепты.");
+    if (!placeResponse.ok) throw new Error(placeBody.error || "Не удалось загрузить места.");
     setPhotos((current) => append ? [...current, ...photoBody.photos] : photoBody.photos);
     setNextCursor(typeof photoBody.nextCursor === "string" ? photoBody.nextCursor : null);
     setAlbums(albumBody.albums);
-    setRecipes(Array.isArray(recipeBody.entries) ? recipeBody.entries.map((entry: { id: string; title: string }) => ({ id: entry.id, title: entry.title })) : []);
-  }, []);
+    setRecipes([
+      ...(Array.isArray(recipeBody.entries) ? recipeBody.entries.map((entry: { id: string; title: string }) => ({ id: entry.id, title: entry.title, category: "recipe" as const })) : []),
+      ...(Array.isArray(placeBody.entries) ? placeBody.entries.map((entry: { id: string; title: string }) => ({ id: entry.id, title: entry.title, category: "place" as const })) : []),
+    ]);
+  }, [filter, galleryTab, monthFilter, search, selectedAlbumId]);
 
   useEffect(() => {
     let active = true;
@@ -67,6 +109,11 @@ export default function CouplePhotos() {
     void fetch(`/api/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { cache: "no-store" }).then((response) => response.json()).then((body) => {
       if (active && Array.isArray(body.events)) setEvents(body.events);
     }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     void Promise.resolve().then(() => load()).catch((error: unknown) => { if (active) setMessage(error instanceof Error ? error.message : "Не удалось загрузить фотографии."); });
     return () => { active = false; };
   }, [load]);
@@ -75,52 +122,87 @@ export default function CouplePhotos() {
     event.preventDefault();
     if (!files.length) return;
     setMessage("");
-    const heic = files.some((candidate) => /\.(?:heic|heif)$/iu.test(candidate.name) || /image\/(?:heic|heif)/iu.test(candidate.type));
-    if (heic) { setMessage("Формат HEIC/HEIF пока не поддерживается. На iPhone выберите JPEG в настройках камеры или экспортируйте фото как JPEG."); return; }
     if (files.length > 5) { setMessage("За один раз можно загрузить не больше пяти фотографий."); return; }
-    if (files.some((candidate) => !ACCEPTED.has(candidate.type))) { setMessage("Поддерживаются только фотографии JPEG, PNG и WebP."); return; }
-    if (files.some((candidate) => candidate.size < 1 || candidate.size > MAX_BYTES)) { setMessage("Размер каждой фотографии должен быть не больше 10 МБ."); return; }
+    if (files.some((candidate) => !photoMime(candidate))) { setMessage("Поддерживаются JPEG, PNG, WebP, HEIC и HEIF."); return; }
+    if (files.some((candidate) => candidate.size < 1 || candidate.size > MAX_BYTES) || files.reduce((total, file) => total + file.size, 0) > MAX_QUEUE_BYTES) {
+      setMessage("Размер фотографии — до 40 МБ, общий размер очереди — до 120 МБ."); return;
+    }
+    const targetAlbum = albums.find((album) => album.id === albumId);
+    const photoVisibility = targetAlbum?.visibility ?? visibility;
+    if (photoVisibility === "shared" && !window.confirm("Все выбранные фотографии будут видны вашему партнёру. Продолжить?")) return;
     setBusy(true);
     let completedCount = 0;
+    const totalBytes = files.reduce((total, file) => total + file.size, 0);
+    let completedBytes = 0;
+    let currentId: string | null = null;
     try {
-      for (const currentFile of files) {
-        const start = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "upload", contentType: currentFile.type, albumId: albumId || null, calendarEventId: calendarEventId || null, entryId: recipeEntryId || null }) });
+      for (const [fileIndex, currentFile] of files.entries()) {
+        const contentType = photoMime(currentFile);
+        if (!contentType) throw new Error("Формат фотографии не поддерживается.");
+        const uploadId = uploadIds.current.get(currentFile) ?? crypto.randomUUID();
+        uploadIds.current.set(currentFile, uploadId);
+        currentId = uploadId;
+        const start = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+          action: "upload", id: uploadId, contentType, visibility: photoVisibility,
+          albumId: albumId || null, calendarEventId: calendarEventId || null, occurrenceStart: occurrenceStart || null,
+          entryId: recipeEntryId || null, confirmShare: photoVisibility === "shared",
+        }) });
         const upload = await start.json();
         if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку.");
+        if (upload.alreadyCompleted) {
+          completedCount += 1; completedBytes += currentFile.size;
+          setUploadProgress({ fileName: currentFile.name, filePercent: 100, totalPercent: Math.round(completedBytes / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length });
+          continue;
+        }
+        setActiveUploadId(uploadId);
         const form = new FormData();
         for (const [key, value] of Object.entries(upload.fields as Record<string, string>)) form.append(key, value);
         form.append("file", currentFile);
-        const stored = await fetch(upload.url as string, { method: "POST", body: form });
-        if (!stored.ok) throw new Error("Хранилище не приняло файл. Проверьте CORS bucket.");
-        const completed = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: upload.id, albumId: albumId || null, calendarEventId: calendarEventId || null, entryId: recipeEntryId || null, caption, takenAt: takenAt ? new Date(takenAt).toISOString() : null }) });
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          activeXhr.current = xhr;
+          xhr.open("POST", upload.url as string);
+          xhr.upload.onprogress = (progress) => {
+            if (progress.lengthComputable) setUploadProgress({ fileName: currentFile.name, filePercent: Math.round(progress.loaded / progress.total * 100), totalPercent: Math.round((completedBytes + currentFile.size * progress.loaded / progress.total) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length });
+          };
+          xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error("Хранилище не приняло файл. Проверьте CORS bucket."));
+          xhr.onerror = () => reject(new Error("Не удалось передать файл в хранилище. Проверьте подключение к сети."));
+          xhr.onabort = () => reject(new Error("Загрузка отменена."));
+          xhr.send(form);
+        });
+        const completed = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: uploadId, caption, takenAt: takenAt ? new Date(`${takenAt}T12:00:00`).toISOString() : null }) });
         const result = await completed.json();
         if (!completed.ok) throw new Error(result.error || "Не удалось проверить и сохранить фотографию.");
         completedCount += 1;
+        completedBytes += currentFile.size;
+        currentId = null;
+        setActiveUploadId(null);
+        setUploadProgress({ fileName: currentFile.name, filePercent: 100, totalPercent: Math.round(completedBytes / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length });
       }
-      setFiles([]); setCaption(""); setTakenAt(""); setAlbumId(""); setCalendarEventId(""); setRecipeEntryId("");
+      setFiles([]); setCaption(""); setTakenAt(""); setAlbumId(initialAlbumId ?? ""); setCalendarEventId(""); setOccurrenceStart(""); setRecipeEntryId(""); setUploadProgress(null); setShowUploader(false);
       const input = document.getElementById("couple-photo-file") as HTMLInputElement | null;
       if (input) input.value = "";
       await load();
-      setMessage(completedCount === 1 ? "Фотография добавлена в общее пространство." : `Добавлено фотографий: ${completedCount}.`);
+      setMessage(completedCount === 1 ? "Воспоминание сохранено." : `Сохранено фотографий: ${completedCount}.`);
     } catch (error) {
+      if (currentId) await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "cancel", id: currentId }) }).catch(() => undefined);
       setFiles(files.slice(completedCount));
       const detail = error instanceof Error ? error.message : "Не удалось загрузить фотографии.";
       setMessage(completedCount ? `Успешно сохранено ${completedCount} из ${files.length}. Выберите оставшиеся фотографии отдельно. ${detail}` : detail);
       if (completedCount) await load();
-    } finally { setBusy(false); }
+    } finally { activeXhr.current = null; setActiveUploadId(null); setUploadProgress(null); setBusy(false); }
   }
 
   function chooseFiles(fileList: FileList | null) {
     const selected = Array.from(fileList ?? []);
-    if (selected.some((candidate) => /\.(?:heic|heif)$/iu.test(candidate.name) || /image\/(?:heic|heif)/iu.test(candidate.type))) {
-      setFiles([]);
-      setMessage("Формат HEIC/HEIF пока не поддерживается. На iPhone выберите JPEG в настройках камеры или экспортируйте фото как JPEG.");
-      return;
-    }
     if (selected.length > 5) { setFiles([]); setMessage("За один раз можно загрузить не больше пяти фотографий."); return; }
+    if (selected.some((file) => !photoMime(file))) { setFiles([]); setMessage("Выберите изображение JPEG, PNG, WebP, HEIC или HEIF."); return; }
+    if (selected.some((file) => file.size > MAX_BYTES) || selected.reduce((total,file)=>total+file.size,0)>MAX_QUEUE_BYTES) { setFiles([]); setMessage("Размер фотографии — до 40 МБ, общий размер очереди — до 120 МБ."); return; }
     setFiles(selected);
     setMessage("");
   }
+
+  function cancelUpload() { activeXhr.current?.abort(); }
 
   async function remove() {
     if (!pendingDelete) return;
@@ -129,7 +211,9 @@ export default function CouplePhotos() {
       const response = await fetch(`/api/couples/photos?id=${encodeURIComponent(pendingDelete.id)}`, { method: "DELETE" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось удалить фотографию.");
-      setPendingDelete(null); await load();
+      setPendingDelete(null);
+      if (selectedPhoto?.id === pendingDelete.id) setSelectedPhoto(null);
+      await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось удалить фотографию."); }
     finally { setBusy(false); }
   }
@@ -146,6 +230,7 @@ export default function CouplePhotos() {
 
   function beginAlbumEdit(album: Album | null = null) {
     setEditingAlbum(album);
+    setAlbumVisibility(album?.visibility ?? "private");
     setAlbumTitle(album?.title ?? "");
     setAlbumDescription(album?.description ?? "");
     setAlbumStartsOn(album?.startsOn?.slice(0, 10) ?? "");
@@ -155,11 +240,12 @@ export default function CouplePhotos() {
 
   async function saveAlbum(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!editingAlbum && albumVisibility === "shared" && !window.confirm("Общий альбом и его фотографии будут видны обоим участникам. Создать его?")) return;
     setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/couples/albums", {
         method: editingAlbum ? "PATCH" : "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(editingAlbum ? { id: editingAlbum.id } : {}), title: albumTitle, description: albumDescription, startsOn: albumStartsOn || null, endsOn: albumEndsOn || null }),
+        body: JSON.stringify({ ...(editingAlbum ? { id: editingAlbum.id } : {}), title: albumTitle, description: albumDescription, startsOn: albumStartsOn || null, endsOn: albumEndsOn || null, ...(!editingAlbum ? { visibility: albumVisibility } : {}) }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось сохранить альбом.");
@@ -188,7 +274,7 @@ export default function CouplePhotos() {
     setBusy(true);
     try {
       const response = await fetch("/api/couples/photos", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-        id: selectedPhoto.id, caption: photoCaption, takenAt: photoTakenAt ? new Date(`${photoTakenAt}T12:00:00`).toISOString() : null, albumId: photoAlbumId || null,
+        id: selectedPhoto.id, caption: photoCaption, takenAt: photoTakenAt ? new Date(`${photoTakenAt}T12:00:00`).toISOString() : null,
       }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось изменить фотографию.");
@@ -213,17 +299,87 @@ export default function CouplePhotos() {
     finally { setBusy(false); }
   }
 
+  async function updatePhotoAlbum(photo: Photo, album: Album | null, operation: "add" | "remove") {
+    if (!album) return;
+    setBusy(true);
+    try {
+      const response = await fetch("/api/couples/photos", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "album-link", id: photo.id, albumId: album.id, operation }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось изменить альбом фотографии.");
+      await load();
+      setSelectedPhoto((current) => current?.id === photo.id ? { ...current, albumIds: operation === "add" ? [...new Set([...current.albumIds, album.id])] : current.albumIds.filter((id) => id !== album.id) } : current);
+      setMessage(operation === "add" ? "Фотография добавлена в альбом. Оригинал сохранён отдельно." : "Фотография убрана из альбома. Оригинал сохранён.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось изменить альбом фотографии."); }
+    finally { setBusy(false); }
+  }
+
+  async function changePhotoVisibility(photo: Photo, next: "shared" | "private") {
+    const confirmed = window.confirm(next === "shared"
+      ? "Партнёр получит доступ к этому воспоминанию. Личные альбомы и обложки будут отсоединены. Продолжить?"
+      : "Воспоминание станет личным и исчезнет из общих альбомов, календаря, путешествий и главной партнёра. Продолжить?");
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const response = await fetch("/api/couples/photos", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        action: "visibility", id: photo.id, visibility: next, confirmShare: next === "shared", confirmPrivate: next === "private",
+      }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось изменить доступ к фотографии.");
+      setSelectedPhoto(null);
+      await load();
+      setMessage(next === "shared" ? "Воспоминание теперь общее." : "Воспоминание теперь личное.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось изменить доступ к фотографии."); }
+    finally { setBusy(false); }
+  }
+
   const openPhoto = useCallback((photo: Photo) => {
     setZoomed(false);
     setSelectedPhoto(photo); setPhotoCaption(photo.caption);
     setPhotoTakenAt(photo.takenAt ? new Date(photo.takenAt).toISOString().slice(0, 10) : "");
-    setPhotoAlbumId(photo.albumId ?? "");
-  }, []);
+    setPhotoAlbumId(selectedAlbumId || photo.albumIds[0] || photo.albumId || "");
+  }, [selectedAlbumId]);
+
+  async function setCoupleCover(photo: Photo) {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/couples/mine", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_cover", photoId: photo.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Не удалось изменить общую фотографию.");
+      window.dispatchEvent(new CustomEvent("two:couple-cover-updated", { detail: { photoId: photo.id } }));
+      setMessage("Общая фотография пары обновлена.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось изменить общую фотографию.");
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!focusPhotoId) {
+      handledFocusPhotoId.current = null;
+      return;
+    }
+    if (handledFocusPhotoId.current === focusPhotoId) return;
+    const photo = photos.find((item) => item.id === focusPhotoId);
+    if (!photo) return;
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      handledFocusPhotoId.current = focusPhotoId;
+      openPhoto(photo);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [focusPhotoId, openPhoto, photos]);
 
   async function movePhoto(photo: Photo, direction: "up" | "down") {
     setBusy(true);
     try {
-      const response = await fetch("/api/couples/photos", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "move", id: photo.id, direction }) });
+      const response = await fetch("/api/couples/photos", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "move", id: photo.id, albumId: selectedAlbumId || photoAlbumId || photo.albumId, direction }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось изменить порядок.");
       await load();
@@ -231,9 +387,59 @@ export default function CouplePhotos() {
     finally { setBusy(false); }
   }
 
-  const visiblePhotos = useMemo(() => photos.filter((photo) => (!selectedAlbumId || photo.albumId === selectedAlbumId) && (filter !== "favorites" || photo.isFavorite)).slice().sort((left, right) => filter === "chronology"
-    ? new Date(left.takenAt || left.createdAt).getTime() - new Date(right.takenAt || right.createdAt).getTime()
-    : selectedAlbumId ? left.sortOrder - right.sortOrder || new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime() : new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()), [photos, selectedAlbumId, filter]);
+  const visiblePhotos = useMemo(() => photos.filter((photo) => {
+    const searchable = `${photo.caption} ${photo.albumIds.map((id) => { const album = albums.find((item) => item.id === id); return `${album?.title ?? ""} ${album?.description ?? ""}`; }).join(" ")}`.toLocaleLowerCase("ru-RU");
+    const dated = new Date(photo.takenAt || photo.createdAt);
+    const inMonth = !monthFilter || `${dated.getFullYear()}-${String(dated.getMonth() + 1).padStart(2, "0")}` === monthFilter;
+    const belongsToTrip = photo.tripIds.length > 0;
+    return (!selectedAlbumId || photo.albumIds.includes(selectedAlbumId) || photo.albumId === selectedAlbumId)
+      && (galleryTab !== "shared" || photo.visibility === "shared")
+      && (galleryTab !== "personal" || (photo.visibility === "private" && photo.isMine))
+      && (galleryTab !== "trips" || belongsToTrip)
+      && (filter !== "favorites" || photo.isFavorite)
+      && (!search.trim() || searchable.includes(search.trim().toLocaleLowerCase("ru-RU")))
+      && inMonth;
+  }).slice().sort((left, right) => selectedAlbumId
+    ? (left.albumSortOrder ?? left.sortOrder) - (right.albumSortOrder ?? right.sortOrder) || new Date(right.takenAt || right.createdAt).getTime() - new Date(left.takenAt || left.createdAt).getTime()
+    : new Date(right.takenAt || right.createdAt).getTime() - new Date(left.takenAt || left.createdAt).getTime()), [photos, selectedAlbumId, filter, galleryTab, albums, search, monthFilter]);
+
+  const visibleAlbums = useMemo(() => albums.filter((album) => {
+    if (galleryTab === "shared" && (album.visibility !== "shared" || album.tripId)) return false;
+    if (galleryTab === "personal" && (album.visibility !== "private" || !album.isMine)) return false;
+    if (galleryTab === "trips" && !album.tripId) return false;
+    const needle = search.trim().toLocaleLowerCase("ru-RU");
+    return !needle || `${album.title} ${album.description} ${album.tripTitle ?? ""}`.toLocaleLowerCase("ru-RU").includes(needle);
+  }), [albums, galleryTab, search]);
+
+  const selectedAlbum = albums.find((album) => album.id === selectedAlbumId) ?? null;
+  const editablePhotoAlbums = selectedPhoto ? albums.filter((album) => album.visibility === selectedPhoto.visibility && (selectedPhoto.visibility === "shared" || album.isMine)) : [];
+
+  async function sharePhoto(photo: Photo) {
+    const url = new URL(photo.url, window.location.origin).toString();
+    try {
+      if (navigator.share) await navigator.share({ title: photo.caption || "Воспоминание TWO", url });
+      else if (navigator.clipboard) { await navigator.clipboard.writeText(url); setMessage("Ссылка скопирована. Для просмотра потребуется доступ к аккаунту TWO."); }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      setMessage("Не удалось открыть меню отправки.");
+    }
+  }
+
+  function switchGalleryTab(tab: typeof galleryTab) {
+    setGalleryTab(tab);
+    setSelectedAlbumId("");
+    setAlbumId("");
+    setMonthFilter("");
+  }
+
+  function chooseCalendarEvent(value: string) {
+    const separator = value.indexOf("|");
+    const id = separator >= 0 ? value.slice(0, separator) : value;
+    const occurrence = separator >= 0 ? value.slice(separator + 1) : "";
+    const event = events.find((item) => item.id === id && (item.seriesOccurrenceStart ?? "") === occurrence);
+    setCalendarEventId(event?.id ?? "");
+    setOccurrenceStart(event?.seriesOccurrenceStart ?? "");
+  }
 
   const stepPhoto = useCallback((direction: -1 | 1) => {
     if (!selectedPhoto) return;
@@ -252,46 +458,134 @@ export default function CouplePhotos() {
     return () => window.removeEventListener("keydown", handleKey);
   }, [selectedPhoto, stepPhoto]);
 
-  return <section className="mt-8 rounded-2xl border border-[#e4dfd4] bg-white/70 p-5">
-    <p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 text-xl">Общие фотографии</h2>
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-      <p className="text-sm text-[var(--muted)]">Альбомы сохраняют фотографии и даты вместе. Удаление альбома не удаляет сами фотографии.</p>
-      <button type="button" onClick={() => beginAlbumEdit()} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Создать альбом</button>
+  const tabOptions: Array<{ id: typeof galleryTab; label: string }> = [
+    { id: "all", label: "Все фотографии" }, { id: "shared", label: "Общие альбомы" },
+    { id: "personal", label: "Личные альбомы" }, { id: "trips", label: "Путешествия" },
+  ];
+  const selectedPhotoIndex = selectedPhoto ? visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) : -1;
+  const eventOptions = events.map((event) => ({ ...event, value: event.id + "|" + (event.seriesOccurrenceStart ?? "") }));
+  const uploadAlbums = albums.filter((album) => album.visibility === visibility && (visibility === "shared" || album.isMine));
+
+  return <section className="mt-8 overflow-hidden rounded-[1.75rem] border border-[#e4dfd4] bg-white/75 shadow-[0_24px_70px_-52px_rgba(27,52,40,.35)]">
+    <div className="border-b border-[var(--line)] px-4 py-5 sm:px-7 sm:py-7">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-3xl text-[var(--ink)]">Воспоминания</h2><p className="mt-2 max-w-xl text-sm leading-6 text-[var(--muted)]">Фотографии и моменты, к которым хочется возвращаться.</p></div>
+        <div className="flex w-full gap-2 sm:w-auto">
+          <button type="button" onClick={() => beginAlbumEdit()} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)] sm:flex-none">Новый альбом</button>
+          <button type="button" data-button-variant="primary" onClick={() => setShowUploader((open) => !open)} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white sm:flex-none">{showUploader ? "Скрыть загрузку" : "Добавить фото"}</button>
+        </div>
+      </div>
+      <div role="tablist" aria-label="Разделы воспоминаний" className="mt-6 grid grid-cols-2 gap-1 rounded-2xl bg-[#f2efe7] p-1 sm:grid-cols-4">
+        {tabOptions.map((tab) => <button key={tab.id} type="button" role="tab" aria-selected={galleryTab === tab.id} data-button-variant={galleryTab === tab.id ? "primary" : "secondary"} onClick={() => switchGalleryTab(tab.id)} className={galleryTab === tab.id ? "min-h-11 rounded-xl bg-[var(--forest)] px-2 text-xs font-medium text-white sm:text-sm" : "min-h-11 rounded-xl px-2 text-xs text-[var(--muted)] sm:text-sm"}>{tab.label}</button>)}
+      </div>
+      <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <label className="sr-only" htmlFor="memories-search">Поиск по фотографиям и альбомам</label>
+        <input id="memories-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Найти фото или альбом" className="min-h-11 min-w-0 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-4 text-sm outline-none focus:border-[var(--gold)]" />
+        <label className="sr-only" htmlFor="memories-month">Перейти к месяцу</label>
+        <input id="memories-month" type="month" value={monthFilter} onChange={(event) => setMonthFilter(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" />
+        <div role="group" aria-label="Фильтр фотографий" className="flex rounded-xl bg-[#f2efe7] p-1">
+          <button type="button" aria-pressed={filter !== "favorites"} onClick={() => setFilter("chronology")} className={filter !== "favorites" ? "min-h-9 rounded-lg bg-white px-3 text-xs text-[var(--forest)] shadow-sm" : "min-h-9 rounded-lg px-3 text-xs text-[var(--muted)]"}>Хронология</button>
+          <button type="button" aria-pressed={filter === "favorites"} onClick={() => setFilter(filter === "favorites" ? "chronology" : "favorites")} className={filter === "favorites" ? "min-h-9 rounded-lg bg-white px-3 text-xs text-[var(--forest)] shadow-sm" : "min-h-9 rounded-lg px-3 text-xs text-[var(--muted)]"}>Избранное</button>
+        </div>
+      </div>
     </div>
-    <div className="mt-4 flex gap-2 overflow-x-auto pb-2">
-      <button type="button" aria-pressed={!selectedAlbumId} onClick={() => setSelectedAlbumId("")} className={`min-h-10 shrink-0 rounded-full px-4 text-sm ${!selectedAlbumId ? "bg-[var(--forest)] text-white" : "border border-[var(--line)]"}`}>Все фотографии</button>
-      {albums.map((album) => <button key={album.id} type="button" aria-pressed={selectedAlbumId === album.id} onClick={() => setSelectedAlbumId(album.id)} className={`min-h-10 shrink-0 rounded-full px-4 text-sm ${selectedAlbumId === album.id ? "bg-[var(--forest)] text-white" : "border border-[var(--line)]"}`}>{album.title} · {album.photoCount}</button>)}
-    </div>
-    {selectedAlbumId && albums.find((album) => album.id === selectedAlbumId) && <div className="mt-2 flex flex-wrap gap-2">
-      <button type="button" onClick={() => beginAlbumEdit(albums.find((album) => album.id === selectedAlbumId) ?? null)} className="min-h-10 rounded-lg px-3 text-sm text-[var(--forest)] underline">Изменить альбом</button>
-      <button type="button" onClick={() => setPendingDeleteAlbum(albums.find((album) => album.id === selectedAlbumId) ?? null)} className="min-h-10 rounded-lg px-3 text-sm text-[#8b3c30] underline">Удалить альбом</button>
-    </div>}
-      <form onSubmit={submit} className="mt-4 grid gap-3">
-      <label className="grid gap-1 text-sm">Фотографии (до 5 файлов, JPEG, PNG или WebP, до 10 МБ каждый)<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple required onChange={(event) => chooseFiles(event.target.files)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] p-3" /></label>
-      {files.length > 0 && <p className="text-xs text-[var(--muted)]">Выбрано фотографий: {files.length}. Подпись и дата применятся к каждой.</p>}
-      <label className="grid gap-1 text-sm">Подпись<input maxLength={500} value={caption} onChange={(event) => setCaption(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
-      <label className="grid gap-1 text-sm">Дата<input type="date" value={takenAt} onChange={(event) => setTakenAt(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3" /></label>
-      <label className="grid gap-1 text-sm">Альбом<select value={albumId} onChange={(event) => setAlbumId(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Без альбома</option>{albums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}</select></label>
-    <label className="grid gap-1 text-sm">Прикрепить к рецепту<select value={recipeEntryId} onChange={(event) => setRecipeEntryId(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Не прикреплять</option>{recipes.map((recipe) => <option key={recipe.id} value={recipe.id}>{recipe.title}</option>)}</select></label>
-      <label className="grid gap-1 text-sm">Событие календаря (необязательно)<select value={calendarEventId} onChange={(event) => setCalendarEventId(event.target.value)} className="rounded-xl border border-[#d8d2c5] bg-[#fbfaf7] px-3 py-3"><option value="">Не связывать</option>{events.map((event) => <option key={event.id} value={event.id}>{event.title} · {new Date(event.startsAt).toLocaleDateString("ru-RU")}</option>)}</select></label>
-      <button disabled={busy || !files.length} className="rounded-xl bg-[#29483A] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Обрабатываем..." : files.length > 1 ? `Загрузить ${files.length} фотографии` : "Загрузить фотографию"}</button>
-    </form>
-    {message && <p role="status" className="mt-3 text-sm text-[#8b3c30]">{message}</p>}
-    <div role="tablist" aria-label="Виды воспоминаний" className="mt-5 grid grid-cols-3 gap-1 rounded-xl bg-[#f4f1e9] p-1">{[["all", "Все"], ["chronology", "Хронология"], ["favorites", "Избранное"]].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={filter === value} onClick={() => setFilter(value as typeof filter)} className={`min-h-11 rounded-lg px-2 text-xs ${filter === value ? "bg-[#29483A] text-white" : "text-[#77776f]"}`}>{label}</button>)}</div>
-    <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">{visiblePhotos.map((photo, index) => {
-      const album = albums.find((item) => item.id === photo.albumId);
-      const dated = new Date(photo.takenAt || photo.createdAt);
-      const month = `${dated.getFullYear()}-${String(dated.getMonth() + 1).padStart(2, "0")}`;
-      const previous = index > 0 ? visiblePhotos[index - 1] : null;
-      const previousDate = previous ? new Date(previous.takenAt || previous.createdAt) : null;
-      const previousMonth = previousDate ? `${previousDate.getFullYear()}-${String(previousDate.getMonth() + 1).padStart(2, "0")}` : null;
-      return <Fragment key={photo.id}>{filter === "chronology" && month !== previousMonth && <h3 className="col-span-full mt-3 font-serif text-lg capitalize">{dated.toLocaleDateString("ru-RU", { year: "numeric", month: "long" })}</h3>}<article className="overflow-hidden rounded-xl bg-[#f7f5ef]"><button type="button" onClick={() => openPhoto(photo)} aria-label="Открыть фотографию" className="block w-full"><Image src={photo.url} alt={photo.caption || "Фотография пары"} width={480} height={480} loading="lazy" unoptimized className="aspect-square w-full object-cover" /></button><div className="p-3">{album && <p className="text-[10px] uppercase tracking-wider text-[var(--gold)]">{album.title}{album.coverPhotoId === photo.id ? " · обложка" : ""}</p>}<p className="text-sm">{photo.caption || "Без подписи"}</p>{photo.takenAt && <p className="mt-1 text-xs text-[#77776f]">{new Date(photo.takenAt).toLocaleDateString("ru-RU")}</p>}<div className="mt-2 flex justify-between gap-2"><button disabled={busy} type="button" onClick={() => void toggleFavorite(photo)} className="text-xs text-[#29483A]">{photo.isFavorite ? "Убрать из избранного" : "В избранное"}</button><button disabled={busy} type="button" onClick={() => setPendingDelete(photo)} className="text-xs text-[#8b3c30] underline">Удалить</button></div></div></article></Fragment>;
-    })}</div>
-    {nextCursor && <button type="button" disabled={loadingMore} onClick={() => { if (!nextCursor) return; setLoadingMore(true); void load(nextCursor, true).catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Не удалось загрузить фотографии.")).finally(() => setLoadingMore(false)); }} className="mt-5 min-h-11 w-full rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)] disabled:opacity-60">{loadingMore ? "Загружаем…" : "Загрузить ещё"}</button>}
-    {!visiblePhotos.length && <p className="mt-4 text-sm text-[#77776f]">{photos.length ? "В этом разделе пока нет фотографий." : "Пока фотографий нет. Загрузите первую — она останется в приватном хранилище TWO."}</p>}
-    {showAlbumForm && <AppDialog title={editingAlbum ? "Изменить альбом" : "Новый альбом"} description="Добавляйте фотографии в альбом и связывайте его с датами вашей истории." onClose={() => setShowAlbumForm(false)} closeDisabled={busy}><form onSubmit={(event) => void saveAlbum(event)} className="grid gap-3"><label className="grid gap-1 text-sm">Название<input required maxLength={120} value={albumTitle} onChange={(event) => setAlbumTitle(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label><label className="grid gap-1 text-sm">Описание<textarea maxLength={3000} value={albumDescription} onChange={(event) => setAlbumDescription(event.target.value)} className="min-h-24 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label><div className="grid grid-cols-2 gap-2"><label className="grid gap-1 text-sm">С даты<input type="date" value={albumStartsOn} onChange={(event) => setAlbumStartsOn(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid gap-1 text-sm">По дату<input type="date" value={albumEndsOn} onChange={(event) => setAlbumEndsOn(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div><button disabled={busy} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">{busy ? "Сохраняем…" : "Сохранить альбом"}</button></form></AppDialog>}
-    {selectedPhoto && <AppDialog title="Фотография" description={selectedPhoto.calendarEventId ? "Фотография связана с событием календаря." : "Приватное воспоминание вашей пары."} onClose={() => { setSelectedPhoto(null); setZoomed(false); }}><div className="grid gap-3"><div className="relative overflow-auto rounded-xl bg-black/5" onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const startX = touchStartX.current; const endX = event.changedTouches[0]?.clientX; touchStartX.current = null; if (startX !== null && endX !== undefined && Math.abs(endX - startX) > 55) stepPhoto(endX < startX ? 1 : -1); }}><Image src={selectedPhoto.url} alt={photoCaption || "Фотография пары"} width={1200} height={1200} unoptimized onDoubleClick={() => setZoomed((current) => !current)} className={`max-h-[55dvh] w-full rounded-xl object-contain transition-transform duration-200 ${zoomed ? "scale-150" : "scale-100"}`} /></div><div className="flex justify-between gap-2"><button type="button" disabled={visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) <= 0} onClick={() => stepPhoto(-1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">← Предыдущая</button><button type="button" onClick={() => setZoomed((current) => !current)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm">{zoomed ? "Уменьшить" : "Увеличить"}</button><button type="button" disabled={visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) >= visiblePhotos.length - 1} onClick={() => stepPhoto(1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Следующая →</button></div><p className="text-center text-xs text-[var(--muted)]">Свайпните для переключения · дважды коснитесь снимка для увеличения</p><label className="grid gap-1 text-sm">Подпись<input maxLength={500} value={photoCaption} onChange={(event) => setPhotoCaption(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label><label className="grid gap-1 text-sm">Дата<input type="date" value={photoTakenAt} onChange={(event) => setPhotoTakenAt(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label><label className="grid gap-1 text-sm">Альбом<select value={photoAlbumId} onChange={(event) => setPhotoAlbumId(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value="">Без альбома</option>{albums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}</select></label><button disabled={busy} type="button" onClick={() => void savePhotoDetails()} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Сохранить изменения</button>{photoAlbumId && selectedPhoto.albumId === photoAlbumId && <button disabled={busy} type="button" onClick={() => void setAlbumCover(selectedPhoto)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Сделать обложкой альбома</button>}<button type="button" onClick={() => void toggleFavorite(selectedPhoto)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">{selectedPhoto.isFavorite ? "Убрать из избранного" : "Добавить в избранное"}</button>{selectedPhoto.albumId && <div className="flex gap-2"><button type="button" disabled={busy || visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) <= 0} onClick={() => void movePhoto(selectedPhoto, "up")} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Переместить выше</button><button type="button" disabled={busy || visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) >= visiblePhotos.length - 1} onClick={() => void movePhoto(selectedPhoto, "down")} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Переместить ниже</button></div>}</div></AppDialog>}
-    {pendingDeleteAlbum && <AppDialog title="Удалить альбом?" description="Фотографии останутся в общем архиве, но больше не будут сгруппированы в этот альбом." onClose={() => setPendingDeleteAlbum(null)} closeDisabled={busy}><div className="grid gap-3"><button type="button" disabled={busy} onClick={() => void deleteAlbum()} className="rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">{busy ? "Удаляем…" : "Удалить альбом"}</button><button type="button" disabled={busy} onClick={() => setPendingDeleteAlbum(null)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button></div></AppDialog>}
-    {pendingDelete && <AppDialog title="Удалить фотографию?" description="Фотография будет удалена из общего пространства для обоих участников." onClose={() => setPendingDelete(null)} closeDisabled={busy}><div className="grid gap-3"><button type="button" disabled={busy} onClick={() => void remove()} className="rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">{busy ? "Удаляем…" : "Удалить фотографию"}</button><button type="button" disabled={busy} onClick={() => setPendingDelete(null)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button></div></AppDialog>}
+
+    {galleryTab !== "all" && !selectedAlbumId ? <div className="p-4 sm:p-7">
+      <div className="mb-4 flex items-center justify-between gap-3"><div><p className="eyebrow">{galleryTab === "shared" ? "ВМЕСТЕ" : galleryTab === "personal" ? "ТОЛЬКО ДЛЯ ВАС" : "МАРШРУТЫ"}</p><h3 className="mt-1 font-serif text-2xl">{galleryTab === "shared" ? "Общие альбомы" : galleryTab === "personal" ? "Личные альбомы" : "Альбомы путешествий"}</h3></div>{galleryTab !== "trips" && <button type="button" onClick={() => { setAlbumVisibility(galleryTab === "shared" ? "shared" : "private"); beginAlbumEdit(); }} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Создать</button>}</div>
+      {visibleAlbums.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {visibleAlbums.map((album) => <article key={album.id} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]">
+          <button type="button" onClick={() => { setSelectedAlbumId(album.id); setAlbumId(album.id); setVisibility(album.visibility); }} className="group block w-full text-left">
+            <div className="relative aspect-[1.45] overflow-hidden bg-[#e9e6dc]">{album.coverUrl ? <Image src={album.coverUrl} alt="" width={900} height={620} unoptimized loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#e7e2d5] to-[#d7dfd7]"><span className="font-serif text-5xl text-[var(--forest)]/40">T</span></div>}<span className="absolute bottom-3 left-3 rounded-full bg-[#1f3028]/75 px-3 py-1 text-[11px] text-white">{album.visibility === "shared" ? "Общий альбом" : "Личный альбом"}</span></div>
+            <div className="p-4"><div className="flex items-start justify-between gap-3"><h4 className="font-serif text-xl">{album.title}</h4><span className="shrink-0 rounded-full bg-[#efece3] px-3 py-1 text-xs text-[var(--forest)]">{album.photoCount} фото</span></div>{album.tripTitle && <p className="mt-1 text-xs uppercase tracking-wide text-[var(--gold)]">{album.tripTitle}</p>}{album.description && <p className="mt-2 line-clamp-2 text-sm leading-5 text-[var(--muted)]">{album.description}</p>}{(album.startsOn || album.endsOn) && <p className="mt-2 text-xs text-[var(--muted)]">{album.startsOn ? new Date(album.startsOn).toLocaleDateString("ru-RU") : "Без даты"}{album.endsOn ? " — " + new Date(album.endsOn).toLocaleDateString("ru-RU") : ""}</p>}</div>
+          </button>
+        </article>)}
+      </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-10 text-center"><p className="font-serif text-xl">{search ? "Ничего не найдено" : galleryTab === "shared" ? "Общих альбомов пока нет" : galleryTab === "personal" ? "Личных альбомов пока нет" : "Фото из путешествий появятся здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search ? "Попробуйте изменить запрос." : galleryTab === "personal" ? "Личные фотографии видны только вам. Доступ партнёру можно дать отдельно для каждого снимка." : "Создайте альбом и добавьте в него фотографии, чтобы сохранить эту часть вашей истории."}</p></div>}
+    </div> : <div className="p-4 sm:p-7">      {selectedAlbum && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--paper)] p-4">
+        <div className="min-w-0"><button type="button" onClick={() => { setSelectedAlbumId(""); setAlbumId(""); }} className="min-h-9 text-xs text-[var(--forest)] underline">← Назад к альбомам</button><h3 className="mt-1 truncate font-serif text-2xl">{selectedAlbum.title}</h3><p className="mt-1 text-xs text-[var(--muted)]">{selectedAlbum.visibility === "shared" ? "Общий доступ для участников пары" : "Видите только вы"} · {selectedAlbum.photoCount} фото{selectedAlbum.tripTitle ? " · " + selectedAlbum.tripTitle : ""}</p></div>
+        <div className="flex gap-2">{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => beginAlbumEdit(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Изменить</button>}{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => setPendingDeleteAlbum(selectedAlbum)} className="min-h-10 rounded-xl border border-[#8b3c30]/30 px-3 text-sm text-[#8b3c30]">Удалить</button>}</div>
+      </div>}
+
+      {showUploader && <form onSubmit={submit} className="mb-6 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3"><div><p className="eyebrow">ДОБАВИТЬ В ИСТОРИЮ</p><h3 className="mt-1 font-serif text-xl">Новая загрузка</h3></div><button type="button" disabled={busy} onClick={() => setShowUploader(false)} aria-label="Закрыть форму загрузки" className="min-h-10 rounded-full px-3 text-[var(--muted)]">Закрыть</button></div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="grid gap-1 text-sm sm:col-span-2">Фотографии · до 5 файлов, JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ каждый<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required onChange={(event) => chooseFiles(event.target.files)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 py-3" /></label>
+          {files.length > 0 && <div className="grid grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-5">{previewUrls.map(({ file, url }, index) => <div key={file.name + file.lastModified + file.size + index} className="overflow-hidden rounded-xl border border-[var(--line)] bg-white"><div className="relative aspect-square bg-[#e9e6dc]">{url ? <Image src={url} alt={"Предпросмотр: " + file.name} width={320} height={320} unoptimized className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">Предпросмотр недоступен</div>}</div><p className="truncate px-2 pt-2 text-[10px]">{file.name}</p><p className="px-2 pb-2 text-[10px] text-[var(--muted)]">{uploadProgress && index < uploadProgress.completedCount ? "Готово" : uploadProgress?.fileIndex === index ? uploadProgress.filePercent + "% · загружается" : "В очереди"}</p></div>)}</div>}
+          {files.length > 0 && <p className="text-xs text-[var(--muted)] sm:col-span-2">Выбрано: {files.length} · общий предел 120 МБ. Успешные снимки сохранятся, а оставшиеся можно отправить повторно.</p>}
+          <label className="grid gap-1 text-sm">Доступ<select disabled={Boolean(albumId)} value={visibility} onChange={(event) => { const next = event.target.value as "private" | "shared"; setVisibility(next); if (albumId && albums.find((album) => album.id === albumId)?.visibility !== next) setAlbumId(""); }} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="private">Личное · только для меня</option><option value="shared">Общее · видно партнёру</option></select></label>
+          <label className="grid gap-1 text-sm">Альбом<select value={albumId} onChange={(event) => { const id = event.target.value; setAlbumId(id); const album = albums.find((item) => item.id === id); if (album) setVisibility(album.visibility); }} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Без альбома</option>{uploadAlbums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}</select></label>
+          <label className="grid gap-1 text-sm">Подпись<input maxLength={500} value={caption} onChange={(event) => setCaption(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3" /></label>
+          <label className="grid gap-1 text-sm">Дата съёмки<input type="date" value={takenAt} onChange={(event) => setTakenAt(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3" /><span className="text-[11px] text-[var(--muted)]">Если оставить пустой, дата возьмётся из EXIF, когда она есть.</span></label>
+          <label className="grid gap-1 text-sm sm:col-span-2">Связать с местом или рецептом<select value={recipeEntryId} onChange={(event) => setRecipeEntryId(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Не связывать</option>{recipes.map((recipe) => <option key={recipe.id} value={recipe.id}>{recipe.category === "place" ? "Место" : "Рецепт"}: {recipe.title}</option>)}</select></label>
+          <label className="grid gap-1 text-sm sm:col-span-2">Событие календаря<select value={calendarEventId ? calendarEventId + "|" + occurrenceStart : ""} onChange={(event) => chooseCalendarEvent(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Не связывать</option>{eventOptions.map((event) => <option key={event.value} value={event.value}>{event.title} · {new Date(event.startsAt).toLocaleDateString("ru-RU")}{event.seriesOccurrenceStart ? " · повторение" : ""}</option>)}</select></label>
+        </div>
+        {uploadProgress && <div className="mt-4 rounded-xl bg-white p-3"><div className="flex justify-between gap-3 text-xs"><span className="truncate">{uploadProgress.fileName}</span><span>{uploadProgress.totalPercent}% всего</span></div><progress aria-label="Общий прогресс загрузки" max={100} value={uploadProgress.totalPercent} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
+        <div className="mt-4 flex flex-wrap gap-2"><button data-button-variant="primary" disabled={busy || !files.length} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{busy ? "Загружаем…" : files.length > 1 ? "Загрузить фотографии" : "Загрузить фотографию"}</button>{activeUploadId && <button type="button" onClick={cancelUpload} className="min-h-11 rounded-xl border border-[#8b3c30]/40 px-4 text-sm text-[#8b3c30]">Отменить текущую загрузку</button>}</div>
+      </form>}
+
+      {message && <p role="status" className="mb-4 rounded-xl bg-[#f4eee8] px-4 py-3 text-sm text-[var(--forest)]">{message}</p>}
+      {visiblePhotos.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        {visiblePhotos.map((photo, index) => {
+          const date = new Date(photo.takenAt || photo.createdAt);
+          const monthKey = String(date.getFullYear()) + "-" + String(date.getMonth() + 1).padStart(2, "0");
+          const previous = index > 0 ? visiblePhotos[index - 1] : null;
+          const previousDate = previous ? new Date(previous.takenAt || previous.createdAt) : null;
+          const previousMonth = previousDate ? String(previousDate.getFullYear()) + "-" + String(previousDate.getMonth() + 1).padStart(2, "0") : "";
+          const linkedAlbums = albums.filter((album) => photo.albumIds.includes(album.id));
+          return <Fragment key={photo.id}>
+            {monthKey !== previousMonth && <h3 className="col-span-full mt-4 border-b border-[var(--line)] pb-2 font-serif text-xl capitalize">{date.toLocaleDateString("ru-RU", { year: "numeric", month: "long" })}</h3>}
+            <article className="group overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]"><div className="relative">
+              <button type="button" onClick={() => openPhoto(photo)} aria-label={"Открыть фотографию " + (photo.caption || "без подписи")} className="block aspect-square w-full overflow-hidden bg-[#e9e6dc]"><Image src={photo.thumbnailUrl} alt={photo.caption || "Воспоминание"} width={640} height={640} unoptimized loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /></button>
+              <span className="absolute left-2 top-2 rounded-full bg-[#19291f]/75 px-2 py-1 text-[10px] text-white">{photo.visibility === "shared" ? "Общее" : "Личное"}</span><button type="button" aria-label={photo.isFavorite ? "Убрать из избранного" : "Добавить в избранное"} aria-pressed={photo.isFavorite} onClick={() => void toggleFavorite(photo)} className="absolute right-2 top-2 flex size-9 items-center justify-center rounded-full bg-white/90 text-lg text-[var(--forest)] shadow">{photo.isFavorite ? "♥" : "♡"}</button>
+            </div><div className="p-3"><p className="line-clamp-2 min-h-10 text-sm">{photo.caption || "Без подписи"}</p><p className="mt-1 text-[11px] text-[var(--muted)]">{date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</p><p className="mt-1 truncate text-[10px] uppercase tracking-wide text-[var(--gold)]">{linkedAlbums.map((album) => album.title).join(" · ") || (photo.tripIds.length ? "Путешествие" : "Архив")}</p><button type="button" onClick={() => openPhoto(photo)} className="mt-2 min-h-9 w-full rounded-lg border border-[var(--line)] text-xs text-[var(--forest)]">Открыть воспоминание</button></div></article>
+          </Fragment>;
+        })}
+      </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-12 text-center"><p className="font-serif text-2xl">{search || monthFilter || filter === "favorites" ? "Воспоминаний не найдено" : selectedAlbum ? "Этот альбом пока пуст" : galleryTab === "personal" ? "Личных фотографий пока нет" : galleryTab === "shared" ? "Общих фотографий пока нет" : "Ваша история начинается здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search || monthFilter || filter === "favorites" ? "Измените фильтр или выберите другой месяц." : "Добавьте фотографии — снимки останутся в приватном хранилище, а доступ можно выбрать отдельно."}</p>{!showUploader && <button data-button-variant="primary" type="button" onClick={() => setShowUploader(true)} className="mt-4 min-h-11 rounded-xl bg-[var(--forest)] px-4 text-sm font-medium text-white">Добавить первую фотографию</button>}</div>}
+      {nextCursor && <button type="button" disabled={loadingMore} onClick={() => { if (!nextCursor) return; setLoadingMore(true); void load(nextCursor, true).catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Не удалось загрузить фотографии.")).finally(() => setLoadingMore(false)); }} className="mt-5 min-h-11 w-full rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)] disabled:opacity-60">{loadingMore ? "Загружаем…" : "Показать ещё воспоминания"}</button>}
+    </div>}    {showAlbumForm && <AppDialog title={editingAlbum ? "Изменить альбом" : "Новый альбом"} description="Соберите фотографии и сохраните важные даты вашей истории." onClose={() => setShowAlbumForm(false)} closeDisabled={busy}>
+      <form onSubmit={(event) => void saveAlbum(event)} className="grid gap-3">
+        <label className="grid gap-1 text-sm">Название<input required maxLength={120} value={albumTitle} onChange={(event) => setAlbumTitle(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3" /></label>
+        <label className="grid gap-1 text-sm">Описание<textarea maxLength={3000} value={albumDescription} onChange={(event) => setAlbumDescription(event.target.value)} className="min-h-24 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        {!editingAlbum && <label className="grid gap-1 text-sm">Доступ альбома<select value={albumVisibility} onChange={(event) => setAlbumVisibility(event.target.value as "shared" | "private")} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><option value="private">Личный · только для меня</option><option value="shared">Общий · для нас двоих</option></select></label>}
+        <div className="grid grid-cols-2 gap-2"><label className="grid gap-1 text-sm">С даты<input type="date" value={albumStartsOn} onChange={(event) => setAlbumStartsOn(event.target.value)} className="min-h-11 min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2" /></label><label className="grid gap-1 text-sm">По дату<input type="date" value={albumEndsOn} onChange={(event) => setAlbumEndsOn(event.target.value)} className="min-h-11 min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2" /></label></div>
+        <button data-button-variant="primary" disabled={busy} className="min-h-11 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">{busy ? "Сохраняем…" : "Сохранить альбом"}</button>
+      </form>
+    </AppDialog>}
+
+    {selectedPhoto && <AppDialog fullScreen title="Воспоминание" description={selectedPhoto.visibility === "shared" ? "Общий снимок вашей пары." : "Личное воспоминание. Его видите только вы."} onClose={() => { setSelectedPhoto(null); setZoomed(false); }}>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,.8fr)]">
+        <div>
+          <div className="relative flex min-h-[45dvh] items-center justify-center overflow-hidden rounded-2xl bg-[#111713] sm:min-h-[60dvh]" onTouchStart={(event) => { touchStartX.current = event.touches.length === 1 ? event.touches[0]?.clientX ?? null : null; if (event.touches.length === 2) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; pinchStartDistance.current = Math.hypot(dx, dy); } }} onTouchMove={(event) => { if (event.touches.length === 2 && pinchStartDistance.current !== null) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; const distance = Math.hypot(dx, dy); if (Math.abs(distance - pinchStartDistance.current) > 24) setZoomed(distance > pinchStartDistance.current); } }} onTouchEnd={(event) => { pinchStartDistance.current = null; const startX = touchStartX.current; const endX = event.changedTouches[0]?.clientX; touchStartX.current = null; if (startX !== null && endX !== undefined && Math.abs(endX - startX) > 55) stepPhoto(endX < startX ? 1 : -1); }}>
+            <Image src={selectedPhoto.url} alt={photoCaption || "Фотография"} width={1800} height={1800} unoptimized onDoubleClick={() => setZoomed((current) => !current)} className={"max-h-[70dvh] w-full rounded-xl object-contain transition-transform duration-200 " + (zoomed ? "scale-150" : "scale-100")} />
+          </div>
+          <div className="mt-3 flex justify-between gap-2"><button type="button" disabled={selectedPhotoIndex <= 0} onClick={() => stepPhoto(-1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">← Предыдущее</button><button type="button" onClick={() => setZoomed((current) => !current)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm">{zoomed ? "Уменьшить" : "Увеличить"}</button><button type="button" disabled={selectedPhotoIndex < 0 || selectedPhotoIndex >= visiblePhotos.length - 1} onClick={() => stepPhoto(1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Следующее →</button></div>
+          <p className="mt-2 text-center text-xs text-[var(--muted)]">Свайпните для переключения · двойное касание или щипок для увеличения</p>
+        </div>
+        <div className="grid content-start gap-3">
+          <div className="rounded-xl bg-[var(--paper)] p-3"><p className="eyebrow">СВЯЗАНО С</p><p className="mt-2 text-sm">{albums.filter((album) => selectedPhoto.albumIds.includes(album.id)).map((album) => album.title).join(", ") || "Без альбома"}</p>
+            {selectedPhoto.calendarLinks.length > 0 && <p className="mt-1 text-xs text-[var(--muted)]">{selectedPhoto.calendarLinks.map((link) => { const event = events.find((item) => item.id === link.eventId && (!link.occurrenceStart || item.seriesOccurrenceStart === link.occurrenceStart)); return event ? event.title + (link.occurrenceStart ? " · " + new Date(link.occurrenceStart).toLocaleDateString("ru-RU") : "") : "Событие календаря"; }).join(" · ")}</p>}
+            {selectedPhoto.tripIds.length > 0 && <p className="mt-1 text-xs text-[var(--gold)]">{albums.filter((album) => album.tripId && selectedPhoto.tripIds.includes(album.tripId)).map((album) => album.tripTitle || album.title).join(" · ")}</p>}
+            {selectedPhoto.entryId && <p className="mt-1 text-xs text-[var(--muted)]">{recipes.find((entry) => entry.id === selectedPhoto.entryId)?.title || "Связано с записью"}</p>}
+          </div>
+          <label className="grid gap-1 text-sm">Подпись<input maxLength={500} value={photoCaption} onChange={(event) => setPhotoCaption(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3" /></label>
+          <label className="grid gap-1 text-sm">Дата съёмки<input type="date" value={photoTakenAt} onChange={(event) => setPhotoTakenAt(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3" /></label>
+          <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void savePhotoDetails()} className="min-h-11 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Сохранить описание и дату</button>
+          {editablePhotoAlbums.length > 0 && <div className="rounded-xl bg-[var(--paper)] p-3">
+            <label className="grid gap-1 text-sm">Добавить в альбом<select value={photoAlbumId} onChange={(event) => setPhotoAlbumId(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">Выберите альбом</option>{editablePhotoAlbums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}</select></label>
+            {photoAlbumId && <div className="mt-2 flex flex-wrap gap-2">
+              {!selectedPhoto.albumIds.includes(photoAlbumId) && <button type="button" disabled={busy} onClick={() => void updatePhotoAlbum(selectedPhoto, albums.find((album) => album.id === photoAlbumId) ?? null, "add")} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs text-[var(--forest)]">Добавить снимок</button>}
+              {selectedPhoto.albumIds.includes(photoAlbumId) && <><button type="button" disabled={busy} onClick={() => void setAlbumCover(selectedPhoto)} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs text-[var(--forest)]">Сделать обложкой</button><button type="button" disabled={busy} onClick={() => void updatePhotoAlbum(selectedPhoto, albums.find((album) => album.id === photoAlbumId) ?? null, "remove")} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs text-[#8b3c30]">Убрать из альбома</button></>}
+            </div>}
+            {photoAlbumId && selectedPhoto.albumIds.includes(photoAlbumId) && <div className="mt-2 flex gap-2"><button type="button" disabled={busy || selectedPhotoIndex <= 0} onClick={() => void movePhoto(selectedPhoto, "up")} className="min-h-10 flex-1 rounded-lg border border-[var(--line)] px-2 text-xs">Выше</button><button type="button" disabled={busy || selectedPhotoIndex >= visiblePhotos.length - 1} onClick={() => void movePhoto(selectedPhoto, "down")} className="min-h-10 flex-1 rounded-lg border border-[var(--line)] px-2 text-xs">Ниже</button></div>}
+          </div>}
+          {canManageCoupleCover && selectedPhoto.visibility === "shared" && <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void setCoupleCover(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)]">Сделать общей фотографией пары</button>}
+          {selectedPhoto.isMine && <button type="button" disabled={busy} onClick={() => void changePhotoVisibility(selectedPhoto, selectedPhoto.visibility === "shared" ? "private" : "shared")} className="min-h-11 rounded-xl border border-[var(--gold)]/50 px-4 py-3 text-sm text-[var(--forest)]">{selectedPhoto.visibility === "shared" ? "Сделать личной" : "Поделиться с партнёром"}</button>}
+          <div className="grid grid-cols-2 gap-2"><a href={selectedPhoto.url + "?download=1"} download referrerPolicy="no-referrer" className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Скачать</a><button type="button" onClick={() => void sharePhoto(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Поделиться</button></div>
+          {(selectedPhoto.isMine || selectedPhoto.visibility === "shared") && <button type="button" disabled={busy} onClick={() => setPendingDelete(selectedPhoto)} className="min-h-11 rounded-xl border border-[#8b3c30]/30 px-4 py-3 text-sm text-[#8b3c30]">Удалить фотографию</button>}
+        </div>
+      </div>
+    </AppDialog>}
+
+    {pendingDeleteAlbum && <AppDialog title="Удалить альбом?" description="Альбом и его связи будут удалены. Исходные фотографии останутся в архиве и других альбомах." onClose={() => setPendingDeleteAlbum(null)} closeDisabled={busy}><div className="grid gap-3"><button type="button" disabled={busy} onClick={() => void deleteAlbum()} className="min-h-11 rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">{busy ? "Удаляем…" : "Удалить альбом"}</button><button type="button" disabled={busy} onClick={() => setPendingDeleteAlbum(null)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Оставить альбом</button></div></AppDialog>}
+    {pendingDelete && <AppDialog title="Удалить фотографию?" description={pendingDelete.visibility === "shared" ? "Общий снимок будет удалён из пространства обоих участников." : "Личный снимок будет удалён только из вашего архива."} onClose={() => setPendingDelete(null)} closeDisabled={busy}><div className="grid gap-3"><button type="button" disabled={busy} onClick={() => void remove()} className="min-h-11 rounded-xl bg-[#8b3c30] px-4 py-3 text-sm font-medium text-white">{busy ? "Удаляем…" : "Удалить фотографию"}</button><button type="button" disabled={busy} onClick={() => setPendingDelete(null)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button></div></AppDialog>}
   </section>;
 }

@@ -59,7 +59,7 @@ export default function JoinByLinkPage() {
         <p className="mb-3 text-sm tracking-[0.35em] text-[#A58B58]">TWO</p>
         <h1 className="font-serif text-3xl">Приглашение в общее пространство</h1>
         <p role={busy ? "status" : "alert"} className="my-5 text-sm text-[#77776F]">{message}</p>
-        {!busy && authenticated && <button onClick={acceptInvite} className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium text-white">Принять приглашение</button>}
+        {!busy && authenticated && <button data-button-variant="primary" onClick={acceptInvite} className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium text-white">Принять приглашение</button>}
       </section>
     </main>
   );

@@ -121,7 +121,7 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
                 />
               </label>
 
-              <button
+              <button data-button-variant="primary"
                 type="submit"
                 disabled={loading}
                 className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white transition hover:bg-[#20392E] disabled:opacity-50"
@@ -130,7 +130,7 @@ export default function ResetPasswordForm({ initialToken }: { initialToken: stri
               </button>
             </form>
           ) : (
-            <button
+            <button data-button-variant="primary"
               type="button"
               onClick={() => router.replace("/auth")}
               className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm text-white"

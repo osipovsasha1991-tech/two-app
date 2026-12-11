@@ -14,7 +14,7 @@ const photosRoute = await readFile(new URL("../src/app/api/couples/photos/route.
 const checker = await readFile(new URL("../scripts/check-schema.mjs", import.meta.url), "utf8");
 
 test("collection categories and sorting values use a fixed bounded allowlist", () => {
-  assert.deepEqual(COLLECTION_CATEGORIES, ["recipe", "travel", "shopping", "date_idea", "media", "task", "goal", "custom", "other"]);
+  assert.deepEqual(COLLECTION_CATEGORIES, ["recipe", "travel", "shopping", "date_idea", "media", "task", "goal", "place", "link", "custom", "other"]);
   assert.equal(normalizeCollectionCategory(undefined), "date_idea");
   assert.equal(normalizeCollectionCategory("recipe"), "recipe");
   assert.equal(normalizeCollectionCategory("recipe; DROP TABLE users"), null);
@@ -120,12 +120,12 @@ test("trip albums are idempotently linked to an event in the same couple", async
 });
 
 test("collection UI exposes categories, filtering, event creation, edit, completion and ordering", () => {
-  for (const phrase of ["Раздел коллекции", "Показать", "Добавить событие в общий календарь", "Открыть в календаре", "Запланировать в календаре", "Ингредиенты", "Перенести ингредиенты в список покупок", "Название списка", "Список покупок", "Статус просмотра", "Чек-лист", "Очистить купленное", "Отметить выполненным", "Переместить выше", "Переместить ниже"]) {
+  for (const phrase of ["Раздел коллекции", "Показать", "Добавить событие в общий календарь", "Открыть в календаре", "Запланировать в календаре", "Ингредиенты", "Перенести выбранное", "Название нового списка покупок", "Список покупок", "Статус просмотра", "Чек-лист", "Очистить купленное", "Отметить выполненным", "Переместить выше", "Переместить ниже"]) {
     assert.ok(ui.includes(phrase), `missing UI behavior: ${phrase}`);
   }
   assert.match(ui, /AppDialog title="Удалить запись\?"/u);
   assert.match(ui, /fetch\("\/api\/couples\/entries"/u);
-  assert.match(photosUi, /Прикрепить к рецепту/u);
+  assert.match(photosUi, /Связать с местом или рецептом/u);
   assert.match(photosUi, /entryId: recipeEntryId \|\| null/u);
   assert.match(photosRoute, /const entryId = input\.entryId/u);
   assert.match(route, /recipe_photo\.id AS "recipePhotoId"/u);

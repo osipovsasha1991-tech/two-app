@@ -347,7 +347,7 @@ export default function AuthPage() {
                   />
                 </label>
 
-                <button
+                <button data-button-variant="primary"
                   type="submit"
                   disabled={loading}
                   className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
@@ -418,7 +418,7 @@ export default function AuthPage() {
                   </div>
                 )}
 
-                <button
+                <button data-button-variant="primary"
                   type="submit"
                   disabled={loading}
                   className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white transition hover:bg-[#20392E] disabled:opacity-50"
@@ -459,11 +459,11 @@ export default function AuthPage() {
         closeDisabled={loading}
       >
         {dialogKind === "recovery-confirm" ? <div className="grid gap-3">
-          <button type="button" onClick={sendRecoveryRequest} disabled={loading} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white transition hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)] disabled:opacity-60">{loading ? "Отправляем..." : "Восстановить пароль"}</button>
+          <button data-button-variant="primary" type="button" onClick={sendRecoveryRequest} disabled={loading} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white transition hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)] disabled:opacity-60">{loading ? "Отправляем..." : "Восстановить пароль"}</button>
           <button type="button" onClick={closeDialog} disabled={loading} className="w-full rounded-xl border border-[var(--line)] px-4 py-3.5 text-sm text-[var(--muted)]">Отмена</button>
         </div> : <div className="grid gap-3">
           {canResend && <button type="button" onClick={handleResendVerification} disabled={loading} className="w-full rounded-xl border border-[var(--forest)] px-4 py-3.5 text-sm font-medium text-[var(--forest)] disabled:opacity-60">{loading ? "Отправляем..." : "Отправить письмо ещё раз"}</button>}
-          <button type="button" onClick={closeDialog} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)]">{dialogKind === "wrong-password" ? "Ввести ещё раз" : "Понятно"}</button>
+          <button data-button-variant="primary" type="button" onClick={closeDialog} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)]">{dialogKind === "wrong-password" ? "Ввести ещё раз" : "Понятно"}</button>
         </div>}
       </AppDialog>}
     </main>

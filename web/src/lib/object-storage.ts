@@ -7,21 +7,24 @@ import {
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import sharp from "sharp";
 import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
 import { assertAllowedStagingObjectKey, assertStagingS3Config } from "@/lib/staging-config-core.mjs";
 
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-export const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+export const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 const MAX_UPLOAD_SECONDS = 300;
 
+export type ImageInputType = "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/heif";
 export type ImageType = "image/jpeg" | "image/png" | "image/webp";
+export type ImageVariant = "thumbnail" | "full";
 
 export interface ObjectStorageAdapter {
   isConfigured(): boolean;
-  createImageUpload(key: string, contentType: ImageType): Promise<{ url: string; fields: Record<string, string> } | null>;
-  validateAndPromoteImage(sourceKey: string, destinationKey: string): Promise<{ size: number; contentType: ImageType } | null>;
+  createImageUpload(key: string, contentType: ImageInputType): Promise<{ url: string; fields: Record<string, string> } | null>;
+  validateAndPromoteImage(sourceKey: string, destinationKey: string): Promise<{ size: number; contentType: ImageType; thumbnailKey: string | null; takenAt: string | null } | null>;
   deleteStoredImage(key: string): Promise<void>;
-  createPrivateImageUrl(key: string, expiresIn?: number): Promise<string | null>;
+  createPrivateImageUrl(key: string, expiresIn?: number, download?: boolean): Promise<string | null>;
 }
 
 export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
@@ -65,7 +68,7 @@ export function isObjectStorageConfigured(): boolean {
   return Boolean(getObjectStorageConfig());
 }
 
-export async function createImageUpload(key: string, contentType: ImageType) {
+export async function createImageUpload(key: string, contentType: ImageInputType) {
   const config = getObjectStorageConfig();
   const s3 = getClient();
   if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
@@ -121,19 +124,27 @@ export async function validateAndPromoteImage(sourceKey: string, destinationKey:
   const input = await readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_IMAGE_BYTES);
   if (!input || input.length !== size) return null;
 
-  const contentType = declaredType as ImageType;
+  const contentType = declaredType as ImageInputType;
   const normalized = await normalizeImageBuffer(input, contentType);
   if (!normalized) return null;
-
-  await s3.send(new PutObjectCommand({
-    Bucket: config.bucket,
-    Key: destinationKey,
-    Body: normalized.body,
-    ContentLength: normalized.body.length,
-    ContentType: normalized.contentType,
-    CacheControl: "private, no-store",
-  }));
-  return { size: normalized.body.length, contentType: normalized.contentType };
+  const destinationMatch = /^couples\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/iu.exec(destinationKey);
+  const thumbnailKey = destinationMatch ? `couples/${destinationMatch[1]}/thumbnails/${destinationMatch[2]}.webp` : null;
+  if (thumbnailKey && !assertAllowedStagingObjectKey(thumbnailKey)) return null;
+  const thumbnail = thumbnailKey ? await sharp(normalized.body, { failOn: "error", limitInputPixels: 50_000_000, sequentialRead: true })
+    .rotate().resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 78, effort: 4 }).toBuffer() : null;
+  if (thumbnail && (!thumbnail.length || thumbnail.length > 1024 * 1024)) return null;
+  await s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: destinationKey, Body: normalized.body,
+    ContentLength: normalized.body.length, ContentType: normalized.contentType, CacheControl: "private, no-store" }));
+  if (thumbnailKey && thumbnail) await s3.send(new PutObjectCommand({ Bucket: config.bucket, Key: thumbnailKey, Body: thumbnail,
+    ContentLength: thumbnail.length, ContentType: "image/webp", CacheControl: "private, no-store" }));
+  const verifiedFull = await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: destinationKey }));
+  const verifiedThumbnail = thumbnailKey ? await s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: thumbnailKey })) : null;
+  if (Number(verifiedFull.ContentLength) !== normalized.body.length || verifiedFull.ContentType !== normalized.contentType ||
+      (thumbnailKey && (!verifiedThumbnail || Number(verifiedThumbnail.ContentLength) !== thumbnail?.length || verifiedThumbnail.ContentType !== "image/webp"))) {
+    throw new Error("Normalized image storage verification failed.");
+  }
+  return { size: normalized.body.length, contentType: normalized.contentType, thumbnailKey, takenAt: normalized.takenAt };
 }
 
 export async function deleteStoredImage(key: string): Promise<void> {
@@ -144,11 +155,15 @@ export async function deleteStoredImage(key: string): Promise<void> {
   await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
 }
 
-export async function createPrivateImageUrl(key: string, expiresIn = 60): Promise<string | null> {
+export async function createPrivateImageUrl(key: string, expiresIn = 60, download = false): Promise<string | null> {
   const config = getObjectStorageConfig();
   const s3 = getClient();
   if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
-  return getSignedUrl(s3, new GetObjectCommand({ Bucket: config.bucket, Key: key }), { expiresIn });
+  return getSignedUrl(s3, new GetObjectCommand({
+    Bucket: config.bucket,
+    Key: key,
+    ...(download ? { ResponseContentDisposition: "attachment; filename=\"two-memory.jpg\"" } : {}),
+  }), { expiresIn });
 }
 
 /** Provider boundary: route handlers depend on this contract, backed by Timeweb's S3 API. */

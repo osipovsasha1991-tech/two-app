@@ -8,7 +8,7 @@ export const STAGING_ADVISORY_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('
 // Frozen bootstrap schema: keep in sync with the baseline hash already recorded by staging.
 // All later schema changes belong in ordered migrations, never in this baseline file.
 export const STAGING_BASELINE_SQL_FILE = "database/baselines/20261208_staging_initial.sql";
-const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_photos", "couple_albums", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications"];
+const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
 const SAFE_PERMISSION_STEPS = new Map([
   ["admin-grant-connect", "GRANT CONNECT on two_stage"],
   ["admin-revoke-runtime-create", "REVOKE CREATE from the runtime role on public"],
@@ -626,32 +626,139 @@ export async function checkStagingSchema(client, target, runtimeRole, migrationR
   const expectedColumns = {
     users: ["id", "email", "password_hash", "email_verified_at"],
     profiles: ["user_id", "display_name", "avatar_url", "avatar_key", "birthday", "birthday_visibility", "gender", "city"],
-    couples: ["id", "name"],
+    couples: ["id", "name", "cover_photo_id"],
     couple_members: ["couple_id", "user_id", "role"],
     couple_invites: ["id", "couple_id", "code_hash", "link_token_hash", "created_by", "expires_at", "redeemed_at"],
     sessions: ["user_id", "token_hash", "expires_at"],
     email_verification_tokens: ["user_id", "token_hash", "expires_at"],
     password_reset_tokens: ["user_id", "token_hash", "expires_at", "used_at"],
     rate_limits: ["key_hash", "window_started_at", "hits"],
-    couple_entries: ["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details"],
-    couple_photos: ["id", "couple_id", "entry_id", "calendar_event_id", "album_id", "sort_order", "object_key", "content_type", "byte_size", "is_favorite", "created_by"],
-    couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "created_by"],
+    couple_entries: ["id", "couple_id", "kind", "title", "created_by", "collection_category", "calendar_event_id", "sort_order", "details", "shopping_list_id", "task_list_id", "trip_id"],
+    couple_shopping_lists: ["id", "couple_id", "name", "created_by", "created_at", "updated_at"],
+    couple_task_lists: ["id", "couple_id", "name", "created_by", "created_at", "updated_at"],
+    couple_habit_completions: ["id", "couple_id", "habit_id", "user_id", "completion_date", "created_at"],
+    couple_photos: ["id", "couple_id", "entry_id", "calendar_event_id", "album_id", "sort_order", "object_key", "thumbnail_key", "visibility", "owner_user_id", "content_type", "byte_size", "is_favorite", "created_by"],
+    couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "trip_id", "visibility", "owner_user_id", "created_by"],
+    couple_album_photos: ["couple_id", "album_id", "photo_id", "sort_order", "created_at"],
+    couple_photo_calendar_links: ["couple_id", "photo_id", "calendar_event_id", "occurrence_start", "created_by", "created_at"],
+    couple_photo_uploads: ["id", "couple_id", "user_id", "pending_key", "declared_type", "visibility", "album_id", "entry_id", "calendar_event_id", "occurrence_start", "expires_at", "created_at"],
     object_storage_deletions: ["object_key", "attempts", "next_attempt_at"],
     user_preferences: ["id", "user_id", "category_key", "category_label", "answer", "visibility"],
     wishlist_items: ["id", "owner_user_id", "title", "url", "description", "image_key", "price", "currency", "priority", "category", "status", "visibility"],
     wishlist_surprises: ["id", "wishlist_item_id", "planner_user_id"],
     relationship_dates: ["id", "couple_id", "kind", "title", "event_date", "show_in_calendar", "show_on_home", "sensitive"],
     couple_children: ["id", "couple_id", "display_name", "birthday", "show_in_calendar"],
-    calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone"],
-    calendar_event_exceptions: ["event_id", "occurrence_start", "created_by"],
-    user_notification_settings: ["user_id", "events_enabled", "birthdays_enabled", "anniversaries_enabled", "travel_enabled", "tasks_enabled", "updated_at"],
+    calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone", "trip_id"],
+    couple_trips: ["id", "couple_id", "source_entry_id", "title", "country", "cities", "starts_on", "ends_on", "description", "status", "cover_photo_id", "created_by"],
+    trip_itinerary_items: ["id", "couple_id", "trip_id", "place_entry_id", "trip_date", "title", "starts_at", "location", "description", "url", "sort_order", "completed", "calendar_event_id", "created_by"],
+    trip_bookings: ["id", "couple_id", "trip_id", "booking_type", "title", "starts_at", "ends_at", "address", "reference", "amount", "currency", "url", "comment", "created_by"],
+    trip_packing_items: ["id", "couple_id", "trip_id", "category", "title", "quantity", "assignee_id", "ready", "sort_order", "created_by"],
+    couple_finance_categories: ["id", "couple_id", "name", "created_by", "created_at"],
+    couple_finance_expenses: ["id", "couple_id", "trip_id", "title", "amount", "currency", "category", "paid_on", "paid_by", "split_method", "comment", "created_by"],
+    couple_finance_expense_splits: ["id", "couple_id", "expense_id", "user_id", "amount", "share_basis_points", "created_at"],
+    couple_finance_settlements: ["id", "couple_id", "from_user_id", "to_user_id", "amount", "currency", "settled_on", "note", "created_by"],
+    couple_finance_budgets: ["id", "couple_id", "trip_id", "name", "category", "amount", "currency", "starts_on", "ends_on", "created_by"],
+    calendar_event_exceptions: ["event_id", "occurrence_start", "created_by", "override"],
+    user_notification_settings: ["user_id", "events_enabled", "birthdays_enabled", "anniversaries_enabled", "travel_enabled", "tasks_enabled", "time_zone", "quiet_hours_start", "quiet_hours_end", "updated_at"],
     user_notifications: ["id", "owner_user_id", "dedupe_key", "kind", "title", "body", "calendar_event_id", "entry_id", "target_date", "created_at", "read_at"],
+    user_push_subscriptions: ["id", "user_id", "endpoint_hash", "encrypted_subscription", "encryption_iv", "encryption_tag", "created_at", "updated_at"],
+    notification_user_queue: ["user_id", "next_run_at", "lease_until", "lease_token", "failures", "updated_at"],
+    notification_delivery_outbox: ["id", "user_id", "subscription_id", "delivery_key", "kind", "scheduled_at", "next_attempt_at", "attempts", "lease_until", "lease_token", "delivered_at", "dead_at", "last_status", "created_at", "updated_at"],
   };
   const columns = await client.query("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'");
   const available = new Set(columns.rows.map(({ table_name, column_name }) => `${table_name}.${column_name}`));
   const missing = [];
   for (const [table, names] of Object.entries(expectedColumns)) for (const column of names) if (!available.has(`${table}.${column}`)) missing.push(`${table}.${column}`);
   if (missing.length) throw new Error(`Staging schema is incomplete (${missing.length} required columns missing).`);
+  const collectionConstraints = await client.query(`SELECT tbl.relname AS table_name, c.contype, c.convalidated, pg_get_constraintdef(c.oid) AS definition
+    FROM pg_constraint c JOIN pg_class tbl ON tbl.oid=c.conrelid JOIN pg_namespace ns ON ns.oid=tbl.relnamespace
+    WHERE ns.nspname='public' AND tbl.relname = ANY($1::text[])`, [["couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"]]);
+  const collectionDefinitions = collectionConstraints.rows.filter((row) => row.convalidated).map((row) => `${row.table_name}:${row.contype}:${row.definition}`.toLowerCase().replace(/\s+/gu, " "));
+  const requiredCollectionConstraints = [
+    [/couple_entries:u:unique \(couple_id, id\)/u, "pair-scoped collection entry key"],
+    [/couple_entries:f:foreign key \(couple_id, shopping_list_id\) references (?:public\.)?couple_shopping_lists\(couple_id, id\) on delete set null \(shopping_list_id\)/u, "pair-scoped shopping list reference"],
+    [/couple_entries:f:foreign key \(couple_id, task_list_id\) references (?:public\.)?couple_task_lists\(couple_id, id\) on delete set null \(task_list_id\)/u, "pair-scoped task list reference"],
+    [/couple_shopping_lists:u:unique \(couple_id, id\)/u, "pair-scoped shopping list key"],
+    [/couple_task_lists:u:unique \(couple_id, id\)/u, "pair-scoped task list key"],
+    [/couple_task_lists:p:primary key \(id\)/u, "task list primary key"],
+    [/couple_task_lists:f:foreign key \(couple_id\) references (?:public\.)?couples\(id\) on delete cascade/u, "task list couple ownership"],
+    [/couple_task_lists:c:check .*char_length\(btrim\(name\)\).*100/u, "task list name bounds"],
+    [/couple_habit_completions:u:unique \(habit_id, user_id, completion_date\)/u, "unique member habit completion per day"],
+    [/couple_habit_completions:f:foreign key \(couple_id, habit_id\) references (?:public\.)?couple_entries\(couple_id, id\) on delete cascade/u, "habit entry couple scope"],
+    [/couple_habit_completions:f:foreign key \(couple_id, user_id\) references (?:public\.)?couple_members\(couple_id, user_id\) on delete cascade/u, "habit member couple scope"],
+    [/couple_trips:p:primary key \(id\)/u, "trip primary key"],
+    [/trip_itinerary_items:f:foreign key \(couple_id, trip_id\) references (?:public\.)?couple_trips\(couple_id, id\) on delete cascade/u, "itinerary pair scope"],
+    [/trip_bookings:f:foreign key \(couple_id, trip_id\) references (?:public\.)?couple_trips\(couple_id, id\) on delete cascade/u, "booking pair scope"],
+    [/trip_packing_items:f:foreign key \(couple_id, trip_id\) references (?:public\.)?couple_trips\(couple_id, id\) on delete cascade/u, "packing pair scope"],
+    [/couple_finance_expenses:f:foreign key \(couple_id, trip_id\) references (?:public\.)?couple_trips\(couple_id, id\) on delete set null \(trip_id\)/u, "trip expense pair scope"],
+    [/couple_finance_expense_splits:f:foreign key \(couple_id, expense_id\) references (?:public\.)?couple_finance_expenses\(couple_id, id\) on delete cascade/u, "expense split pair scope"],
+    [/couple_finance_budgets:f:foreign key \(couple_id, trip_id\) references (?:public\.)?couple_trips\(couple_id, id\) on delete set null \(trip_id\)/u, "trip budget pair scope"],
+  ];
+  for (const [pattern, name] of requiredCollectionConstraints) if (!collectionDefinitions.some((definition) => pattern.test(definition))) missing.push(name);
+  const taskListIndexes = await client.query(
+    "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' AND indexname = ANY($1::text[])",
+    [["couple_task_lists_name_ci_unique", "couple_entries_task_list_order_idx"]]
+  );
+  const taskListIndexDefinitions = new Map(taskListIndexes.rows.map((row) => [row.indexname, String(row.indexdef).toLowerCase().replace(/\s+/gu, " ")]));
+  if (!/create unique index .* on public\.couple_task_lists using btree \(couple_id, lower\(name\)\)/u.test(taskListIndexDefinitions.get("couple_task_lists_name_ci_unique") ?? "")) missing.push("case-insensitive couple task list index");
+  if (!/create index .* on public\.couple_entries using btree \(couple_id, task_list_id, starts_at, completed_at, created_at desc\).*where \(kind = 'collection'::text\).*collection_category = 'task'::text/u.test(taskListIndexDefinitions.get("couple_entries_task_list_order_idx") ?? "")) missing.push("couple task entry ordering index");
+  const tripFinanceIndexNames = [
+    "couple_trips_source_entry_unique", "couple_trips_dates_idx", "calendar_events_trip_unique", "couple_albums_trip_unique",
+    "couple_entries_trip_tasks_idx", "trip_itinerary_order_idx", "trip_bookings_trip_dates_idx", "trip_packing_order_idx",
+    "couple_finance_categories_name_ci_unique", "couple_finance_expenses_period_idx", "couple_finance_expenses_trip_idx",
+    "couple_finance_splits_member_idx", "couple_finance_settlements_member_idx", "couple_finance_budgets_active_idx", "couple_finance_budgets_trip_idx",
+  ];
+  const tripFinanceIndexes = await client.query(`SELECT i.relname AS indexname,ix.indisvalid,ix.indisready,ix.indisunique
+    FROM pg_index ix JOIN pg_class i ON i.oid=ix.indexrelid JOIN pg_namespace n ON n.oid=i.relnamespace
+    WHERE n.nspname='public' AND i.relname=ANY($1::text[])`, [tripFinanceIndexNames]);
+  const tripFinanceIndexMap = new Map(tripFinanceIndexes.rows.map((row) => [row.indexname, row]));
+  for (const name of tripFinanceIndexNames) if (!tripFinanceIndexMap.get(name)?.indisvalid || !tripFinanceIndexMap.get(name)?.indisready) missing.push(`${name} valid index`);
+  for (const name of ["couple_trips_source_entry_unique", "calendar_events_trip_unique", "couple_albums_trip_unique", "couple_finance_categories_name_ci_unique"]) {
+    if (!tripFinanceIndexMap.get(name)?.indisunique) missing.push(`${name} unique index`);
+  }
+  const coverPhotoConstraint = await client.query(`SELECT convalidated, pg_get_constraintdef(oid) AS definition
+    FROM pg_constraint WHERE conrelid='public.couples'::regclass AND conname='couples_cover_photo_scope_fk' AND contype='f'`);
+  if (!coverPhotoConstraint.rows.some((row) => row.convalidated && /FOREIGN KEY \(id, cover_photo_id\) REFERENCES (?:public\.)?couple_photos\(couple_id, id\) ON DELETE SET NULL \(cover_photo_id\)/iu.test(row.definition))) {
+    throw new Error("Staging schema is missing the pair-scoped couple cover photo constraint.");
+  }
+  const memoriesConstraints = await client.query(`SELECT tbl.relname AS table_name,c.contype,c.convalidated,pg_get_constraintdef(c.oid) AS definition
+    FROM pg_constraint c JOIN pg_class tbl ON tbl.oid=c.conrelid JOIN pg_namespace ns ON ns.oid=tbl.relnamespace
+    WHERE ns.nspname='public' AND tbl.relname=ANY($1::text[])`, [["couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads"]]);
+  const memoriesDefinitions = memoriesConstraints.rows.filter((row) => row.convalidated).map((row) => `${row.table_name}:${row.contype}:${row.definition}`.toLowerCase().replace(/\s+/gu, " "));
+  const requiredMemoriesConstraints = [
+    [/couple_photos:c:check .*visibility.*private.*shared|couple_photos:c:check .*visibility.*shared.*private/u, "photo visibility constraint"],
+    [/couple_photos:c:check .*visibility.*private.*owner_user_id.*not null/u, "private photo owner constraint"],
+    [/couple_photos:c:check .*thumbnail_key.*couple_id.*thumbnails/u, "photo thumbnail pair scope"],
+    [/couple_albums:c:check .*visibility.*private.*owner_user_id.*not null/u, "private album owner constraint"],
+    [/couple_album_photos:p:primary key \(couple_id, album_id, photo_id\)/u, "multi-album composite key"],
+    [/couple_album_photos:f:foreign key \(couple_id, photo_id\) references (?:public\.)?couple_photos\(couple_id, id\) on delete cascade/u, "multi-album photo pair scope"],
+    [/couple_photo_calendar_links:f:foreign key \(couple_id, calendar_event_id\) references (?:public\.)?calendar_events\(couple_id, id\) on delete cascade/u, "calendar memory event pair scope"],
+    [/couple_photo_uploads:f:foreign key \(couple_id, calendar_event_id\) references (?:public\.)?calendar_events\(couple_id, id\) on delete set null \(calendar_event_id\)/u, "pending upload event pair scope"],
+  ];
+  const missingMemoriesConstraints = requiredMemoriesConstraints.filter(([pattern]) => !memoriesDefinitions.some((definition) => pattern.test(definition))).map(([, name]) => name);
+  if (missingMemoriesConstraints.length) throw new Error(`Staging memories constraints are incomplete (${missingMemoriesConstraints.length} required constraints missing).`);
+  const memoriesIndexNames = ["couple_photos_visibility_owner_idx", "couple_albums_visibility_owner_idx", "couple_album_photos_order_idx", "couple_photo_calendar_series_unique", "couple_photo_calendar_occurrence_unique", "couple_photo_uploads_expiry_idx"];
+  const memoriesIndexes = await client.query(`SELECT indexClass.relname AS indexname,pgIndex.indisvalid,pgIndex.indisready,pgIndex.indisunique
+    FROM pg_index pgIndex JOIN pg_class indexClass ON indexClass.oid=pgIndex.indexrelid JOIN pg_namespace ns ON ns.oid=indexClass.relnamespace
+    WHERE ns.nspname='public' AND indexClass.relname=ANY($1::text[])`, [memoriesIndexNames]);
+  const memoriesIndexMap = new Map(memoriesIndexes.rows.map((row) => [row.indexname, row]));
+  for (const name of memoriesIndexNames) if (!memoriesIndexMap.get(name)?.indisvalid || !memoriesIndexMap.get(name)?.indisready) throw new Error(`Staging memories index check failed (${name}).`);
+  for (const name of ["couple_photo_calendar_series_unique", "couple_photo_calendar_occurrence_unique"]) if (!memoriesIndexMap.get(name)?.indisunique) throw new Error(`Staging memories unique index check failed (${name}).`);
+  const notificationIndexNames = ["user_push_subscriptions_user_idx", "notification_user_queue_due_idx", "notification_user_queue_lease_idx", "notification_delivery_outbox_due_idx", "notification_delivery_outbox_lease_idx", "notification_delivery_outbox_user_idx"];
+  const notificationIndexes = await client.query(`SELECT indexClass.relname AS indexname,pgIndex.indisvalid,pgIndex.indisready
+    FROM pg_index pgIndex JOIN pg_class indexClass ON indexClass.oid=pgIndex.indexrelid JOIN pg_namespace ns ON ns.oid=indexClass.relnamespace
+    WHERE ns.nspname='public' AND indexClass.relname=ANY($1::text[])`, [notificationIndexNames]);
+  const notificationIndexMap = new Map(notificationIndexes.rows.map((row) => [row.indexname, row]));
+  for (const name of notificationIndexNames) if (!notificationIndexMap.get(name)?.indisvalid || !notificationIndexMap.get(name)?.indisready) throw new Error(`Staging notification index check failed (${name}).`);
+  const memoriesTriggers = await client.query(`SELECT tbl.relname AS table_name,t.tgname AS trigger_name,p.proname AS function_name,t.tgenabled
+    FROM pg_trigger t JOIN pg_class tbl ON tbl.oid=t.tgrelid JOIN pg_namespace ns ON ns.oid=tbl.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE ns.nspname='public' AND t.tgname=ANY($1::text[]) AND NOT t.tgisinternal`, [["two_sync_legacy_photo_album", "two_sync_photo_album_from_legacy", "two_validate_photo_visibility", "two_validate_album_photo_link", "two_validate_photo_album_cover", "two_validate_photo_upload_scope", "two_validate_shared_photo_cover", "two_validate_shared_trip_cover"]]);
+  const memoriesTriggerSet = new Set(memoriesTriggers.rows.filter((row) => row.tgenabled !== "D").map((row) => `${row.table_name}:${row.trigger_name}:${row.function_name}`));
+  const requiredMemoriesTriggers = ["couple_album_photos:two_sync_legacy_photo_album:two_sync_legacy_photo_album", "couple_photos:two_sync_photo_album_from_legacy:two_sync_photo_album_from_legacy", "couple_photos:two_validate_photo_visibility:two_validate_photo_visibility", "couple_album_photos:two_validate_album_photo_link:two_validate_album_photo_link", "couple_albums:two_validate_photo_album_cover:two_validate_photo_album_cover", "couple_photo_uploads:two_validate_photo_upload_scope:two_validate_photo_upload_scope", "couples:two_validate_shared_photo_cover:two_validate_shared_photo_cover", "couple_trips:two_validate_shared_trip_cover:two_validate_shared_trip_cover"];
+  const missingMemoriesTriggers = requiredMemoriesTriggers.filter((name) => !memoriesTriggerSet.has(name));
+  if (missingMemoriesTriggers.length) throw new Error(`Staging memories triggers are incomplete (${missingMemoriesTriggers.length} required triggers missing).`);
+  const expiredUploadsFunction = await client.query("SELECT to_regprocedure('public.two_enqueue_expired_photo_uploads()') IS NOT NULL AS exists");
+  if (!expiredUploadsFunction.rows[0]?.exists) throw new Error("Staging schema is missing the expired photo upload cleanup function.");
   await checkStagingPermissions(client, target, runtimeRole, migrationRole);
   return { schemaCompatible: true, requiredTables: Object.keys(expectedColumns).length };
 }
@@ -669,6 +776,15 @@ export async function checkStagingRls(client, target, runtimeRole, migrationRole
     "couple_members.two_members_select", "couple_members.two_members_insert", "couple_members.two_members_update", "couple_members.two_members_delete",
     "couple_invites.two_invites_select", "couple_invites.two_invites_insert", "couple_invites.two_invites_update", "couple_invites.two_invites_delete",
     "couple_entries.two_entries_isolation", "couple_photos.two_photos_isolation", "couple_albums.two_couple_albums_access",
+    "couple_album_photos.two_couple_album_photos_access", "couple_photo_calendar_links.two_photo_calendar_links_access",
+    "couple_photo_uploads.two_photo_uploads_select", "couple_photo_uploads.two_photo_uploads_insert",
+    "couple_photo_uploads.two_photo_uploads_update", "couple_photo_uploads.two_photo_uploads_delete",
+    "couple_shopping_lists.two_couple_shopping_lists_access",
+    "couple_task_lists.two_couple_task_lists_access",
+    "couple_habit_completions.two_couple_habit_completions_select",
+    "couple_habit_completions.two_couple_habit_completions_insert",
+    "couple_habit_completions.two_couple_habit_completions_update",
+    "couple_habit_completions.two_couple_habit_completions_delete",
     "object_storage_deletions.two_storage_deletions_select", "object_storage_deletions.two_storage_deletions_insert",
     "object_storage_deletions.two_storage_deletions_update", "object_storage_deletions.two_storage_deletions_delete",
     "user_preferences.two_preferences_select", "user_preferences.two_preferences_owner_write",
@@ -680,6 +796,14 @@ export async function checkStagingRls(client, target, runtimeRole, migrationRole
     "calendar_event_exceptions.two_calendar_event_exceptions_access",
     "user_notification_settings.two_notification_settings_owner",
     "user_notifications.two_user_notifications_owner",
+    "user_push_subscriptions.two_push_subscriptions_owner", "user_push_subscriptions.two_push_subscriptions_worker",
+    "notification_user_queue.two_notification_user_queue_worker", "notification_user_queue.two_notification_user_queue_self_insert",
+    "notification_delivery_outbox.two_notification_delivery_outbox_worker",
+    "couple_trips.two_couple_trips_access", "trip_itinerary_items.two_trip_itinerary_access",
+    "trip_bookings.two_trip_bookings_access", "trip_packing_items.two_trip_packing_access",
+    "couple_finance_categories.two_finance_categories_access", "couple_finance_expenses.two_finance_expenses_access",
+    "couple_finance_expense_splits.two_finance_splits_access", "couple_finance_settlements.two_finance_settlements_access",
+    "couple_finance_budgets.two_finance_budgets_access",
   ];
   for (const policy of expectedPolicies) if (!policySet.has(policy)) missing.push(policy);
   const trigger = await client.query(`SELECT t.tgname, p.proname, pg_get_triggerdef(t.oid) AS definition FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid WHERE n.nspname='public' AND c.relname='couple_members' AND t.tgname='couple_members_limit' AND NOT t.tgisinternal AND t.tgenabled <> 'D'`);

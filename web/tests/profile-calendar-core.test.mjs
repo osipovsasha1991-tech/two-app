@@ -107,6 +107,43 @@ test("recurrence expands in the requested window and omits deleted occurrences",
   ]);
 });
 
+test("a recurring occurrence override changes only the selected instance and follows a moved date into its new window", () => {
+  const series = {
+    id: "event-overrides", title: "Обычная прогулка", description: "Исходное описание", category: "date",
+    startsAt: "2026-12-01T10:00:00.000Z", endsAt: "2026-12-01T11:00:00.000Z", allDay: false,
+    timeZone: "Europe/Moscow", recurrence: { frequency: "weekly", interval: 1, until: "2026-12-31" },
+    exceptions: [], reminders: [1440], overrides: [{
+      occurrenceStart: "2026-12-08T10:00:00.000Z",
+      override: { title: "Перенесённая прогулка", startsAt: "2026-12-10T12:00:00.000Z", endsAt: "2026-12-10T13:30:00.000Z", allDay: false },
+    }],
+  };
+  const month = expandCalendarEvents([series], "2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z");
+  const moved = month.find((event) => event.hasOccurrenceOverride);
+  assert.equal(moved?.title, "Перенесённая прогулка");
+  assert.equal(moved?.occurrenceStart, "2026-12-10T12:00:00.000Z");
+  assert.equal(moved?.occurrenceEnd, "2026-12-10T13:30:00.000Z");
+  assert.equal(moved?.seriesOccurrenceStart, "2026-12-08T10:00:00.000Z");
+  assert.deepEqual(month.filter((event) => !event.hasOccurrenceOverride).map((event) => event.occurrenceStart), [
+    "2026-12-01T10:00:00.000Z", "2026-12-15T10:00:00.000Z", "2026-12-22T10:00:00.000Z", "2026-12-29T10:00:00.000Z",
+  ]);
+
+  const movedForward = { ...series, overrides: [{
+    ...series.overrides[0],
+    override: { ...series.overrides[0].override, startsAt: "2026-12-18T12:00:00.000Z", endsAt: "2026-12-18T13:30:00.000Z" },
+  }] };
+  const movedIntoRange = expandCalendarEvents([movedForward], "2026-12-15T00:00:00.000Z", "2026-12-20T00:00:00.000Z");
+  assert.deepEqual(movedIntoRange.map((event) => event.occurrenceStart), ["2026-12-15T10:00:00.000Z", "2026-12-18T12:00:00.000Z"]);
+});
+
+test("a deleted recurrence tombstone suppresses a stale override", () => {
+  const [event] = expandCalendarEvents([{
+    id: "deleted-override", startsAt: "2026-12-01T10:00:00.000Z", recurrence: { frequency: "weekly", interval: 1 },
+    exceptions: ["2026-12-08T10:00:00.000Z"],
+    overrides: [{ occurrenceStart: "2026-12-08T10:00:00.000Z", override: { title: "Не показывать", startsAt: "2026-12-09T10:00:00.000Z" } }],
+  }], "2026-12-01T00:00:00.000Z", "2026-12-15T00:00:00.000Z");
+  assert.equal(event.occurrenceStart, "2026-12-01T10:00:00.000Z");
+});
+
 test("multi-day all-day events retain their inclusive occurrence end", () => {
   const [event] = expandCalendarEvents([{
     id: "event-range", startsAt: "2026-12-10T00:00:00.000Z", endsAt: "2026-12-12T23:59:59.999Z", allDay: true,

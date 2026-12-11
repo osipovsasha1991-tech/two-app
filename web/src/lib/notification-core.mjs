@@ -1,7 +1,15 @@
 import { isValidDateOnly } from "./calendar-core.mjs";
+import { isValidTimeZone } from "./notification-time-core.mjs";
 
 const DAY = 86400000;
 const KINDS = new Set(["event", "birthday", "anniversary", "trip", "task"]);
+const PARTNER_ACTIVITY_COPY = {
+  event: { kind: "event", title: "Партнёр добавил общее событие", body: "Откройте календарь TWO." },
+  task: { kind: "task", title: "Партнёр добавил общее дело", body: "Откройте коллекцию TWO." },
+  trip: { kind: "trip", title: "Партнёр запланировал путешествие", body: "Откройте пространство TWO." },
+  photo: { kind: "event", title: "Партнёр добавил общее воспоминание", body: "Откройте раздел воспоминаний TWO." },
+  finance: { kind: "event", title: "Партнёр добавил общий расход", body: "Откройте совместные финансы TWO." },
+};
 
 function dateOnly(value) {
   if (typeof value !== "string") return null;
@@ -38,7 +46,7 @@ function candidate({ key, kind, title, body, date, calendarEventId = null, entry
 }
 
 /** Build bounded, idempotent inbox candidates from data already visible to the authenticated user. */
-export function buildNotificationCandidates({ events = [], automaticEvents = [], entries = [], now = new Date(), settings = {} }) {
+export function buildNotificationCandidates({ events = [], automaticEvents = [], entries = [], partnerActivities = [], now = new Date(), settings = {} }) {
   const instant = new Date(now);
   if (!Number.isFinite(instant.getTime())) return [];
   const today = instant.toISOString().slice(0, 10);
@@ -108,18 +116,47 @@ export function buildNotificationCandidates({ events = [], automaticEvents = [],
     if (row) output.set(row.dedupeKey, row);
   }
 
-  return [...output.values()].sort((left, right) => left.targetDate.localeCompare(right.targetDate) || left.title.localeCompare(right.title, "ru")).slice(0, 100);
+  const recentAfter = instant.getTime() - DAY;
+  for (const activity of partnerActivities) {
+    const copy = PARTNER_ACTIVITY_COPY[activity.activityType];
+    const sourceId = typeof activity.sourceId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(activity.sourceId)
+      ? activity.sourceId : null;
+    const createdAt = new Date(activity.createdAt);
+    if (!copy || !sourceId || !Number.isFinite(createdAt.getTime()) || createdAt.getTime() < recentAfter || createdAt.getTime() > instant.getTime()) continue;
+    const row = candidate({
+      key: `partner-activity:${activity.activityType}:${sourceId}`,
+      kind: copy.kind,
+      title: copy.title,
+      body: copy.body,
+      date: null,
+      calendarEventId: activity.activityType === "event" && typeof activity.calendarEventId === "string" ? activity.calendarEventId : null,
+      entryId: ["task", "trip"].includes(activity.activityType) && typeof activity.entryId === "string" ? activity.entryId : null,
+    });
+    if (row) output.set(row.dedupeKey, row);
+  }
+
+  return [...output.values()].sort((left, right) => (left.targetDate ?? "").localeCompare(right.targetDate ?? "") || left.title.localeCompare(right.title, "ru")).slice(0, 100);
 }
 
 export function normalizeNotificationSettings(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const fields = ["eventsEnabled", "birthdaysEnabled", "anniversariesEnabled", "travelEnabled", "tasksEnabled"];
-  if (fields.some((key) => typeof input[key] !== "boolean") || Object.keys(input).some((key) => !fields.includes(key))) return null;
+  const fields = ["eventsEnabled", "birthdaysEnabled", "anniversariesEnabled", "travelEnabled", "tasksEnabled", "timeZone", "quietHoursStart", "quietHoursEnd"];
+  const booleanFields = ["eventsEnabled", "birthdaysEnabled", "anniversariesEnabled", "travelEnabled", "tasksEnabled"];
+  if (booleanFields.some((key) => typeof input[key] !== "boolean") || Object.keys(input).some((key) => !fields.includes(key))) return null;
+  const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+  const quietDisabled = input.quietHoursStart === null && input.quietHoursEnd === null;
+  const quietEnabled = typeof input.quietHoursStart === "string" && typeof input.quietHoursEnd === "string"
+    && timePattern.test(input.quietHoursStart) && timePattern.test(input.quietHoursEnd)
+    && input.quietHoursStart !== input.quietHoursEnd;
+  if ((!quietDisabled && !quietEnabled) || !isValidTimeZone(input.timeZone)) return null;
   return {
     eventsEnabled: input.eventsEnabled,
     birthdaysEnabled: input.birthdaysEnabled,
     anniversariesEnabled: input.anniversariesEnabled,
     travelEnabled: input.travelEnabled,
     tasksEnabled: input.tasksEnabled,
+    timeZone: input.timeZone,
+    quietHoursStart: quietDisabled ? null : input.quietHoursStart,
+    quietHoursEnd: quietDisabled ? null : input.quietHoursEnd,
   };
 }

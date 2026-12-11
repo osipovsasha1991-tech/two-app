@@ -10,6 +10,9 @@ const wishlistImageMigration = await readFile(new URL("../database/migrations/20
 const calendarTimeZoneMigration = await readFile(new URL("../database/migrations/2026120908_calendar_time_zones.sql", import.meta.url), "utf8");
 const collectionDetailsMigration = await readFile(new URL("../database/migrations/2026120909_collection_details.sql", import.meta.url), "utf8");
 const tripAlbumMigration = await readFile(new URL("../database/migrations/2026120910_trip_album_links.sql", import.meta.url), "utf8");
+const calendarOverrideMigration = await readFile(new URL("../database/migrations/2026120912_calendar_occurrence_overrides.sql", import.meta.url), "utf8");
+const coupleCoverMigration = await readFile(new URL("../database/migrations/2026120913_couple_cover_photo.sql", import.meta.url), "utf8");
+const photoAlbumCompatMigration = await readFile(new URL("../database/migrations/2026120919_photo_album_legacy_write_compat.sql", import.meta.url), "utf8");
 const capacityMigration = await readFile(new URL("../database/migrations/2026120701_invites_rate_limits.sql", import.meta.url), "utf8");
 const schema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
 const dbSource = await readFile(new URL("../src/lib/db.ts", import.meta.url), "utf8");
@@ -69,6 +72,42 @@ test("calendar occurrence migration is additive and protects shared events with 
   assert.doesNotMatch(calendarOccurrenceMigration, /\b(DROP TABLE|TRUNCATE|DELETE FROM)\b/iu);
 });
 
+test("single recurrence overrides extend the existing RLS-protected exception rows additively", () => {
+  assert.match(calendarOverrideMigration, /ADD COLUMN IF NOT EXISTS override JSONB/u);
+  assert.match(calendarOverrideMigration, /calendar_event_exceptions_override_object/u);
+  assert.match(calendarOverrideMigration, /override IS NULL OR jsonb_typeof\(override\) = 'object'/u);
+  assert.match(schema, /override JSONB CONSTRAINT calendar_event_exceptions_override_object CHECK/u);
+  assert.match(schemaChecker, /calendar exception override object check/u);
+  assert.match(schema, /two_calendar_event_exceptions_access/u);
+  assert.doesNotMatch(calendarOverrideMigration, /\b(DROP TABLE|DROP COLUMN|TRUNCATE|DELETE FROM)\b/iu);
+});
+
+test("couple cover photo references only an existing photo from the same couple", () => {
+  assert.match(coupleCoverMigration, /ADD COLUMN IF NOT EXISTS cover_photo_id UUID/u);
+  assert.match(coupleCoverMigration, /FOREIGN KEY \(id, cover_photo_id\)\s+REFERENCES couple_photos\(couple_id, id\)/u);
+  assert.match(coupleCoverMigration, /ON DELETE SET NULL \(cover_photo_id\)/u);
+  assert.match(schema, /cover_photo_id UUID/u);
+  assert.match(schema, /ALTER TABLE couples ADD COLUMN IF NOT EXISTS cover_photo_id UUID/u);
+  assert.match(schema, /couples_cover_photo_scope_fk/u);
+  assert.match(schemaChecker, /couple cover photo is pair-scoped/u);
+  assert.doesNotMatch(coupleCoverMigration, /\b(DROP TABLE|DROP COLUMN|TRUNCATE|DELETE FROM)\b/iu);
+});
+
+test("0919 keeps legacy photo album writes synchronized without deleting photo records", () => {
+  assert.match(photoAlbumCompatMigration, /CREATE OR REPLACE FUNCTION two_sync_photo_album_from_legacy/u);
+  assert.match(photoAlbumCompatMigration, /IF pg_trigger_depth\(\) > 1 THEN RETURN NEW; END IF/u);
+  assert.match(photoAlbumCompatMigration, /DELETE FROM couple_album_photos[\s\S]*OLD\.couple_id[\s\S]*OLD\.album_id[\s\S]*OLD\.id/u);
+  assert.match(photoAlbumCompatMigration, /INSERT INTO couple_album_photos[\s\S]*ON CONFLICT \(couple_id, album_id, photo_id\)/u);
+  assert.match(photoAlbumCompatMigration, /AFTER INSERT OR UPDATE OF couple_id, album_id, sort_order ON couple_photos/u);
+  assert.doesNotMatch(photoAlbumCompatMigration, /\b(DROP TABLE|DROP COLUMN|TRUNCATE|DELETE FROM couple_photos)\b/iu);
+  assert.match(schema, /two_sync_photo_album_from_legacy/u);
+  const marker = "-- 2026120919_photo_album_legacy_write_compat.sql — cumulative schema reference.";
+  const schemaSectionStart = schema.lastIndexOf(marker);
+  assert.notEqual(schemaSectionStart, -1);
+  assert.equal(schema.slice(schemaSectionStart + marker.length).replace(/\r\n/gu, "\n").trim(), photoAlbumCompatMigration.replace(/\r\n/gu, "\n").trim());
+  assert.match(schemaChecker, /couple_photos:two_sync_photo_album_from_legacy:two_sync_photo_album_from_legacy/u);
+});
+
 test("calendar timezone migration is additive, idempotent, and reflected in schema checks", () => {
   assert.match(calendarTimeZoneMigration, /ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'UTC'/u);
   assert.match(calendarTimeZoneMigration, /calendar_events_time_zone_format/u);
@@ -113,20 +152,23 @@ test("album and photo APIs enforce same-couple scope and the UI uses explicit al
   assert.match(photoApi, /FROM couple_albums WHERE id=\$1 AND couple_id=\$2/u);
   assert.match(photoApi, /UPDATE couple_photos SET \$\{assignments\.join\(", "\)\} WHERE id=\$1 AND couple_id=\$2/u);
   assert.match(photoApi, /PHOTO_PAGE_SIZE = 48/u);
-  assert.match(photoApi, /\(p\.created_at, p\.id\) < \(\$2::timestamptz, \$3::uuid\)/u);
-  assert.match(photoApi, /ORDER BY p\.created_at DESC, p\.id DESC LIMIT \$4::integer/u);
+  assert.match(photoApi, /COALESCE\(p\.taken_at,p\.created_at\),p\.id/u);
+  assert.match(photoApi, /selected_link\.sort_order/u);
+  assert.match(photoApi, /LIMIT \$10::integer/u);
   assert.match(photoApi, /SELECT id FROM couples WHERE id=\$1 FOR UPDATE/u);
   assert.match(photoApi, /FROM unnest\(\$3::uuid\[\]\) WITH ORDINALITY/u);
   assert.match(photoApi, /if \(!isSameOriginRequest\(request\)\)/u);
   assert.match(photoUi, /fetch\("\/api\/couples\/albums"/u);
-  assert.match(photoUi, /Создать альбом/u);
+  assert.match(photoUi, /Новый альбом/u);
   assert.match(photoUi, /setAlbumCover/u);
-  assert.match(photoUi, /Загрузить ещё/u);
+  assert.match(photoUi, /Показать ещё воспоминания/u);
   assert.match(photoUi, /multiple/u);
   assert.match(photoUi, /onTouchStart/u);
   assert.match(photoUi, /scale-150/u);
-  assert.match(photoUi, /Формат HEIC\/HEIF пока не поддерживается/u);
-  assert.match(photoUi, /Переместить выше/u);
+  assert.match(photoUi, /HEIC или HEIF/u);
+  assert.match(photoUi, /image\/heic,image\/heif/u);
+  assert.match(photoUi, /Личное · только для меня/u);
+  assert.match(photoUi, /Выше/u);
   assert.doesNotMatch(photoUi, /couples\/entries\?kind=memory/u);
 });
 

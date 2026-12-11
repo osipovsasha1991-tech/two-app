@@ -127,13 +127,27 @@ export function assertStagingApplicationConfig(env) {
   if (typeof env.STORAGE_CLEANUP_SECRET !== "string" || new TextEncoder().encode(env.STORAGE_CLEANUP_SECRET).length < 32) {
     throw new Error("STORAGE_CLEANUP_SECRET must contain at least 32 bytes in the staging app environment.");
   }
+  const pushVariables = ["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY", "WEB_PUSH_CONTACT", "NOTIFICATION_WORKER_SECRET", "NOTIFICATION_SUBSCRIPTION_SECRET"];
+  const pushConfigured = pushVariables.some((name) => Boolean(env[name]));
+  if (pushConfigured) {
+    if (pushVariables.some((name) => !env[name])) throw new Error("Web Push staging configuration must include all VAPID, worker, and subscription encryption settings.");
+    if (!/^[A-Za-z0-9_-]{87}$/u.test(env.WEB_PUSH_VAPID_PUBLIC_KEY) || !/^[A-Za-z0-9_-]{43}$/u.test(env.WEB_PUSH_VAPID_PRIVATE_KEY)
+        || !/^[A-Za-z0-9_-]{43}$/u.test(env.NOTIFICATION_SUBSCRIPTION_SECRET)
+        || new TextEncoder().encode(env.NOTIFICATION_WORKER_SECRET).length < 32) {
+      throw new Error("Web Push staging keys or worker secret have an invalid format.");
+    }
+    let contact;
+    try { contact = new URL(env.WEB_PUSH_CONTACT); } catch { throw new Error("WEB_PUSH_CONTACT must be a valid HTTPS or mailto URI."); }
+    if (contact.protocol !== "https:" && contact.protocol !== "mailto:") throw new Error("WEB_PUSH_CONTACT must be a valid HTTPS or mailto URI.");
+  }
   if (!/^[A-Za-z0-9._-]{1,64}$/u.test(env.STAGING_ACCESS_USER)) throw new Error("STAGING_ACCESS_USER contains unsupported characters.");
   return true;
 }
 
 export function assertAllowedStagingObjectKey(key) {
   if (typeof key !== "string" || key.length > 256 || key.includes("..") || key.includes("\\") || key.startsWith("/")) return false;
-  return /^(?:pending\/)?(?:avatars|couples|wishlists)\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/iu.test(key);
+  const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+  return new RegExp(`^(?:(?:pending/)?avatars/${uuid}/${uuid}|(?:pending/)?wishlists/${uuid}/${uuid}|couples/${uuid}/${uuid}|couples/${uuid}/thumbnails/${uuid}\\.webp|pending/couples/${uuid}/${uuid})$`, "iu").test(key);
 }
 
 export function isStagingBasicAuthorizationAllowed(header, username, password) {
@@ -166,6 +180,20 @@ export function isStagingBasicAuthorizationAllowed(header, username, password) {
 export function isStagingCleanupRequestAuthorized(method, pathname, authorization, secret) {
   if (method !== "POST" || pathname !== "/api/internal/storage-cleanup" || typeof secret !== "string" || new TextEncoder().encode(secret).length < 32) return false;
   if (typeof authorization !== "string") return false;
+  const match = /^Bearer ([^\s]+)$/u.exec(authorization);
+  if (!match) return false;
+  const encoder = new TextEncoder();
+  const received = encoder.encode(match[1]);
+  const expected = encoder.encode(secret);
+  if (received.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < received.length; index += 1) difference |= received[index] ^ expected[index];
+  return difference === 0;
+}
+
+export function isNotificationWorkerRequestAuthorized(method, pathname, authorization, secret) {
+  if (method !== "POST" || pathname !== "/api/internal/notification-delivery" || typeof secret !== "string" || new TextEncoder().encode(secret).length < 32) return false;
+  if (typeof authorization !== "string" || authorization.length > 4096) return false;
   const match = /^Bearer ([^\s]+)$/u.exec(authorization);
   if (!match) return false;
   const encoder = new TextEncoder();

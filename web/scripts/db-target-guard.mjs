@@ -151,3 +151,51 @@ export function assertExplicitProductionMigrationsTarget(env) {
 
   return target;
 }
+
+function assertExplicitProductionOperatorTarget(env, flagName, operationLabel) {
+  if (env.NODE_ENV !== "production") {
+    throw new Error(`${operationLabel} is available only in the production application environment.`);
+  }
+  if (env[flagName] !== "1") throw new Error(`${operationLabel} requires ${flagName}=1 for this process.`);
+
+  const appUrl = env.APP_URL;
+  let parsedAppUrl;
+  try { parsedAppUrl = new URL(appUrl); } catch { throw new Error(`${operationLabel} requires a valid production APP_URL.`); }
+  if (parsedAppUrl.protocol !== "https:" || parsedAppUrl.username || parsedAppUrl.password ||
+      parsedAppUrl.pathname !== "/" || parsedAppUrl.search || parsedAppUrl.hash ||
+      !new Set(["only-two.ru", "www.only-two.ru"]).has(parsedAppUrl.hostname.toLowerCase())) {
+    throw new Error(`${operationLabel} is restricted to the canonical production application origin.`);
+  }
+
+  const target = actualTarget(env);
+  if (target.database !== "default_db") throw new Error(`${operationLabel} is restricted to the confirmed default_db database.`);
+  const approvedTarget = {
+    host: parseHost(env.PRODUCTION_OPERATION_DB_HOST),
+    port: parsePort(env.PRODUCTION_OPERATION_DB_PORT, "PRODUCTION_OPERATION_DB_PORT"),
+    database: parseDatabase(env.PRODUCTION_OPERATION_DB_NAME),
+  };
+  if (!sameTarget(target, approvedTarget)) throw new Error(`${operationLabel} refused: active DB target does not exactly match the one-time operator target.`);
+
+  const productionTargets = parseTargets(env.PRODUCTION_DB_TARGETS, "PRODUCTION_DB_TARGETS");
+  if (!productionTargets.some((candidate) => sameTarget(candidate, target))) {
+    throw new Error(`${operationLabel} refused: active target is not in PRODUCTION_DB_TARGETS.`);
+  }
+  const nonProductionTargets = env.NONPRODUCTION_DB_ALLOWLIST === undefined
+    ? []
+    : parseTargets(env.NONPRODUCTION_DB_ALLOWLIST, "NONPRODUCTION_DB_ALLOWLIST", true);
+  if (nonProductionTargets.some((candidate) => sameTarget(candidate, target)) ||
+      nonProductionTargets.some((candidate) => productionTargets.some((production) => sameTarget(candidate, production)))) {
+    throw new Error(`${operationLabel} refused: production and non-production database target lists overlap.`);
+  }
+  return target;
+}
+
+/** Exact, one-process-only gate for a transactionally read-only production preflight. */
+export function assertExplicitProductionReadOnlyPreflightTarget(env) {
+  return assertExplicitProductionOperatorTarget(env, "ALLOW_PRODUCTION_READONLY_PREFLIGHT", "Production read-only preflight");
+}
+
+/** Separate one-process-only gate for the explicitly confirmed production thumbnail backfill. */
+export function assertExplicitProductionThumbnailBackfillTarget(env) {
+  return assertExplicitProductionOperatorTarget(env, "ALLOW_PRODUCTION_THUMBNAIL_BACKFILL", "Production thumbnail backfill");
+}

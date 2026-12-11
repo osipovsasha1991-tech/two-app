@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isStagingBasicAuthorizationAllowed, isStagingCleanupRequestAuthorized, isStagingHealthCheckRequest } from "@/lib/staging-config-core.mjs";
+import { isNotificationWorkerRequestAuthorized, isStagingBasicAuthorizationAllowed, isStagingCleanupRequestAuthorized, isStagingHealthCheckRequest } from "@/lib/staging-config-core.mjs";
 
 export function proxy(request: NextRequest) {
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging") return NextResponse.next();
@@ -12,7 +12,8 @@ export function proxy(request: NextRequest) {
   const authorization = request.headers.get("authorization") ?? "";
   const publicHealthCheck = isStagingHealthCheckRequest(request.method, request.nextUrl.pathname);
   const authorizedCleanup = isStagingCleanupRequestAuthorized(request.method, request.nextUrl.pathname, authorization, process.env.STORAGE_CLEANUP_SECRET ?? "");
-  if (!publicHealthCheck && !authorizedCleanup && !isStagingBasicAuthorizationAllowed(
+  const authorizedNotificationWorker = isNotificationWorkerRequestAuthorized(request.method, request.nextUrl.pathname, authorization, process.env.NOTIFICATION_WORKER_SECRET ?? "");
+  if (!publicHealthCheck && !authorizedCleanup && !authorizedNotificationWorker && !isStagingBasicAuthorizationAllowed(
     authorization,
     process.env.STAGING_ACCESS_USER ?? "",
     process.env.STAGING_ACCESS_PASSWORD ?? ""

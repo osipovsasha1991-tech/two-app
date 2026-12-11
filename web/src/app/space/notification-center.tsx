@@ -9,6 +9,9 @@ type Settings = {
   anniversariesEnabled: boolean;
   travelEnabled: boolean;
   tasksEnabled: boolean;
+  timeZone: string;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
 };
 type Notification = {
   id: string;
@@ -22,8 +25,9 @@ type Notification = {
   read_at: string | null;
 };
 
-const defaultSettings: Settings = { eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true };
-const settingLabels: Array<[keyof Settings, string]> = [
+const defaultSettings: Settings = { eventsEnabled: true, birthdaysEnabled: true, anniversariesEnabled: true, travelEnabled: true, tasksEnabled: true, timeZone: "UTC", quietHoursStart: null, quietHoursEnd: null };
+type SettingToggle = "eventsEnabled" | "birthdaysEnabled" | "anniversariesEnabled" | "travelEnabled" | "tasksEnabled";
+const settingLabels: Array<[SettingToggle, string]> = [
   ["eventsEnabled", "Ближайшие события"],
   ["birthdaysEnabled", "Дни рождения"],
   ["anniversariesEnabled", "Годовщины и памятные даты"],
@@ -39,6 +43,9 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [pushAvailable, setPushAvailable] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,9 +62,23 @@ export default function NotificationCenter() {
     } finally { setLoading(false); }
   }, []);
 
+  const loadPushConfig = useCallback(async () => {
+    try {
+      const response = await fetch("/api/notifications/push-subscription", { cache: "no-store" });
+      if (!response.ok) return;
+      const config = await response.json();
+      setPushAvailable(config.available === true);
+      setPushPublicKey(typeof config.publicKey === "string" ? config.publicKey : null);
+      if (config.available && "serviceWorker" in navigator && "PushManager" in window) {
+        const registration = await navigator.serviceWorker.ready;
+        setPushEnabled(Boolean(await registration.pushManager.getSubscription()));
+      }
+    } catch { setPushAvailable(false); }
+  }, []);
+
   // The fetch synchronizes the unread badge with server state; it is not derived from local props.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); void loadPushConfig(); }, [load, loadPushConfig]);
 
   async function send(action: string, extra: Record<string, unknown> = {}) {
     const response = await fetch("/api/notifications", {
@@ -83,7 +104,7 @@ export default function NotificationCenter() {
     finally { setBusy(false); }
   }
 
-  async function updateSetting(key: keyof Settings, value: boolean) {
+  async function updateSetting(key: SettingToggle, value: boolean) {
     const next = { ...settings, [key]: value };
     setBusy(true);
     try {
@@ -92,6 +113,91 @@ export default function NotificationCenter() {
       await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить настройку."); }
     finally { setBusy(false); }
+  }
+
+  async function saveQuietHours(enabled: boolean) {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || settings.timeZone;
+    const next = { ...settings, timeZone: zone, quietHoursStart: enabled ? settings.quietHoursStart ?? "22:00" : null, quietHoursEnd: enabled ? settings.quietHoursEnd ?? "08:00" : null };
+    setBusy(true);
+    try {
+      const result = await send("settings", { settings: next });
+      setSettings(result.settings);
+      setMessage("");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить тихие часы."); }
+    finally { setBusy(false); }
+  }
+
+  async function updateQuietTime(field: "quietHoursStart" | "quietHoursEnd", value: string) {
+    const next = { ...settings, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || settings.timeZone, [field]: value };
+    if (!next.quietHoursStart || !next.quietHoursEnd || next.quietHoursStart === next.quietHoursEnd) {
+      setMessage("Начало и конец тихих часов должны отличаться.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await send("settings", { settings: next });
+      setSettings(result.settings);
+      setMessage("");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить тихие часы."); }
+    finally { setBusy(false); }
+  }
+
+  async function togglePush() {
+    if (!pushAvailable || !pushPublicKey) return;
+    const isIos = /iphone|ipad|ipod/iu.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
+    if (isIos && !standalone) {
+      setMessage("На iPhone сначала добавьте TWO на экран Домой и откройте установленное приложение.");
+      return;
+    }
+    if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setMessage("Этот браузер не поддерживает системные уведомления TWO.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (pushEnabled) {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        if (!existing) { setPushEnabled(false); return; }
+        const removed = await fetch("/api/notifications/push-subscription", {
+          method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: existing.endpoint }),
+        });
+        if (!removed.ok) throw new Error("Не удалось выключить уведомления на сервере.");
+        await existing.unsubscribe();
+        setPushEnabled(false);
+        setMessage("Системные уведомления отключены для этого устройства.");
+        return;
+      }
+      // This call is made directly from the user's button action, before any permission-related await.
+      const permissionRequest = Notification.requestPermission();
+      const permission = await permissionRequest;
+      if (permission !== "granted") {
+        setMessage("Разрешение на системные уведомления не выдано.");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      const existing = await registration.pushManager.getSubscription();
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      if (timeZone !== settings.timeZone) {
+        const next = { ...settings, timeZone };
+        const saved = await send("settings", { settings: next });
+        setSettings(saved.settings);
+      }
+      const applicationServerKey = Uint8Array.from(atob(pushPublicKey.replace(/-/gu, "+").replace(/_/gu, "/") + "=".repeat((4 - pushPublicKey.length % 4) % 4)), (character) => character.charCodeAt(0));
+      const subscription = existing ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      const response = await fetch("/api/notifications/push-subscription", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: subscription.toJSON() }),
+      });
+      if (!response.ok) {
+        await subscription.unsubscribe();
+        throw new Error("Не удалось сохранить подписку на этом устройстве.");
+      }
+      setPushEnabled(true);
+      setMessage("Системные уведомления включены на этом устройстве.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось настроить системные уведомления.");
+    } finally { setBusy(false); }
   }
 
   function openTarget(item: Notification) {
@@ -113,6 +219,20 @@ export default function NotificationCenter() {
         <section aria-label="Настройки уведомлений" className="rounded-2xl bg-[var(--ivory)] p-4">
           <div className="flex items-center justify-between gap-3"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
           <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
+          <div className="mt-4 border-t border-[var(--line)] pt-3">
+            <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>
+            {settings.quietHoursStart && settings.quietHoursEnd && <div className="mt-2 grid grid-cols-2 gap-3 text-xs text-[var(--muted)]">
+              <label className="grid gap-1">С <input type="time" value={settings.quietHoursStart} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursStart", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
+              <label className="grid gap-1">До <input type="time" value={settings.quietHoursEnd} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursEnd", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
+            </div>}
+            <p className="mt-2 text-[11px] text-[var(--muted)]">Часовой пояс: {settings.timeZone}</p>
+          </div>
+          <div className="mt-4 border-t border-[var(--line)] pt-3">
+            <div className="flex items-center justify-between gap-3"><div><h3 className="font-serif text-base">Системные уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Только нейтральное напоминание без подробностей.</p></div>
+              <button type="button" data-button-variant="primary" disabled={busy || !pushAvailable} onClick={() => void togglePush()} className="min-h-10 shrink-0 rounded-full bg-[var(--forest)] px-4 text-xs font-medium text-white transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)] disabled:opacity-50">{pushEnabled ? "Отключить" : "Включить"}</button></div>
+            {!pushAvailable && <p className="mt-2 text-xs text-[var(--muted)]">Системные уведомления пока не настроены на сервере.</p>}
+            {pushEnabled && <p className="mt-2 text-xs text-[var(--muted)]">Подписка активна на этом устройстве.</p>}
+          </div>
         </section>
         {message && <p role="status" className="text-sm text-[#8b3c30]">{message}</p>}
         {loading ? <p className="py-4 text-sm text-[var(--muted)]">Загружаем…</p> : items.length ? <ul className="grid gap-2" aria-label="Список уведомлений">
@@ -124,7 +244,7 @@ export default function NotificationCenter() {
             </article>
           </li>)}
         </ul> : <div className="rounded-2xl border border-dashed border-[var(--line)] px-5 py-8 text-center"><p className="font-serif text-lg">Пока всё спокойно</p><p className="mt-2 text-sm text-[var(--muted)]">Ближайшие напоминания появятся здесь.</p></div>}
-        <p className="text-xs leading-5 text-[var(--muted)]">Сейчас уведомления доступны внутри TWO. Фоновые push-уведомления пока не отправляются.</p>
+        <p className="text-xs leading-5 text-[var(--muted)]">Системные уведомления отправляются только после вашего согласия и содержат нейтральный текст без личных подробностей. Доступность зависит от настроек сервера и браузера.</p>
       </div>
     </AppDialog>}
   </>;

@@ -37,6 +37,65 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* One foreground contract for every filled forest-green action. */
+.two-button--primary,
+button[data-button-variant="primary"],
+a[data-button-variant="primary"] {
+  background-color: var(--forest);
+  color: #fff !important;
+  transition: background-color 160ms ease, opacity 160ms ease;
+}
+
+.two-button--primary:hover:not(:disabled),
+.two-button--primary:active:not(:disabled),
+button[data-button-variant="primary"]:hover:not(:disabled),
+button[data-button-variant="primary"]:active:not(:disabled),
+a[data-button-variant="primary"]:hover,
+a[data-button-variant="primary"]:active {
+  background-color: var(--forest-light);
+  color: #fff !important;
+}
+
+.two-button--primary:disabled,
+button[data-button-variant="primary"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+button[class*="bg-[var(--forest)]"],
+button[class*="bg-[#29483A]"],
+button[class*="bg-[#29483a]"],
+a[class*="bg-[var(--forest)]"],
+a[class*="bg-[#29483A]"],
+a[class*="bg-[#29483a]"] {
+  color: #fff !important;
+}
+
+.two-button--primary :where(*),
+button[data-button-variant="primary"] :where(*),
+a[data-button-variant="primary"] :where(*),
+button[class*="bg-[var(--forest)]"] :where(*),
+button[class*="bg-[#29483A]"] :where(*),
+button[class*="bg-[#29483a]"] :where(*),
+a[class*="bg-[var(--forest)]"] :where(*),
+a[class*="bg-[#29483A]"] :where(*),
+a[class*="bg-[#29483a]"] :where(*) {
+  color: #fff !important;
+}
+
+.two-button--primary:where(:hover, :focus-visible, :active, :disabled),
+button[data-button-variant="primary"]:where(:hover, :focus-visible, :active, :disabled),
+a[data-button-variant="primary"]:where(:hover, :focus-visible, :active) {
+  color: #fff !important;
+}
+
+.two-button--primary:focus-visible,
+button[data-button-variant="primary"]:focus-visible,
+a[data-button-variant="primary"]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+
 .app-shell {
   width: 100%;
   max-width: 720px;
@@ -236,6 +295,8 @@ button {
 .nav-item {
   min-width: 0;
   flex: 1;
+  min-height: 54px;
+  margin: 0 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -255,11 +316,13 @@ button {
 }
 
 .nav-item.active {
-  color: var(--forest);
+  border-radius: 14px;
+  background: var(--forest);
+  color: #fff !important;
 }
 
 .nav-item.active .nav-icon {
-  color: var(--gold);
+  color: #fff !important;
 }
 
 .placeholder {

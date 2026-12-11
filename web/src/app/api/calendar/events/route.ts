@@ -3,10 +3,17 @@ import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
-import { buildAutomaticCalendarEvents, isValidDateOnly, normalizeCalendarEvent } from "@/lib/calendar-core.mjs";
+import { buildAutomaticCalendarEvents, expandCalendarEvents, getCalendarFieldsAtInstant, isValidDateOnly, normalizeCalendarEvent } from "@/lib/calendar-core.mjs";
 
 export const dynamic = "force-dynamic";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+function isSeriesOccurrence(event: Record<string, unknown>, occurrenceStart: string): boolean {
+  const start = new Date(occurrenceStart);
+  if (!Number.isFinite(start.getTime()) || start.toISOString() !== occurrenceStart) return false;
+  const candidates = expandCalendarEvents([{ ...event, exceptions: [], overrides: [] }], start, new Date(start.getTime() + 1));
+  return candidates.some((candidate) => candidate.occurrenceStart === occurrenceStart);
+}
 
 async function getMembership(userId: string): Promise<string | null> {
   const result = await db.query("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1", [userId]);
@@ -24,25 +31,47 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Выберите период календаря не длиннее 13 месяцев." }, { status: 400 });
     }
     const result = await db.query(`SELECT event.id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
-        source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title
+        source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title,
+        event_photos.photo_links AS linked_photo_links
       FROM calendar_events event
       LEFT JOIN LATERAL (
         SELECT entry.id, entry.title FROM couple_entries entry
         WHERE entry.calendar_event_id=event.id AND entry.couple_id=event.couple_id
         ORDER BY entry.created_at, entry.id LIMIT 1
       ) source_entry ON TRUE
-      WHERE event.starts_at < $2::timestamptz AND (
-        COALESCE(event.ends_at, event.starts_at) >= $1::timestamptz
-        OR (event.recurrence->>'frequency' <> 'none' AND (event.recurrence->>'until' IS NULL OR (event.recurrence->>'until')::date >= $1::date))
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(jsonb_agg(jsonb_build_object('photoId',photo.id,'occurrenceStart',link.occurrence_start)
+          ORDER BY photo.created_at DESC,photo.id DESC),'[]'::jsonb) AS photo_links
+        FROM couple_photo_calendar_links link
+        JOIN couple_photos photo ON photo.couple_id=link.couple_id AND photo.id=link.photo_id
+        WHERE event.couple_id IS NOT NULL AND link.calendar_event_id=event.id AND link.couple_id=event.couple_id
+      ) event_photos ON TRUE
+      WHERE (
+        (event.starts_at < $2::timestamptz AND (
+          COALESCE(event.ends_at, event.starts_at) >= $1::timestamptz
+          OR (event.recurrence->>'frequency' <> 'none' AND (event.recurrence->>'until' IS NULL OR (event.recurrence->>'until')::date >= $1::date))
+        ))
+        OR EXISTS (
+          SELECT 1 FROM calendar_event_exceptions override_row
+          WHERE override_row.event_id=event.id AND override_row.override IS NOT NULL
+            AND (override_row.override->>'startsAt')::timestamptz < $2::timestamptz
+            AND COALESCE((override_row.override->>'endsAt')::timestamptz, (override_row.override->>'startsAt')::timestamptz) >= $1::timestamptz
+        )
       )
       ORDER BY event.starts_at LIMIT 500`, [from, to]);
     const exceptions = result.rows.length
-      ? await db.query("SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
-      : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string }> };
+      ? await db.query("SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
+      : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string; override: unknown }> };
     const exceptionsByEvent = new Map<string, string[]>();
+    const overridesByEvent = new Map<string, Array<{ occurrenceStart: string; override: Record<string, unknown> }>>();
     for (const row of exceptions.rows) {
       const key = String(row.event_id);
-      exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), new Date(row.occurrence_start).toISOString()]);
+      const occurrenceStart = new Date(row.occurrence_start).toISOString();
+      if (row.override && typeof row.override === "object" && !Array.isArray(row.override)) {
+        overridesByEvent.set(key, [...(overridesByEvent.get(key) ?? []), { occurrenceStart, override: row.override as Record<string, unknown> }]);
+      } else {
+        exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), occurrenceStart]);
+      }
     }
     const [birthdays, relationshipDates, children] = await Promise.all([
       db.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
@@ -61,10 +90,17 @@ export async function GET(request: Request) {
       id: row.id, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
       timeZone: row.time_zone, recurrence: row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
-      visibility: row.visibility, canEdit: row.owner_user_id === user.id || Boolean(row.couple_id), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,
+      visibility: row.visibility, canEdit: row.owner_user_id === user.id || Boolean(row.couple_id), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], overrides: overridesByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,
       linkedEntryId: row.linked_entry_id ?? null, linkedEntryTitle: row.linked_entry_title ?? null,
+      linkedPhotoLinks: Array.isArray(row.linked_photo_links) ? row.linked_photo_links : [],
     }));
-    return NextResponse.json({ events: [...userEvents, ...automaticEvents].sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store" } });
+    const expanded = expandCalendarEvents([...userEvents, ...automaticEvents], from, to).map((event) => {
+      const links = Array.isArray(event.linkedPhotoLinks) ? event.linkedPhotoLinks as Array<{ photoId?: string; occurrenceStart?: string | null }> : [];
+      const seriesStart = event.seriesOccurrenceStart ?? event.occurrenceStart;
+      const relevant = links.filter((link) => link.occurrenceStart === null || link.occurrenceStart === seriesStart);
+      return { ...event, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
+    });
+    return NextResponse.json({ events: expanded.sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store, private", Vary: "Cookie" } });
   } catch {
     console.error("Calendar events could not be loaded.");
     return NextResponse.json({ error: "Не удалось загрузить календарь." }, { status: 500, headers: { "Cache-Control": "no-store" } });
@@ -111,6 +147,60 @@ export async function PATCH(request: Request) {
     const normalized = normalizeCalendarEvent(input);
     if (!UUID.test(id) || normalized.error || !normalized.event) return NextResponse.json({ error: normalized.error || "Событие не найдено." }, { status: 400 });
     const event = normalized.event;
+    if (input.editScope === "one") {
+      const splitAt = typeof input.splitAt === "string" ? input.splitAt : "";
+      const splitTimestamp = new Date(splitAt);
+      if (!splitAt || !Number.isFinite(splitTimestamp.getTime()) || splitTimestamp.toISOString() !== splitAt) {
+        return NextResponse.json({ error: "Выберите корректное повторение серии." }, { status: 400 });
+      }
+      const client = await db.connect();
+      let destroy = false;
+      try {
+        await client.query("BEGIN");
+        const current = await client.query(`SELECT id, owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day, location, url, recurrence, reminders, time_zone, visibility
+          FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+            OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
+        if (!current.rowCount) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
+        }
+        const existing = current.rows[0];
+        const existingRecurrence = existing.recurrence && typeof existing.recurrence === "object" ? existing.recurrence : {};
+        const zone = typeof existing.time_zone === "string" ? existing.time_zone : "UTC";
+        const occurrenceDate = getCalendarFieldsAtInstant(splitAt, zone)?.date;
+        const seriesEvent = {
+          id: existing.id, startsAt: new Date(existing.starts_at).toISOString(), endsAt: existing.ends_at ? new Date(existing.ends_at).toISOString() : null,
+          allDay: existing.all_day, timeZone: zone, recurrence: existingRecurrence, exceptions: [], overrides: [],
+        };
+        if (existingRecurrence.frequency === "none" || !occurrenceDate || !isSeriesOccurrence(seriesEvent, splitAt)
+          || (existingRecurrence.until && existingRecurrence.until < occurrenceDate)) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Выбранное повторение больше недоступно." }, { status: 409 });
+        }
+        const prior = await client.query("SELECT override FROM calendar_event_exceptions WHERE event_id=$1 AND occurrence_start=$2::timestamptz FOR UPDATE", [id, splitAt]);
+        if (prior.rowCount && !prior.rows[0].override) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Это повторение уже удалено." }, { status: 409 });
+        }
+        const occurrenceOverride = {
+          title: event.title, description: event.description, category: event.category,
+          startsAt: event.startsAt, endsAt: event.endsAt, allDay: event.allDay,
+          location: event.location, url: event.url, reminders: event.reminders, timeZone: event.timeZone,
+        };
+        await client.query(`INSERT INTO calendar_event_exceptions (event_id, occurrence_start, created_by, override)
+          VALUES ($1, $2::timestamptz, $3, $4::jsonb)
+          ON CONFLICT (event_id, occurrence_start) DO UPDATE
+          SET created_by=EXCLUDED.created_by, override=EXCLUDED.override, created_at=NOW()`,
+        [id, splitAt, user.id, JSON.stringify(occurrenceOverride)]);
+        await client.query("COMMIT");
+        return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { destroy = true; }
+        throw error;
+      } finally {
+        client.release(destroy);
+      }
+    }
     if (input.editScope === "future" && event.recurrence.frequency !== "none") {
       const splitAt = typeof input.splitAt === "string" ? input.splitAt : "";
       const splitDate = typeof input.splitDate === "string" ? input.splitDate : "";
@@ -242,7 +332,8 @@ export async function DELETE(request: Request) {
         ), inserted AS (
           INSERT INTO calendar_event_exceptions (event_id, occurrence_start, created_by)
           SELECT target.id, $2::timestamptz, $3 FROM target
-          ON CONFLICT (event_id, occurrence_start) DO NOTHING
+          ON CONFLICT (event_id, occurrence_start) DO UPDATE
+          SET created_by=EXCLUDED.created_by, override=NULL, created_at=NOW()
           RETURNING event_id
         )
         SELECT id FROM target`, [id, occurrenceStart, user.id]);

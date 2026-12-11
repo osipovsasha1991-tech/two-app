@@ -243,6 +243,9 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
     const until = event.recurrence?.until ?? null;
     if (until !== null && !isValidDateOnly(until)) continue;
     const exceptions = new Set(Array.isArray(event.exceptions) ? event.exceptions : []);
+    const overrides = new Map((Array.isArray(event.overrides) ? event.overrides : [])
+      .filter((item) => item && typeof item.occurrenceStart === "string" && item.override && typeof item.override === "object" && !Array.isArray(item.override))
+      .map((item) => [item.occurrenceStart, item.override]));
     if (frequency === "none") {
       if (base < end && new Date(event.endsAt || event.startsAt) >= start && !exceptions.has(new Date(event.startsAt).toISOString())) output.push({ ...event, occurrenceId: event.id, occurrenceStart: event.startsAt, occurrenceEnd: event.endsAt ?? null });
       continue;
@@ -264,6 +267,7 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
     if (frequency === "monthly") index = Math.max(0, Math.floor(monthDiff / interval) - 1);
     if (frequency === "yearly") index = Math.max(0, Math.floor(yearDiff / interval) - 1);
     let count = 0;
+    const emittedOverrides = new Set();
     for (let occurrenceIndex = index; occurrenceIndex < index + 500; occurrenceIndex += 1) {
       const occurrence = new Date(base);
       if (event.allDay && ["daily", "weekly", "custom"].includes(frequency)) {
@@ -285,11 +289,64 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
       if (occurrence >= end || (until && occurrenceLocalDate > until)) break;
       if (occurrence >= start) {
         const duration = event.endsAt ? new Date(event.endsAt).getTime() - base.getTime() : 0;
-        const occurrenceStart = occurrence.toISOString();
-        if (!exceptions.has(occurrenceStart)) output.push({ ...event, occurrenceId: `${event.id}:${occurrenceStart}`, occurrenceStart, occurrenceEnd: duration ? new Date(occurrence.getTime() + duration).toISOString() : null });
+        const seriesOccurrenceStart = occurrence.toISOString();
+        if (!exceptions.has(seriesOccurrenceStart)) {
+          const override = overrides.get(seriesOccurrenceStart);
+          const overrideStart = typeof override?.startsAt === "string" && Number.isFinite(new Date(override.startsAt).getTime())
+            ? new Date(override.startsAt).toISOString()
+            : seriesOccurrenceStart;
+          const defaultEnd = duration ? new Date(occurrence.getTime() + duration).toISOString() : null;
+          if (override) emittedOverrides.add(seriesOccurrenceStart);
+          const overrideEnd = Object.hasOwn(override ?? {}, "endsAt")
+            ? (typeof override.endsAt === "string" && Number.isFinite(new Date(override.endsAt).getTime()) ? new Date(override.endsAt).toISOString() : null)
+            : defaultEnd;
+          const visibleStart = new Date(overrideStart);
+          const visibleEnd = overrideEnd ? new Date(overrideEnd) : visibleStart;
+          if (!override || (visibleStart < end && visibleEnd >= start)) output.push({
+            ...event,
+            ...(override ?? {}),
+            recurrence: event.recurrence,
+            exceptions: event.exceptions,
+            overrides: event.overrides,
+            occurrenceId: `${event.id}:${seriesOccurrenceStart}`,
+            seriesOccurrenceStart,
+            occurrenceStart: overrideStart,
+            occurrenceEnd: overrideEnd,
+            hasOccurrenceOverride: Boolean(override),
+          });
+        }
         count += 1;
       }
       if (count >= 500) break;
+    }
+    for (const [seriesOccurrenceStart, override] of overrides) {
+      if (exceptions.has(seriesOccurrenceStart) || emittedOverrides.has(seriesOccurrenceStart)) continue;
+      const sourceStart = new Date(seriesOccurrenceStart);
+      if (!Number.isFinite(sourceStart.getTime()) || sourceStart.toISOString() !== seriesOccurrenceStart) continue;
+      const sourceOccurrence = expandCalendarEvents([{ ...event, exceptions: [], overrides: [] }], sourceStart, new Date(sourceStart.getTime() + 1))
+        .find((candidate) => candidate.occurrenceStart === seriesOccurrenceStart);
+      if (!sourceOccurrence) continue;
+      const overrideStart = typeof override?.startsAt === "string" && Number.isFinite(new Date(override.startsAt).getTime())
+        ? new Date(override.startsAt).toISOString()
+        : seriesOccurrenceStart;
+      const overrideEnd = typeof override?.endsAt === "string" && Number.isFinite(new Date(override.endsAt).getTime())
+        ? new Date(override.endsAt).toISOString()
+        : null;
+      const visibleStart = new Date(overrideStart);
+      const visibleEnd = overrideEnd ? new Date(overrideEnd) : visibleStart;
+      if (visibleStart >= end || visibleEnd < start) continue;
+      output.push({
+        ...event,
+        ...override,
+        recurrence: event.recurrence,
+        exceptions: event.exceptions,
+        overrides: event.overrides,
+        occurrenceId: `${event.id}:${seriesOccurrenceStart}`,
+        seriesOccurrenceStart,
+        occurrenceStart: overrideStart,
+        occurrenceEnd: overrideEnd,
+        hasOccurrenceOverride: true,
+      });
     }
   }
   return output.sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart));

@@ -198,7 +198,7 @@ export default function SetupPage() {
               {createdCode}
             </div>
 
-            <button
+            <button data-button-variant="primary"
               type="button"
               onClick={copyCode}
               className="w-full rounded-xl bg-[#29483A] py-3.5 text-sm font-medium !text-white hover:bg-[#20392E]"
@@ -297,7 +297,7 @@ export default function SetupPage() {
                 />
               </label>
 
-              <button
+              <button data-button-variant="primary"
                 type="button"
                 onClick={handleCreate}
                 disabled={loading}
@@ -321,7 +321,7 @@ export default function SetupPage() {
                 />
               </label>
 
-              <button
+              <button data-button-variant="primary"
                 type="button"
                 onClick={handleJoin}
                 disabled={loading || !inviteCode.trim()}
