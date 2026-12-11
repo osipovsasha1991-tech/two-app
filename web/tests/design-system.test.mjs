@@ -122,3 +122,33 @@ test("profile exposes four content tabs and keeps account security in the settin
   assert.match(entries, /aria-pressed=\{myRating === rating\}/u);
   assert.doesNotMatch(page, /activeTab === "collection"[\s\S]{0,800}ProfilePanels/u);
 });
+
+test("workspace compact-density tokens retain readable baseline spacing", async () => {
+  const css = await readFile(path.join(sourceRoot, "app/globals.css"), "utf8");
+  for (const [name, value] of [["space-1", "4px"], ["space-2", "8px"], ["space-3", "12px"], ["space-4", "16px"], ["space-5", "20px"], ["space-6", "24px"], ["page-gutter", "16px"], ["card-padding", "16px"]]) {
+    assert.match(css, new RegExp(`--${name}:\\s*${value}`, "u"));
+  }
+  assert.match(css, /\.content\s*\{[^}]*padding:\s*16px var\(--page-gutter\) 24px/isu);
+  assert.match(css, /\.topbar\s*\{[^}]*height:\s*calc\(54px \+ env\(safe-area-inset-top\)\)/isu);
+  assert.match(css, /\.days-card\s*\{[^}]*padding:\s*16px/isu);
+  assert.match(css, /\.quick-card\s*\{[^}]*min-height:\s*82px/isu);
+  assert.match(css, /\.nav-item\s*\{[^}]*min-height:\s*44px/isu);
+  assert.match(css, /@media \(min-width:\s*1024px\)[\s\S]*?\.home-overview\s*\{[^}]*grid-template-columns/u);
+  assert.match(css, /@supports\s*\(-webkit-touch-callout:\s*none\)[\s\S]*?font-size:\s*16px/u);
+});
+
+test("notifications and sign-out are reachable from profile settings, not the home or top bar", async () => {
+  const page = await readFile(path.join(sourceRoot, "app/space/page.tsx"), "utf8");
+  const headerStart = page.indexOf('<header className="topbar">');
+  const headerEnd = page.indexOf("</header>", headerStart);
+  assert.ok(headerStart >= 0 && headerEnd > headerStart);
+  assert.doesNotMatch(page.slice(headerStart, headerEnd), /Выйти/u);
+  assert.equal((page.match(/<NotificationCenter \/>/gu) ?? []).length, 1);
+  const homeStart = page.indexOf('activeTab === "home" ?');
+  const calendarStart = page.indexOf(') : activeTab === "calendar"', homeStart);
+  assert.ok(homeStart >= 0 && calendarStart > homeStart);
+  assert.doesNotMatch(page.slice(homeStart, calendarStart), /NotificationCenter/u);
+  assert.match(page, /settings-notifications[\s\S]*?<NotificationCenter \/>/u);
+  assert.match(page, /settings-signout[\s\S]*?handleSignOut\(\)/u);
+  assert.match(page, /navigator\.serviceWorker\.getRegistration\(\)[\s\S]*?subscription\.unsubscribe\(\)/u);
+});

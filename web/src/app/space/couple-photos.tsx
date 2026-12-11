@@ -466,10 +466,10 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const eventOptions = events.map((event) => ({ ...event, value: event.id + "|" + (event.seriesOccurrenceStart ?? "") }));
   const uploadAlbums = albums.filter((album) => album.visibility === visibility && (visibility === "shared" || album.isMine));
 
-  return <section className="mt-8 overflow-hidden rounded-[1.75rem] border border-[#e4dfd4] bg-white/75 shadow-[0_24px_70px_-52px_rgba(27,52,40,.35)]">
+  return <section className="memories-workspace mt-8 overflow-hidden rounded-[1.75rem] border border-[#e4dfd4] bg-white/75 shadow-[0_24px_70px_-52px_rgba(27,52,40,.35)]">
     <div className="border-b border-[var(--line)] px-4 py-5 sm:px-7 sm:py-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-3xl text-[var(--ink)]">Воспоминания</h2><p className="mt-2 max-w-xl text-sm leading-6 text-[var(--muted)]">Фотографии и моменты, к которым хочется возвращаться.</p></div>
+        <div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-1 font-serif text-2xl text-[var(--ink)]">Фото и альбомы</h2><p className="mt-1 max-w-xl text-sm leading-5 text-[var(--muted)]">Общие и личные снимки вашей истории.</p></div>
         <div className="flex w-full gap-2 sm:w-auto">
           <button type="button" onClick={() => beginAlbumEdit()} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)] sm:flex-none">Новый альбом</button>
           <button type="button" data-button-variant="primary" onClick={() => setShowUploader((open) => !open)} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white sm:flex-none">{showUploader ? "Скрыть загрузку" : "Добавить фото"}</button>

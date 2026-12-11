@@ -35,10 +35,9 @@ test("fixed navigation uses safe-area and dynamic viewport layout without transf
   assert.match(nav, /safe-area-inset-bottom/u);
   assert.doesNotMatch(nav, /transform\s*:/u);
   assert.match(css, /min-height:\s*100vh;\s*min-height:\s*100svh;\s*min-height:\s*100dvh;/u);
-  assert.match(css, /padding-bottom:\s*calc\(92px \+ env\(safe-area-inset-bottom\)\)/u);
-  assert.match(css, /padding:\s*env\(safe-area-inset-top\) 26px 0/u);
-  assert.match(css, /height:\s*calc\(72px \+ env\(safe-area-inset-top\)\)/u);
-  assert.match(css, /\.nav-item\s*\{[^}]*min-height:\s*54px/isu);
+  assert.match(css, /padding-bottom:\s*calc\(76px \+ env\(safe-area-inset-bottom\)\)/u);
+  assert.match(css, /height:\s*calc\(54px \+ env\(safe-area-inset-top\)\)/u);
+  assert.match(css, /\.nav-item\s*\{[^}]*min-height:\s*44px/isu);
   assert.match(css, /@supports\s*\(-webkit-touch-callout:\s*none\)[\s\S]*?font-size:\s*16px/u);
   assert.match(css, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\),\s*textarea,\s*select\s*\{[^}]*color:\s*var\(--color-text-primary\);[^}]*border-color:\s*var\(--color-control-border\)/su);
   assert.match(css, /button:focus-visible:not\(\[data-button-variant="primary"\]\)[\s\S]*?outline:\s*2px solid var\(--color-focus-ring\)/u);

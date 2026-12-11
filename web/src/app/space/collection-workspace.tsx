@@ -89,7 +89,7 @@ export default function CollectionWorkspace({
     if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} currentUserId={currentUserId} members={members} />;
     if (selected.kind === "finance") return <FinanceWorkspace currentUserId={currentUserId} />;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;
-    return <section className="mt-8 grid gap-5">
+    return <section className="collection-workspace mt-8 grid gap-5">
       <button type="button" onClick={() => { onFocused?.(); setActiveModule(null); setSummaryVersion((version) => version + 1); }} className="w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
       <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
         <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ОБЩИЙ МИР · {count} {kindPlural(count)}</p>
@@ -100,23 +100,23 @@ export default function CollectionWorkspace({
     </section>;
   }
 
-  return <section className="mt-8 grid gap-5">
+  return <section className="collection-workspace mt-8 grid gap-5">
     <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
       <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШ ОБЩИЙ МИР</p>
       <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Коллекция</h1>
       <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">Идеи, привычки и планы собраны по своим местам — выберите, с чего начнёте сегодня.</p>
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid grid-cols-1 gap-3 min-[440px]:grid-cols-2 xl:grid-cols-3">
       {modules.map((module) => {
         const count = module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
-        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => setActiveModule(module.id)} className="group min-h-40 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => setActiveModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]">{module.icon}</span>
             <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${kindPlural(count)}`}</span>
           </div>
-          <h2 className="mt-5 font-serif text-xl text-[var(--ink)]">{module.title}</h2>
-          <p className="mt-1 text-sm leading-6 text-[var(--muted)]">{module.description}</p>
+          <h2 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h2>
+          <p className="module-card-description mt-1 text-sm leading-5 text-[var(--muted)]">{module.description}</p>
         </button>;
       })}
     </div>

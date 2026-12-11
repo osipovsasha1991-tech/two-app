@@ -462,44 +462,26 @@ export default function Home() {
     <main className="app-shell">
       <header className="topbar">
         <div className="brand">TWO<span>.</span></div>
-
-        <button
-          type="button"
-          onClick={handleSignOut}
-          disabled={signingOut}
-          aria-label="Выйти из аккаунта"
-          style={{
-            border: "1px solid #d8d2c5",
-            borderRadius: "20px",
-            padding: "9px 16px",
-            background: "transparent",
-            cursor: signingOut ? "wait" : "pointer",
-            color: "inherit",
-            fontSize: "13px",
-          }}
-        >
-          {signingOut ? "Выходим..." : "Выйти"}
-        </button>
       </header>
 
       <div className="content">
         {activeTab === "home" ? (
           <>
+            <div className="home-overview">
             <section className="welcome">
               <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
               <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
               <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
             </section>
-            <div className="-mt-5 mb-4 flex justify-end"><NotificationCenter /></div>
 
             {couple ? <section className="days-card">
-              {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mb-5 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
+              {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mb-4 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
               <p className="eyebrow light">ВАША ИСТОРИЯ</p>
               <div className="days-number">{homeSummary?.daysTogether ?? daysTogether ?? "—"}</div>
               <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
               <p>{homeSummary?.daysFromRelationshipStart ? "С даты начала ваших отношений" : `Общее пространство создано ${coupleCreatedDate}`}</p>
               <div className="card-decoration">TWO</div>
-            </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-4 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-5 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
+            </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
             <section className="quick-section">
               <div className="section-heading">
@@ -533,6 +515,8 @@ export default function Home() {
                 </button>
               </div>
             </section>
+            </div>
+            <div className="home-content-grid">
             {couple && <CoupleEntries kind="plan" title="В планах" compact />}
             {!!homeSummary?.nextEvents.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДАТЫ</p><h2 className="mt-2 font-serif text-2xl">Ближайшее</h2><div className="mt-4 grid gap-2">{homeSummary.nextEvents.map((event) => {
               const eventDate = new Date(event.startsAt);
@@ -547,6 +531,7 @@ export default function Home() {
             {!!homeSummary?.suggestions.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
             {!!homeSummary?.recentMemories.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[var(--color-primary)]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
             {!!homeSummary?.onThisDay.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+            </div>
           </>
         ) : activeTab === "calendar" ? (
           <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} />
@@ -565,21 +550,31 @@ export default function Home() {
               </button>
             </header>
 
-            {profileSettings ? <section className="mt-5 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-6">
-              <button type="button" onClick={() => setProfileSettings(false)} className="mb-5 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
-              <p className="eyebrow">НАСТРОЙКИ АККАУНТА</p><h2 className="mt-2 font-serif text-2xl">Безопасность</h2>
-              <form onSubmit={handlePasswordChange} className="mt-5 grid gap-3">
+            {profileSettings ? <section className="settings-panel mt-4 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
+              <button type="button" onClick={() => setProfileSettings(false)} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
+              <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
+              <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
+                <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Категории, Push и непрочитанные сообщения</p></div>
+                <NotificationCenter />
+              </section>
+              <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
+              <p className="eyebrow">АККАУНТ</p><h3 className="mt-1 font-serif text-lg">Безопасность аккаунта</h3>
+              <form onSubmit={handlePasswordChange} className="mt-3 grid gap-3">
                 <label className="grid gap-1 text-sm">Текущий пароль<input autoComplete="current-password" type="password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
                 <label className="grid gap-1 text-sm">Новый пароль<input autoComplete="new-password" type="password" minLength={6} maxLength={72} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
                 <button data-button-variant="primary" disabled={changingPassword} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{changingPassword ? "Сохраняем…" : "Сохранить новый пароль"}</button>
               </form>
               {passwordMessage && <p role="status" className="mt-3 text-sm text-[var(--forest)]">{passwordMessage}</p>}
+              </section>
+              <div className="settings-signout mt-5 border-t border-[var(--line)] pt-4">
+                <button type="button" onClick={() => void handleSignOut()} disabled={signingOut} className="min-h-11 w-full rounded-xl border border-[var(--color-error)] px-4 py-2 text-sm font-medium text-[var(--color-error)] disabled:opacity-60">{signingOut ? "Выходим…" : "Выйти из аккаунта"}</button>
+              </div>
             </section> : <>
               <div role="tablist" aria-label="Разделы профиля" className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
               </div>
 
-              {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="mt-5 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-6">
+              {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
                 <p className="eyebrow">ОСНОВНОЕ</p>
                 {profileAvatar ? <Image unoptimized width={76} height={76} src={profileAvatar} alt="Ваше фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
                 <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>

@@ -234,7 +234,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
     await removeEvent(request.id, scope, scope !== "series" && request.recurring ? request.occurrenceStart : undefined, scope === "future" && request.recurring ? request.occurrenceDate : undefined);
   }
 
-  return <section className="mt-8 grid gap-6">
+  return <section className="calendar-workspace mt-8 grid gap-6">
     <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <button type="button" aria-label="Предыдущий месяц" onClick={() => moveMonth(-1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl">‹</button>
@@ -258,7 +258,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
         {gridDays.map((day) => {
           const key = dateKey(day); const dayEvents = byDay.get(key) ?? [];
           const today = key === dateKey(new Date()); const selected = key === selectedDay;
-          return <button key={key} type="button" data-button-variant={selected ? "primary" : "secondary"} onClick={() => setSelectedDay(key)} aria-label={`${day.toLocaleDateString("ru-RU")}, событий: ${dayEvents.length}`} aria-pressed={selected} className={`flex min-h-14 flex-col items-center rounded-xl px-1 py-1.5 text-sm transition sm:min-h-16 ${day.getMonth() !== month.getMonth() ? "text-[var(--stone)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
+          return <button key={key} type="button" data-button-variant={selected ? "primary" : "secondary"} onClick={() => setSelectedDay(key)} aria-label={`${day.toLocaleDateString("ru-RU")}, событий: ${dayEvents.length}`} aria-pressed={selected} className={`flex min-h-12 flex-col items-center rounded-xl px-1 py-1 text-sm transition sm:min-h-14 ${day.getMonth() !== month.getMonth() ? "text-[var(--stone)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
             <span>{day.getDate()}</span><span className="mt-1 flex min-h-1 gap-0.5">{dayEvents.slice(0, 3).map((item) => <i key={item.occurrenceId} className={`size-1 rounded-full ${selected ? "bg-white" : "bg-[var(--gold)]"}`} />)}</span>
           </button>;
         })}

@@ -65,7 +65,7 @@ export default function AppDialog({ title, description, children, onClose, close
 
   return (
     <div className={`fixed inset-0 z-50 flex justify-center bg-[#17251e]/45 ${fullScreen ? "items-stretch p-0 sm:items-center sm:p-4" : "items-end p-3 sm:items-center sm:p-6"}`} onMouseDown={closeOnBackdrop}>
-      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="two-dialog-title" aria-describedby={description ? "two-dialog-description" : undefined} className={`${fullScreen ? "h-[100dvh] max-h-[100dvh] max-w-none rounded-none p-4 sm:h-[92dvh] sm:max-h-[92dvh] sm:w-full sm:max-w-5xl sm:rounded-[1.75rem] sm:p-6" : "max-h-[min(90dvh,720px)] max-w-md rounded-[1.75rem] p-6 sm:p-8"} w-full overflow-y-auto border border-white/60 bg-[var(--paper)] text-[var(--ink)] shadow-2xl outline-none`}>
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="two-dialog-title" aria-describedby={description ? "two-dialog-description" : undefined} className={`two-dialog ${fullScreen ? "two-dialog--fullscreen h-[100dvh] max-h-[100dvh] max-w-none rounded-none p-4 sm:h-[92dvh] sm:max-h-[92dvh] sm:w-full sm:max-w-5xl sm:rounded-[1.75rem] sm:p-6" : "max-h-[min(90dvh,720px)] max-w-md rounded-[1.75rem] p-4 sm:p-5"} w-full overflow-y-auto border border-white/60 bg-[var(--paper)] text-[var(--ink)] shadow-2xl outline-none`}>
         <p className="mb-3 text-[10px] font-semibold tracking-[0.24em] text-[var(--gold)]">TWO</p>
         <h2 id="two-dialog-title" className="font-serif text-2xl">{title}</h2>
         {description && <p id="two-dialog-description" className="mt-3 text-sm leading-6 text-[var(--muted)]">{description}</p>}
