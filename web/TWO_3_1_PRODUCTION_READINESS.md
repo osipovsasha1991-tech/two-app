@@ -86,6 +86,7 @@ Production должен сохранить собственные значени
 
 ## Результаты локальной проверки этого этапа
 
+- Локальный коммит release candidate: `8de9716` (`Prepare TWO 3.1 production release candidate`), ветка `codex/two-3-1`; commit не отправлялся в remote.
 - `npm.cmd test`: PASS — 241 тест, 238 прошли, 0 упали, 3 opt-in API/PostgreSQL/S3 integration теста пропущены. Synthetic corrupt-HEIF fixture ожидаемо пишет диагностическую строку декодера в stderr и проходит проверку отказа.
 - `npx.cmd tsc --noEmit`: PASS; `npm.cmd run lint`: PASS; `git diff --check`: PASS (Git сообщил только о нормализации LF/CRLF в нескольких файлах).
 - `npm.cmd run build`: PASS; `npm.cmd run build -- --webpack`: PASS; обе сборки сгенерировали 29 статических страниц. Для процесса сборки адреса БД/SMTP были заменены на loopback и фиктивные параметры, остальные production-секреты не выводились. Next CLI сообщил, что загрузил `.env.local`; файл не открывался вручную и значения не выводились.
