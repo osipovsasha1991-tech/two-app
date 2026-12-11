@@ -90,9 +90,11 @@ export default function Home() {
   const [focusPhotoId, setFocusPhotoId] = useState<string | null>(null);
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
   const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
+  const [calendarCreateEventRequested, setCalendarCreateEventRequested] = useState(false);
 
   const clearCollectionFocus = useCallback(() => setFocusCollectionEntryId(null), []);
   const clearCalendarFocus = useCallback(() => { setFocusCalendarEventId(null); setFocusCalendarEventDate(null); }, []);
+  const clearCalendarCreateEventRequest = useCallback(() => setCalendarCreateEventRequested(false), []);
 
   function activateTab(tab: string, updateUrl = true) {
     if (!tabs.some((item) => item.id === tab)) return;
@@ -398,6 +400,7 @@ export default function Home() {
       setFocusCollectionEntryId(entryId);
       setFocusCalendarEventId(eventId);
       setFocusCalendarEventDate(eventDate);
+      setCalendarCreateEventRequested(data.createEvent === true);
       const params = new URLSearchParams({ tab });
       if (entryId) params.set("entry", entryId);
       if (eventId) params.set("event", eventId);
@@ -483,6 +486,19 @@ export default function Home() {
               <div className="card-decoration">TWO</div>
             </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
+            <section aria-label="Ближайшее событие" className="next-event-card rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
+              <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
+              {homeSummary?.nextEvents[0] ? (() => {
+                const event = homeSummary.nextEvents[0];
+                const eventDate = new Date(event.startsAt);
+                return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)]">
+                  <span className="min-w-0"><span className="block truncate font-medium">{event.title}</span><span className="mt-1 block text-sm text-[var(--muted)]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span></span>
+                  <span aria-hidden="true" className="shrink-0 text-[var(--gold)]">↗</span>
+                </button>;
+              })() : <p className="mt-2 text-sm text-[var(--muted)]">{homeSummary ? "Пока нет ближайших событий" : "Проверяем ближайшие события…"}</p>}
+              <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="mt-3 w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>
+            </section>
+
             <section className="quick-section">
               <div className="section-heading">
                 <p className="eyebrow">ВАШ МИР</p>
@@ -518,12 +534,6 @@ export default function Home() {
             </div>
             <div className="home-content-grid">
             {couple && <CoupleEntries kind="plan" title="В планах" compact />}
-            {!!homeSummary?.nextEvents.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДАТЫ</p><h2 className="mt-2 font-serif text-2xl">Ближайшее</h2><div className="mt-4 grid gap-2">{homeSummary.nextEvents.map((event) => {
-              const eventDate = new Date(event.startsAt);
-              const today = new Date();
-              const dayCount = Math.max(0, Math.ceil((Date.UTC(eventDate.getFullYear(), eventDate.getMonth(), eventDate.getDate()) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000));
-              return <button key={`${event.id}-${event.startsAt}`} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{event.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: event.allDay ? "UTC" : undefined })}{!dayCount ? " · сегодня" : ` · через ${dayCount} дн.`}</span></span><span aria-hidden="true">↗</span></button>;
-            })}</div></section>}
             {!!homeSummary?.nextTasks.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
             {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: homeSummary.nextTrip?.id, eventDate: homeSummary.nextTrip?.startsAt } }))} className="rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть в календаре</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="rounded-full bg-white px-4 py-2 text-sm font-medium text-[var(--color-primary)] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
             {!!homeSummary?.financeOverview?.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary)=> <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{summary.amount} {summary.currency}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={()=>activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
@@ -534,7 +544,7 @@ export default function Home() {
             </div>
           </>
         ) : activeTab === "calendar" ? (
-          <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} />
+          <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         ) : activeTab === "collection" ? (
           <>
             {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}

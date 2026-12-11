@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const home = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
+const calendar = await readFile(new URL("../src/app/space/calendar-view.tsx", import.meta.url), "utf8");
 const profilePanels = await readFile(new URL("../src/app/space/profile-panels.tsx", import.meta.url), "utf8");
 const summaryApi = await readFile(new URL("../src/app/api/home/summary/route.ts", import.meta.url), "utf8");
 const photos = await readFile(new URL("../src/app/space/couple-photos.tsx", import.meta.url), "utf8");
@@ -42,4 +43,30 @@ test("shared couple cover can only be set by the owner from a photo in the same 
   assert.match(photos, /action: "set_cover", photoId: photo\.id/u);
   assert.match(home, /homeSummary\.couple\.coverPhotoUrl/u);
   assert.match(home, /two:couple-cover-updated/u);
+});
+
+test("the home highlights one next event directly after the days card and routes it to calendar details", () => {
+  const overviewStart = home.indexOf('<div className="home-overview">');
+  const quickSection = home.indexOf('<section className="quick-section">', overviewStart);
+  const overview = home.slice(overviewStart, quickSection);
+  const daysCard = overview.indexOf('<section className="days-card">');
+  const nextEventCard = overview.indexOf('<section aria-label="Ближайшее событие"');
+  assert.ok(daysCard >= 0 && nextEventCard > daysCard);
+  assert.match(overview, /<section className="days-card">[\s\S]*?<\/section>\s*\}\s*<section aria-label="Ближайшее событие"/u, "next event card follows immediately after the days-together card");
+  assert.match(home, /homeSummary\?\.nextEvents\[0\]/u);
+  assert.doesNotMatch(home, /homeSummary\.nextEvents\.map/u, "the former duplicate list is removed");
+  assert.match(home, /eventId: event\.id, eventDate: event\.startsAt/u);
+  assert.match(home, /"Пока нет ближайших событий"/u);
+  assert.match(home, /createEvent: true/u);
+  assert.match(home, /setCalendarCreateEventRequested\(data\.createEvent === true\)/u);
+  assert.match(home, /openCreateEvent=\{calendarCreateEventRequested\}/u);
+  assert.match(calendar, /showForm \|\| openCreateEvent/u);
+  assert.equal((home.match(/Создать событие/gu) ?? []).length, 1, "the home contains a single create-event action");
+});
+
+test("home calendar navigation opens the exact event day and selected occurrence details", () => {
+  assert.match(home, /setFocusCalendarEventDate\(eventDate\)/u);
+  assert.match(calendar, /event\.occurrenceStart === focusEventDate[\s\S]*eventDateKey\(target, target\.occurrenceStart\)/u);
+  assert.match(calendar, /if \(selectedDay !== targetDay\) setSelectedDay\(targetDay\)/u);
+  assert.match(calendar, /onCreateEventHandled\?\.\(\)/u);
 });

@@ -3,6 +3,45 @@ const STANDARD_REMINDER_MINUTES = new Set([0, 60, 1440, 4320, 10080, 43200]);
 const MAX_REMINDER_MINUTES = 525600;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 
+export const CALENDAR_MIN_YEAR = 1900;
+export const CALENDAR_MAX_YEAR = 2100;
+
+function calendarSelection(year, monthIndex, selectedDay) {
+  const selected = typeof selectedDay === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/u.exec(selectedDay) : null;
+  const requestedDay = selected ? Number(selected[3]) : 1;
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  const day = Math.min(Math.max(requestedDay, 1), lastDay);
+  return {
+    month: new Date(year, monthIndex, 1),
+    selectedDay: `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+  };
+}
+
+export function selectCalendarMonth(currentMonth, monthIndex, selectedDay) {
+  if (!(currentMonth instanceof Date) || !Number.isFinite(currentMonth.getTime()) || !Number.isInteger(monthIndex) || monthIndex < 0 || monthIndex > 11) return null;
+  return calendarSelection(currentMonth.getFullYear(), monthIndex, selectedDay);
+}
+
+export function selectCalendarYear(currentMonth, year, selectedDay) {
+  if (!(currentMonth instanceof Date) || !Number.isFinite(currentMonth.getTime()) || !Number.isInteger(year) || year < CALENDAR_MIN_YEAR || year > CALENDAR_MAX_YEAR) return null;
+  return calendarSelection(year, currentMonth.getMonth(), selectedDay);
+}
+
+export function shiftCalendarMonth(currentMonth, step, selectedDay) {
+  if (!(currentMonth instanceof Date) || !Number.isFinite(currentMonth.getTime()) || !Number.isInteger(step)) return null;
+  const next = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + step, 1);
+  if (next.getFullYear() < CALENDAR_MIN_YEAR || next.getFullYear() > CALENDAR_MAX_YEAR) return null;
+  return calendarSelection(next.getFullYear(), next.getMonth(), selectedDay);
+}
+
+export function getCalendarGridDays(month) {
+  if (!(month instanceof Date) || !Number.isFinite(month.getTime())) return [];
+  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const offset = (first.getDay() + 6) % 7;
+  const start = new Date(first.getFullYear(), first.getMonth(), 1 - offset);
+  return Array.from({ length: 42 }, (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index));
+}
+
 export function isValidDateOnly(value) {
   if (typeof value !== "string" || !DATE_ONLY.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);

@@ -548,6 +548,15 @@ a:focus-visible:not([data-button-variant="primary"]) {
   display: contents;
 }
 
+.calendar-period-select {
+  position: relative;
+  z-index: 1;
+  min-height: 44px;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .collection-workspace .module-card {
   min-height: 128px;
   padding: 14px;
