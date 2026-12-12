@@ -5,6 +5,15 @@ import { buildNotificationDeliveryCandidates } from "@/lib/notification-push-cor
 type Row = Record<string, unknown>;
 type Queryable = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Row[]; rowCount?: number | null }> };
 
+async function queryAtStage(query: Queryable, diagnosticStage: string, sql: string, values?: unknown[]) {
+  try { return await query.query(sql, values); }
+  catch (cause) {
+    const error = new Error("Notification source query failed", { cause });
+    Object.defineProperty(error, "diagnosticStage", { value: diagnosticStage });
+    throw error;
+  }
+}
+
 function utcRange(now: Date, days: number) {
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   return { start, end: new Date(start.getTime() + days * 86400000) };
@@ -14,23 +23,23 @@ function utcRange(now: Date, days: number) {
 export async function loadNotificationSourceData(query: Queryable, userId: string, now: Date, days: number) {
   const { start, end } = utcRange(now, days);
   const [eventRows, birthdayRows, milestoneRows, childrenRows, entryRows, partnerActivityRows] = await Promise.all([
-    query.query(`SELECT id, title, category, starts_at, ends_at, all_day, recurrence, reminders, time_zone, visibility
+    queryAtStage(query, "load_notification_events", `SELECT id, title, category, starts_at, ends_at, all_day, recurrence, reminders, time_zone, visibility
       FROM calendar_events
       WHERE starts_at < $2::timestamptz AND (COALESCE(ends_at, starts_at) >= $1::timestamptz
         OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
       ORDER BY starts_at LIMIT 500`, [start, end]),
-    query.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+    queryAtStage(query, "load_notification_birthdays", `SELECT p.user_id, p.display_name, p.birthday FROM profiles p
       WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
         SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
       )))`, [userId]),
     // Sensitive milestones are hidden by default in the profile. A saved explicit
     // calendar opt-in is the privacy setting that permits calendar/reminder use.
-    query.query("SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE"),
-    query.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE AND birthday IS NOT NULL"),
-    query.query(`SELECT id, title, collection_category, details, calendar_event_id, completed_at
+    queryAtStage(query, "load_notification_milestones", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE"),
+    queryAtStage(query, "load_notification_children", "SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE AND birthday IS NOT NULL"),
+    queryAtStage(query, "load_notification_entries", `SELECT id, title, collection_category, details, calendar_event_id, completed_at
       FROM couple_entries WHERE kind='collection' AND collection_category IN ('travel','task','goal')
       ORDER BY created_at DESC LIMIT 500`),
-    query.query(`SELECT activity_type AS "activityType", source_id AS "sourceId", calendar_event_id AS "calendarEventId",
+    queryAtStage(query, "load_notification_activity", `SELECT activity_type AS "activityType", source_id AS "sourceId", calendar_event_id AS "calendarEventId",
         entry_id AS "entryId", created_at AS "createdAt"
       FROM (
         SELECT 'event'::text AS activity_type, e.id AS source_id, e.id AS calendar_event_id,
@@ -60,7 +69,7 @@ export async function loadNotificationSourceData(query: Queryable, userId: strin
       ORDER BY created_at DESC, source_id LIMIT 25`, [userId]),
   ]);
   const exceptions = eventRows.rows.length
-    ? await query.query("SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [eventRows.rows.map((row) => row.id)])
+    ? await queryAtStage(query, "load_notification_exceptions", "SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [eventRows.rows.map((row) => row.id)])
     : { rows: [] as Row[] };
   const exceptionMap = new Map<string, string[]>();
   for (const row of exceptions.rows) {

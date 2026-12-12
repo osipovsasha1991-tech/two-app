@@ -1,4 +1,4 @@
-const CACHE_NAME = "two-public-static-v3";
+const CACHE_NAME = "two-public-static-v4";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {

@@ -39,3 +39,12 @@ test("known S3 credential and signature errors map to safe user messages", () =>
   assert.match(imageFailureMessage("database"), /сохранить его в TWO/u);
   assert.doesNotMatch(imageFailureMessage("storage_authorization"), /ключ|парол|токен/iu);
 });
+
+test("photo metadata diagnostics identify the exact insert that failed without exposing SQL data", () => {
+  const error = Object.assign(new Error("user email, SQL values and token must stay private"), { code: "42501", constraint: "photo_visibility_policy" });
+  const diagnostic = diagnoseImageFailure(error, "persist_album_link", "81c70dea-6f88-474c-a0f3-ef1957c9c965");
+  assert.equal(diagnostic.stage, "persist_album_link");
+  assert.equal(diagnostic.pgCode, "42501");
+  assert.equal(diagnostic.constraint, "photo_visibility_policy");
+  assert.doesNotMatch(JSON.stringify(diagnostic), /email|SQL values|token/iu);
+});

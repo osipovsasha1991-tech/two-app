@@ -5,6 +5,7 @@ import { loadNotificationSourceData, persistNotificationCandidates } from "@/lib
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
+import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie" };
@@ -48,33 +49,38 @@ async function readJsonObject(request: Request): Promise<Record<string, unknown>
 
 export async function GET(request: Request) {
   const requestId = randomUUID();
+  let failureStage = "authenticate";
   try {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
     if (!(await consumeRateLimit(`notifications:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
+    failureStage = "create_notification_settings";
     await db.query("INSERT INTO user_notification_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [user.id]);
+    failureStage = "load_notification_settings";
     const settingsResult = await db.query("SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1", [user.id]);
     const settings = safeSettings(settingsResult.rows[0]);
     const now = new Date();
+    failureStage = "load_notification_sources";
     const sources = await loadNotificationSourceData(db, user.id, now, 32);
     const candidates = buildNotificationCandidates({ ...sources, now, settings });
+    failureStage = "persist_notifications";
     await persistNotificationCandidates(db, user.id, candidates);
     const url = new URL(request.url);
     const requestedLimit = Number(url.searchParams.get("limit"));
     const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(100, requestedLimit) : 40;
-    const [items, unread] = await Promise.all([
-      db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date, created_at, read_at
+    failureStage = "load_notifications";
+    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date, created_at, read_at
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
-        ORDER BY created_at DESC LIMIT $1`, [limit]),
-      db.query(`SELECT count(*)::integer AS count FROM user_notifications n WHERE n.read_at IS NULL
+        ORDER BY created_at DESC LIMIT $1`, [limit]);
+    failureStage = "load_unread_count";
+    const unread = await db.query(`SELECT count(*)::integer AS count FROM user_notifications n WHERE n.read_at IS NULL
         AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
-        AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))`),
-    ]);
+        AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))`);
     return NextResponse.json({ notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings }, { headers: noStore });
-  } catch {
-    console.error("Notification center request failed.", { requestId });
+  } catch (error) {
+    console.error("Notification center request failed.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось загрузить уведомления.", requestId }, { status: 500, headers: noStore });
   }
 }
@@ -82,6 +88,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers: noStore });
   const requestId = randomUUID();
+  let failureStage = "authenticate";
   try {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
@@ -91,6 +98,7 @@ export async function POST(request: Request) {
     if (body.action === "settings") {
       const settings = normalizeNotificationSettings(body.settings);
       if (!settings) return NextResponse.json({ error: "Проверьте настройки уведомлений." }, { status: 400, headers: noStore });
+      failureStage = "save_notification_settings";
       const saved = await db.query(`INSERT INTO user_notification_settings
           (user_id, events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end, updated_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7::text,$8::time,$9::time,NOW())
@@ -105,17 +113,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ settings: safeSettings(saved.rows[0]) }, { headers: noStore });
     }
     if (body.action === "read-all") {
+      failureStage = "mark_notifications_read";
       await db.query("UPDATE user_notifications SET read_at=NOW() WHERE read_at IS NULL");
       return NextResponse.json({ ok: true }, { headers: noStore });
     }
     if (body.action === "read" && typeof body.id === "string" && /^[0-9a-f-]{36}$/iu.test(body.id)) {
+      failureStage = "mark_notifications_read";
       const result = await db.query("UPDATE user_notifications SET read_at=COALESCE(read_at,NOW()) WHERE id=$1::uuid RETURNING id", [body.id]);
       if (!result.rowCount) return NextResponse.json({ error: "Уведомление не найдено." }, { status: 404, headers: noStore });
       return NextResponse.json({ ok: true }, { headers: noStore });
     }
     return NextResponse.json({ error: "Неизвестное действие." }, { status: 400, headers: noStore });
-  } catch {
-    console.error("Notification update failed.", { requestId });
+  } catch (error) {
+    console.error("Notification update failed.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось сохранить уведомления.", requestId }, { status: 500, headers: noStore });
   }
 }

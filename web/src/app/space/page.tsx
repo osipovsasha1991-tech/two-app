@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useEffect, useCallback, type FormEvent } from "react";
+import { useState, useEffect, useCallback, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import CoupleEntries from "@/app/space/couple-entries";
@@ -14,6 +14,7 @@ import NotificationCenter from "@/app/space/notification-center";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
+import { russianDuration } from "@/lib/home-summary-core.mjs";
 
 const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
@@ -39,16 +40,18 @@ type CoupleData = {
 
 type HomeSummary = {
   couple: { id: string; name: string; role: string; coverPhotoUrl: string | null } | null;
-  daysTogether: number | null;
-  daysFromRelationshipStart: boolean;
-  nextEvents: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
-  nextTrip: { id: string; tripId: string; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
-  nextTasks: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
-  partnerWishlist: Array<{ id: string; title: string; category: string; priority: number }>;
-  suggestions: Array<{ category: string; answer: string }>;
-  recentMemories: Array<{ id: string; caption: string; taken_at: string | null; url: string }>;
-  onThisDay: Array<{ id: string; caption: string; taken_at: string; url: string }>;
+  daysTogether?: number | null;
+  daysFromRelationshipStart?: boolean;
+  relationshipDuration?: { years: number; months: number; days: number } | null;
+  nextEvents?: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
+  nextTrip?: { id: string; tripId: string; calendarEventId: string | null; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
+  nextTasks?: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
+  partnerWishlist?: Array<{ id: string; title: string; category: string; priority: number }>;
+  suggestions?: Array<{ category: string; answer: string }>;
+  recentMemories?: Array<{ id: string; caption: string; taken_at: string | null; url: string }>;
+  onThisDay?: Array<{ id: string; caption: string; taken_at: string; url: string }>;
   financeOverview?: Array<{ currency: string; amount: string; expenseCount: number }>;
+  errors?: string[];
 };
 
 export default function Home() {
@@ -89,6 +92,9 @@ export default function Home() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
+  const homeSummaryRef = useRef<HomeSummary | null>(null);
+  const [homeSummaryLoadError, setHomeSummaryLoadError] = useState(false);
+  const [homeSummaryRetryCount, setHomeSummaryRetryCount] = useState(0);
   const [tripAlbumBusy, setTripAlbumBusy] = useState(false);
   const [tripAlbumMessage, setTripAlbumMessage] = useState("");
   const [focusCollectionEntryId, setFocusCollectionEntryId] = useState<string | null>(null);
@@ -102,6 +108,11 @@ export default function Home() {
   const clearCollectionFocus = useCallback(() => setFocusCollectionEntryId(null), []);
   const clearCalendarFocus = useCallback(() => { setFocusCalendarEventId(null); setFocusCalendarEventDate(null); }, []);
   const clearCalendarCreateEventRequest = useCallback(() => setCalendarCreateEventRequested(false), []);
+
+  function retryHomeSummary() {
+    setHomeSummaryLoadError(false);
+    setHomeSummaryRetryCount((current) => current + 1);
+  }
 
   function activateTab(tab: string, updateUrl = true) {
     if (!tabs.some((item) => item.id === tab)) return;
@@ -176,7 +187,7 @@ export default function Home() {
     try {
       const response = await fetch("/api/couples/albums", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: trip.title, description: "Воспоминания о путешествии", calendarEventId: trip.id }),
+      body: JSON.stringify({ title: trip.title, description: "Воспоминания о путешествии", calendarEventId: trip.calendarEventId }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось создать альбом.");
@@ -471,15 +482,22 @@ export default function Home() {
         const response = await fetch("/api/home/summary", { cache: "no-store" });
         const result = await response.json();
         if (!response.ok) throw new Error("home_summary_unavailable");
-        if (active) setHomeSummary(result as HomeSummary);
-      } catch { /* Keep the last successfully loaded summary while temporarily offline. */ }
+        if (active) {
+          const summary = result as HomeSummary;
+          homeSummaryRef.current = summary;
+          setHomeSummary(summary);
+          setHomeSummaryLoadError(false);
+        }
+      } catch {
+        if (active && !homeSummaryRef.current) setHomeSummaryLoadError(true);
+      }
     };
     void refresh();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 60000);
     window.addEventListener("focus", refresh);
     window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh); };
-  }, [checkingAuth, couple?.id]);
+  }, [checkingAuth, couple?.id, homeSummaryRetryCount]);
 
   useEffect(() => () => { if (avatarPreview?.startsWith("blob:")) URL.revokeObjectURL(avatarPreview); }, [avatarPreview]);
 
@@ -504,76 +522,74 @@ export default function Home() {
         {activeTab === "home" ? (
           <>
             <div className="home-overview">
-            <section className="welcome">
-              <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
-              <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
-              <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
-            </section>
+              <section className="welcome">
+                <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
+                <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
+                <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
+                {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mt-4 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
+              </section>
 
-            {couple ? <section className="days-card">
-              {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mb-4 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
-              <p className="eyebrow light">ВАША ИСТОРИЯ</p>
-              <div className="days-number">{homeSummary?.daysTogether ?? daysTogether ?? "—"}</div>
-              <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
-              <p>{homeSummary?.daysFromRelationshipStart ? "С даты начала ваших отношений" : `Общее пространство создано ${coupleCreatedDate}`}</p>
-              <div className="card-decoration">TWO</div>
-            </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
+              <div className="home-feature-grid">
+                {couple ? <section className="days-card">
+                  <p className="eyebrow light">ВАША ИСТОРИЯ</p>
+                  <div className="days-number">{homeSummary && Object.hasOwn(homeSummary, "daysTogether") ? homeSummary.daysTogether ?? "—" : "—"}</div>
+                  <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
+                  <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С даты начала отношений${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
+                  {homeSummary?.errors?.includes("relationship") && <button type="button" onClick={retryHomeSummary} className="mt-2 text-sm text-white underline">Повторить</button>}
+                  <div className="card-decoration">TWO</div>
+                </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
-            <section aria-label="Ближайшее событие" className="next-event-card rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
-              <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
-              {homeSummary?.nextEvents[0] ? (() => {
-                const event = homeSummary.nextEvents[0];
-                const eventDate = new Date(event.startsAt);
-                return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)]">
-                  <span className="min-w-0"><span className="block truncate font-medium">{event.title}</span><span className="mt-1 block text-sm text-[var(--muted)]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span></span>
-                  <span aria-hidden="true" className="shrink-0 text-[var(--gold)]">↗</span>
-                </button>;
-              })() : <p className="mt-2 text-sm text-[var(--muted)]">{homeSummary ? "Пока нет ближайших событий" : "Проверяем ближайшие события…"}</p>}
-              <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="mt-3 w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>
-            </section>
-
-            <section className="quick-section">
-              <div className="section-heading">
-                <p className="eyebrow">ВАШ МИР</p>
-                <h2>Что создадим сегодня?</h2>
+                <section aria-label="Ближайшее событие" className="next-event-card rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
+                  <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
+                  {homeSummary?.errors?.includes("nextEvents") ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось загрузить ближайшее событие.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
+                    : homeSummary?.nextEvents?.[0] ? (() => {
+                      const event = homeSummary.nextEvents[0];
+                      const eventDate = new Date(event.startsAt);
+                      return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)]">
+                        <span className="min-w-0"><span className="block truncate font-medium">{event.title}</span><span className="mt-1 block text-sm text-[var(--muted)]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span></span>
+                        <span aria-hidden="true" className="shrink-0 text-[var(--gold)]">↗</span>
+                      </button>;
+                    })() : homeSummary ? <p className="mt-2 text-sm text-[var(--muted)]">Пока нет ближайших событий</p>
+                      : homeSummaryLoadError ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось обновить главную.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
+                        : <p className="mt-2 text-sm text-[var(--muted)]">Загружаем событие…</p>}
+                </section>
               </div>
 
-              <div className="quick-grid">
-                <button onClick={() => activateTab("calendar")} className="quick-card">
-                  <span>▦</span>
-                  <strong>Календарь</strong>
-                  <small>Даты и планы</small>
-                </button>
+              <div className="home-actions-grid">
+                <section className="create-event-prompt rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
+                  <p className="eyebrow">ВАШИ ПЛАНЫ</p>
+                  <h2 className="mt-1 font-serif text-xl">Запланируйте следующий момент</h2>
+                  <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="mt-3 w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>
+                </section>
 
-                <button onClick={() => activateTab("memories")} className="quick-card">
-                  <span>♡</span>
-                  <strong>Воспоминания</strong>
-                  <small>Моменты вместе</small>
-                </button>
-
-                <button onClick={() => activateTab("collection")} className="quick-card">
-                  <span>◇</span>
-                  <strong>Коллекция</strong>
-                  <small>То, что нравится</small>
-                </button>
-
-                <button onClick={() => activateTab("profile")} className="quick-card">
-                  <span>∞</span>
-                  <strong>Профиль</strong>
-                  <small>О вас и ваших предпочтениях</small>
-                </button>
+                <section className="quick-section">
+                  <div className="section-heading"><p className="eyebrow">ВАШ МИР</p><h2>Что создадим сегодня?</h2></div>
+                  <div className="quick-grid">
+                    <button onClick={() => activateTab("calendar")} className="quick-card"><span>▦</span><strong>Календарь</strong><small>Даты и планы</small></button>
+                    <button onClick={() => activateTab("memories")} className="quick-card"><span>♡</span><strong>Воспоминания</strong><small>Моменты вместе</small></button>
+                    <button onClick={() => activateTab("collection")} className="quick-card"><span>◇</span><strong>Коллекция</strong><small>То, что нравится</small></button>
+                    <button onClick={() => activateTab("profile")} className="quick-card"><span>∞</span><strong>Профиль</strong><small>О вас и ваших предпочтениях</small></button>
+                  </div>
+                </section>
               </div>
-            </section>
             </div>
+
             <div className="home-content-grid">
-            {couple && <CoupleEntries kind="plan" title="В планах" compact />}
-            {!!homeSummary?.nextTasks.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
-            {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-[var(--color-primary)] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
-            {!!homeSummary?.financeOverview?.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary)=> <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{summary.amount} {summary.currency}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={()=>activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
-            {!!homeSummary?.partnerWishlist.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{item.category} · желание партнёра</span></button>)}</div></section>}
-            {!!homeSummary?.suggestions.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
-            {!!homeSummary?.recentMemories.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[var(--color-primary)]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
-            {!!homeSummary?.onThisDay.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+              {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : homeSummary?.nextTrip && <section className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-[var(--color-primary)] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+              {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.nextTasks?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
+              {homeSummary?.errors?.includes("partnerWishlist") ? <section role="status" className="home-section-error"><p>Не удалось загрузить желания партнёра.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.partnerWishlist?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{item.category} · желание партнёра</span></button>)}</div></section>}
+              {homeSummary?.errors?.includes("recentMemories") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминания.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.recentMemories?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[var(--color-primary)]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+              {couple && <CoupleEntries kind="plan" title="В планах" compact />}
+              {homeSummary?.errors?.includes("suggestions") ? <section role="status" className="home-section-error"><p>Не удалось загрузить подсказку.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.suggestions?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
+              {homeSummary?.errors?.includes("onThisDay") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминание за этот день.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <button key={photo.id} type="button" onClick={() => openRecentMemory(photo.id)} className="overflow-hidden rounded-xl"><Image src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} unoptimized className="aspect-square w-full object-cover" /></button>)}</div></section>}
+              {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+                : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{summary.amount} {summary.currency}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
             </div>
           </>
         ) : activeTab === "calendar" ? (

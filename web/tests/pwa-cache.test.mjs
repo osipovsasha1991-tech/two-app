@@ -11,7 +11,7 @@ const offline = await readFile(new URL("../public/offline.html", import.meta.url
 const logout = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 
 test("service worker caches only public immutable assets and never private API or navigation responses", () => {
-  assert.match(serviceWorker, /const CACHE_NAME = "two-public-static-v3"/u);
+  assert.match(serviceWorker, /const CACHE_NAME = "two-public-static-v4"/u);
   assert.match(serviceWorker, /url\.pathname\.startsWith\("\/api\/"\) \|\| request\.mode === "navigate"/u);
   assert.match(serviceWorker, /const isImmutableAsset = url\.pathname\.startsWith\("\/_next\/static\/"\)/u);
   assert.match(serviceWorker, /const isPublicIcon = .*manifest\.webmanifest/u);

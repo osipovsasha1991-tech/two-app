@@ -9,11 +9,34 @@ import { enqueueObjectDeletions, processObjectDeletionQueue } from "@/lib/storag
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { expandCalendarEvents } from "@/lib/calendar-core.mjs";
 import { diagnoseImageFailure, imageFailureMessage } from "@/lib/image-diagnostics.mjs";
+import { deleteOrEnqueuePhotoObjects, resolveUploadVisibility } from "@/lib/photo-cleanup-core.mjs";
+import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", "Vary": "Cookie" };
 const PHOTO_PAGE_SIZE = 48;
 const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
+
+async function cleanupFailedUploadObjects(keys: string[], requestId: string) {
+  try {
+    const result = await deleteOrEnqueuePhotoObjects(keys, (key) => objectStorage.deleteStoredImage(key), async (failedKeys) => {
+      const cleanupClient = await db.connect();
+      let destroy = false;
+      try {
+        await cleanupClient.query("BEGIN");
+        await enqueueObjectDeletions(cleanupClient, failedKeys);
+        await cleanupClient.query("COMMIT");
+      } catch (error) {
+        try { await cleanupClient.query("ROLLBACK"); } catch { destroy = true; }
+        throw error;
+      } finally { cleanupClient.release(destroy); }
+    });
+    if (result.queued) console.warn("Photo upload cleanup queued for retry.", { requestId, queuedCount: result.queued });
+  } catch (error) {
+    const diagnostic = safeDatabaseDiagnostic(error, "enqueue_failed_photo_cleanup", requestId);
+    console.error("Photo upload cleanup could not be completed.", diagnostic);
+  }
+}
 
 async function getMembership(userId: string) {
   const result = await db.query("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1", [userId]);
@@ -144,15 +167,15 @@ export async function POST(request: Request) {
     if (input.action === "upload") {
       failureStage = "create_upload";
       if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются JPEG, PNG, WebP, HEIC и HEIF." }, { status: 400, headers: noStore });
-      const visibility = input.visibility === "shared" ? "shared" : input.visibility === "private" || input.visibility === undefined ? "private" : null;
-      if (!visibility) return NextResponse.json({ error: "Выберите доступ к фотографии." }, { status: 400, headers: noStore });
+      const requestedVisibility = input.visibility === undefined ? undefined : input.visibility === "shared" || input.visibility === "private" ? input.visibility : "invalid";
+      if (requestedVisibility === "invalid") return NextResponse.json({ error: "Выберите доступ к фотографии." }, { status: 400, headers: noStore });
+      let visibility: "shared" | "private" | null = requestedVisibility ?? null;
       const albumId = input.albumId === undefined || input.albumId === null || input.albumId === "" ? null : input.albumId;
       const entryId = input.entryId === undefined || input.entryId === null || input.entryId === "" ? null : input.entryId;
       const calendarEventId = input.calendarEventId === undefined || input.calendarEventId === null || input.calendarEventId === "" ? null : input.calendarEventId;
       if ((albumId !== null && !isUuid(albumId)) || (entryId !== null && !isUuid(entryId)) || (calendarEventId !== null && !isUuid(calendarEventId))) {
         return NextResponse.json({ error: "Проверьте выбранный альбом или событие." }, { status: 400, headers: noStore });
       }
-      if (visibility === "shared" && input.confirmShare !== true) return NextResponse.json({ error: "Подтвердите, что фотография будет видна партнёру." }, { status: 409, headers: noStore });
       if (input.id !== undefined && !isUuid(input.id)) return NextResponse.json({ error: "Идентификатор загрузки некорректен." }, { status: 400, headers: noStore });
       const id = typeof input.id === "string" ? input.id : randomUUID();
       const pendingKey = `pending/couples/${coupleId}/${id}`;
@@ -167,13 +190,27 @@ export async function POST(request: Request) {
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
         const membership = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
         if (!membership.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
+        let albumVisibility: "shared" | "private" | null = null;
+        let albumOwnerId: string | null = null;
         if (albumId) {
           const album = await client.query("SELECT visibility,owner_user_id FROM couple_albums WHERE id=$1 AND couple_id=$2 FOR KEY SHARE", [albumId, coupleId]);
-          if (!album.rowCount || album.rows[0].visibility !== visibility || (visibility === "private" && album.rows[0].owner_user_id !== user.id)) {
+          if (!album.rowCount) {
             await client.query("ROLLBACK");
             return NextResponse.json({ error: "Альбом не подходит для выбранного уровня доступа." }, { status: 404, headers: noStore });
           }
+          albumVisibility = album.rows[0].visibility;
+          albumOwnerId = album.rows[0].owner_user_id;
         }
+        const visibilityDecision = resolveUploadVisibility({ requestedVisibility, albumVisibility, albumOwnerId, userId: user.id, confirmShare: input.confirmShare === true });
+        if (visibilityDecision.error === "confirmation_required") {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Подтвердите, что фотография будет видна партнёру." }, { status: 409, headers: noStore });
+        }
+        if (visibilityDecision.error || !visibilityDecision.visibility) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Альбом не подходит для выбранного уровня доступа." }, { status: 404, headers: noStore });
+        }
+        visibility = visibilityDecision.visibility;
         if (entryId) {
           const entry = await client.query("SELECT 1 FROM couple_entries WHERE id=$1 AND couple_id=$2", [entryId, coupleId]);
           if (!entry.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Запись не найдена." }, { status: 404, headers: noStore }); }
@@ -209,7 +246,7 @@ export async function POST(request: Request) {
           }
         }
         if (!existingUpload.rowCount) {
-        failureStage = "persist_metadata";
+        failureStage = "persist_photo_row";
         await client.query(`INSERT INTO couple_photo_uploads (id,couple_id,user_id,pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,NOW()+INTERVAL '15 minutes')`,
         [id,coupleId,user.id,pendingKey,input.contentType,visibility,albumId,entryId,calendarEventId,occurrenceStart]);
@@ -300,10 +337,17 @@ export async function POST(request: Request) {
         await client.query(`INSERT INTO couple_photos (id,couple_id,entry_id,calendar_event_id,object_key,thumbnail_key,content_type,byte_size,caption,taken_at,created_by,owner_user_id,visibility)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12)`,
         [input.id,coupleId,metadata.entry_id,metadata.calendar_event_id,objectKey,thumbnailKey,image.contentType,image.size,caption,effectiveTakenAt,user.id,metadata.visibility]);
-        if (metadata.album_id) await client.query(`INSERT INTO couple_album_photos(couple_id,album_id,photo_id)
-          VALUES ($1,$2,$3) ON CONFLICT (couple_id,album_id,photo_id) DO NOTHING`, [coupleId,metadata.album_id,input.id]);
-        if (metadata.calendar_event_id) await client.query(`INSERT INTO couple_photo_calendar_links(couple_id,photo_id,calendar_event_id,occurrence_start,created_by)
-          VALUES ($1,$2,$3,$4::timestamptz,$5) ON CONFLICT DO NOTHING`, [coupleId,input.id,metadata.calendar_event_id,metadata.occurrence_start,user.id]);
+        if (metadata.album_id) {
+          failureStage = "persist_album_link";
+          await client.query(`INSERT INTO couple_album_photos(couple_id,album_id,photo_id)
+            VALUES ($1,$2,$3) ON CONFLICT (couple_id,album_id,photo_id) DO NOTHING`, [coupleId,metadata.album_id,input.id]);
+        }
+        if (metadata.calendar_event_id) {
+          failureStage = "persist_calendar_link";
+          await client.query(`INSERT INTO couple_photo_calendar_links(couple_id,photo_id,calendar_event_id,occurrence_start,created_by)
+            VALUES ($1,$2,$3,$4::timestamptz,$5) ON CONFLICT DO NOTHING`, [coupleId,input.id,metadata.calendar_event_id,metadata.occurrence_start,user.id]);
+        }
+        failureStage = "delete_upload_row";
         await client.query("DELETE FROM couple_photo_uploads WHERE id=$1", [input.id]);
         commitAttempted = true;
         failureStage = "commit_metadata";
@@ -311,10 +355,9 @@ export async function POST(request: Request) {
       } catch (error) {
         try { await client.query("ROLLBACK"); } catch { destroy = true; }
         if (promotionAttempted && !commitAttempted) {
-          await objectStorage.deleteStoredImage(objectKey).catch(() => undefined);
-          if (thumbnailKey) await objectStorage.deleteStoredImage(thumbnailKey).catch(() => undefined);
+          await cleanupFailedUploadObjects([objectKey, ...(thumbnailKey ? [thumbnailKey] : [])], requestId);
         }
-        if (pendingKey) await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);
+        if (pendingKey) await cleanupFailedUploadObjects([pendingKey], requestId);
         throw error;
       } finally { client.release(destroy); }
       await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);

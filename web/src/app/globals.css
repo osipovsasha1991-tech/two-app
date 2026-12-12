@@ -536,6 +536,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
 
 .home-overview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -546,6 +547,31 @@ a:focus-visible:not([data-button-variant="primary"]) {
 
 .home-content-grid {
   display: contents;
+}
+
+.home-feature-grid,
+.home-actions-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.home-section-error {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  background: var(--paper);
+  padding: 16px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.home-section-error button {
+  justify-self: start;
+  color: var(--forest);
+  text-decoration: underline;
 }
 
 .calendar-period-select {
@@ -627,16 +653,21 @@ a:focus-visible:not([data-button-variant="primary"]) {
   }
 
   .home-overview {
-    grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .home-overview .welcome {
-    grid-column: 1 / -1;
+    grid-column: auto;
   }
 
   .home-overview .quick-section {
     margin: 0;
+  }
+
+  .home-feature-grid,
+  .home-actions-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
   }
 
   .home-content-grid {
