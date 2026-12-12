@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
-import { buildAutomaticCalendarEvents, expandCalendarEvents } from "@/lib/calendar-core.mjs";
+import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue } from "@/lib/calendar-core.mjs";
 import { collectHomeSections, relationshipDuration } from "@/lib/home-summary-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
@@ -86,7 +86,7 @@ export async function GET() {
       relationship: async () => {
         const result = await queryAtStage("load_relationship_dates", `SELECT event_date FROM relationship_dates
           WHERE kind='relationship_start' AND show_on_home=TRUE ORDER BY event_date LIMIT 1`);
-        const startDate = dateOnly(result.rows[0]?.event_date);
+        const startDate = normalizeDateOnlyValue(result.rows[0]?.event_date);
         const todayDate = now.toISOString().slice(0, 10);
         if (startDate) {
           return { daysTogether: daysInclusive(startDate, todayDate), daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate) };
@@ -101,7 +101,7 @@ export async function GET() {
           ORDER BY t.starts_on, t.created_at LIMIT 1`);
         const trip = result.rows[0];
         if (!trip) return null;
-        const startsOn = dateOnly(trip.starts_on);
+        const startsOn = normalizeDateOnlyValue(trip.starts_on);
         if (!startsOn) return null;
         const todayDate = now.toISOString().slice(0, 10);
         const daysUntil = Math.max(0, Math.ceil((new Date(`${startsOn}T00:00:00.000Z`).getTime() - new Date(`${todayDate}T00:00:00.000Z`).getTime()) / 86400000));

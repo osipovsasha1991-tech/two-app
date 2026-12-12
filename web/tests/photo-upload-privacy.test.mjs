@@ -45,6 +45,7 @@ test("failed S3 deletes enqueue only failed upload object keys for retry", async
 
 test("photo metadata failures identify the exact SQL stage and trigger queued cleanup", () => {
   assert.match(route, /failureStage = "persist_photo_row"/u);
+  assert.match(route, /failureStage = "enqueue_pending_photo_cleanup"/u);
   assert.match(route, /failureStage = "persist_album_link"/u);
   assert.match(route, /failureStage = "persist_calendar_link"/u);
   assert.match(route, /failureStage = "delete_upload_row"/u);

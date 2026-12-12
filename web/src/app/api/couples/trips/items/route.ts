@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -7,6 +8,7 @@ import { isValidDateOnly } from "@/lib/calendar-core.mjs";
 import { normalizeCurrency, parseMoneyUnits } from "@/lib/finance-core.mjs";
 import { normalizeCollectionDetails } from "@/lib/collection-core.mjs";
 import { isUuid } from "@/lib/image-upload";
+import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie" };
@@ -34,9 +36,12 @@ function safeUrl(value: unknown): string | null | undefined {
 
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers: noStore });
+  const requestId = randomUUID();
+  let diagnosticStage = "authenticate_trip_item";
   try {
     const auth = await getContext();
     if ("response" in auth) return auth.response;
+    diagnosticStage = "begin_trip_item";
     const body = await readBoundedJson(request, 24 * 1024);
     if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Проверьте данные путешествия." }, { status: 400, headers: noStore });
     const input = body as Record<string, unknown>;
@@ -47,6 +52,7 @@ export async function POST(request: Request) {
     let destroy = false;
     try {
       await client.query("BEGIN");
+      diagnosticStage = "load_trip_for_item";
       const tripResult = await client.query("SELECT id,title,starts_on::text AS starts_on,ends_on::text AS ends_on FROM couple_trips WHERE id=$1 AND couple_id=$2 FOR UPDATE", [tripId, auth.coupleId]);
       if (!tripResult.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Путешествие не найдено." }, { status: 404, headers: noStore }); }
       const trip = tripResult.rows[0];
@@ -68,20 +74,24 @@ export async function POST(request: Request) {
           const place = await client.query("SELECT 1 FROM couple_entries WHERE id=$1 AND couple_id=$2 AND kind='collection' AND collection_category='place'", [placeId, auth.coupleId]);
           if (!place.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Выбранное место не найдено в пространстве пары." }, { status: 404, headers: noStore }); }
         }
+        diagnosticStage = "insert_itinerary_event";
         const event = await client.query(`INSERT INTO calendar_events (owner_user_id,couple_id,title,description,category,starts_at,ends_at,all_day,location,url,time_zone,visibility,created_by)
           VALUES (NULL,$1,$2,$3,'trip-itinerary',($4::date + COALESCE($5::time,TIME '00:00')) AT TIME ZONE 'UTC',
             CASE WHEN $5::time IS NULL THEN ($4::date + 1)::timestamp AT TIME ZONE 'UTC' ELSE (($4::date + $5::time) + interval '1 hour') AT TIME ZONE 'UTC' END,
             $5::time IS NULL,NULLIF($6,''),$7,'UTC','partner',$8) RETURNING id`, [auth.coupleId,title,description,date,time,location,url,auth.user.id]);
         const calendarEventId = String(event.rows[0].id);
+        diagnosticStage = "insert_itinerary_item";
         const result = await client.query(`INSERT INTO trip_itinerary_items (couple_id,trip_id,place_entry_id,trip_date,title,starts_at,location,description,url,sort_order,calendar_event_id,created_by)
           VALUES ($1,$2,$3,$4::date,$5,$6::time,NULLIF($7,''),$8,$9,COALESCE((SELECT max(sort_order)+1 FROM trip_itinerary_items WHERE couple_id=$1 AND trip_id=$2),0),$10,$11)
           RETURNING id,trip_date AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",calendar_event_id AS "calendarEventId",place_entry_id AS "placeEntryId"`,
-        [auth.coupleId,tripId,placeId,title,date,time,location,description,url,calendarEventId,auth.user.id]);
+        [auth.coupleId,tripId,placeId,date,title,time,location,description,url,calendarEventId,auth.user.id]);
+        diagnosticStage = "commit_trip_item";
         await client.query("COMMIT");
         return NextResponse.json({ item: result.rows[0] }, { status: 201, headers: noStore });
       }
 
       if (type === "booking") {
+        diagnosticStage = "insert_trip_booking";
         const title = typeof input.title === "string" ? input.title.trim() : "";
         const bookingType = typeof input.bookingType === "string" ? input.bookingType : "";
         const departure = typeof input.departure === "string" ? input.departure.trim() : "";
@@ -124,6 +134,7 @@ export async function POST(request: Request) {
       }
 
       if (type === "task" && input.mode === "create") {
+        diagnosticStage = "insert_trip_task";
         const title = typeof input.title === "string" ? input.title.trim() : "";
         const description = typeof input.description === "string" ? input.description.trim() : "";
         const dueDate = input.dueDate == null || input.dueDate === "" ? null : input.dueDate;
@@ -171,8 +182,8 @@ export async function POST(request: Request) {
       try { await client.query("ROLLBACK"); } catch { destroy = true; }
       throw error;
     } finally { client.release(destroy); }
-  } catch {
-    console.error("Trip item could not be saved.");
+  } catch (error) {
+    console.error("Trip item could not be saved.", safeDatabaseDiagnostic(error, diagnosticStage, requestId));
     return NextResponse.json({ error: "Не удалось сохранить запись путешествия." }, { status: 500, headers: noStore });
   }
 }

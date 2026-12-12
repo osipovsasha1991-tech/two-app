@@ -16,10 +16,12 @@ export function parseNotificationSubscriptionSecret(value) {
   return secret?.length === 32 && value.length === 43 ? secret : null;
 }
 
-export function isAllowedPushEndpoint(value) {
+export function isAllowedPushEndpoint(value, { allowLocalTestTransport = false } = {}) {
   if (typeof value !== "string" || value.length > 2048) return false;
   let url;
   try { url = new URL(value); } catch { return false; }
+  if (allowLocalTestTransport && url.protocol === "http:" && url.hostname === "push-sink" && url.port === "8765"
+      && /^\/push\/[0-9a-f-]{36}$/u.test(url.pathname) && !url.username && !url.password && !url.search && !url.hash) return true;
   const host = url.hostname.toLowerCase();
   const allowedHost = ALLOWED_PUSH_HOSTS.has(host)
     || host.endsWith(".push.services.mozilla.com")
@@ -33,10 +35,10 @@ function validKey(value, expectedLength) {
   return decoded?.length === expectedLength ? value : null;
 }
 
-export function normalizePushSubscription(input) {
+export function normalizePushSubscription(input, options = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   if (Object.keys(input).some((key) => !["endpoint", "expirationTime", "keys"].includes(key))) return null;
-  if (!isAllowedPushEndpoint(input.endpoint) || !input.keys || typeof input.keys !== "object" || Array.isArray(input.keys)) return null;
+  if (!isAllowedPushEndpoint(input.endpoint, options) || !input.keys || typeof input.keys !== "object" || Array.isArray(input.keys)) return null;
   if (Object.keys(input.keys).some((key) => !["p256dh", "auth"].includes(key))) return null;
   const p256dh = validKey(input.keys.p256dh, 65);
   const auth = validKey(input.keys.auth, 16);
@@ -55,22 +57,22 @@ function deriveKeys(secretValue) {
   };
 }
 
-export function hashPushEndpoint(endpoint, secretValue) {
-  if (!isAllowedPushEndpoint(endpoint)) throw new Error("Push endpoint is invalid.");
+export function hashPushEndpoint(endpoint, secretValue, options = {}) {
+  if (!isAllowedPushEndpoint(endpoint, options)) throw new Error("Push endpoint is invalid.");
   const { lookup } = deriveKeys(secretValue);
   return createHmac("sha256", lookup).update(endpoint, "utf8").digest();
 }
 
-export function encryptPushSubscription(subscription, secretValue, iv = randomBytes(12)) {
-  const normalized = normalizePushSubscription(subscription);
+export function encryptPushSubscription(subscription, secretValue, iv = randomBytes(12), options = {}) {
+  const normalized = normalizePushSubscription(subscription, options);
   if (!normalized || !Buffer.isBuffer(iv) || iv.length !== 12) throw new Error("Push subscription is invalid.");
   const { encryption } = deriveKeys(secretValue);
   const cipher = createCipheriv("aes-256-gcm", encryption, iv);
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(normalized), "utf8"), cipher.final()]);
-  return { ciphertext, iv, tag: cipher.getAuthTag(), endpointHash: hashPushEndpoint(normalized.endpoint, secretValue) };
+  return { ciphertext, iv, tag: cipher.getAuthTag(), endpointHash: hashPushEndpoint(normalized.endpoint, secretValue, options) };
 }
 
-export function decryptPushSubscription({ ciphertext, iv, tag }, secretValue) {
+export function decryptPushSubscription({ ciphertext, iv, tag }, secretValue, options = {}) {
   if (!Buffer.isBuffer(ciphertext) || ciphertext.length < 1 || ciphertext.length > 8192
       || !Buffer.isBuffer(iv) || iv.length !== 12 || !Buffer.isBuffer(tag) || tag.length !== 16) {
     throw new Error("Stored push subscription is invalid.");
@@ -79,7 +81,7 @@ export function decryptPushSubscription({ ciphertext, iv, tag }, secretValue) {
   const decipher = createDecipheriv("aes-256-gcm", encryption, iv);
   decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-  const subscription = normalizePushSubscription(JSON.parse(plaintext));
+  const subscription = normalizePushSubscription(JSON.parse(plaintext), options);
   if (!subscription) throw new Error("Stored push subscription is invalid.");
   return subscription;
 }

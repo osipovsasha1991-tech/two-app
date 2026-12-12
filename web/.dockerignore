@@ -1,0 +1,14 @@
+.git
+.next
+node_modules
+test-results
+playwright-report
+.env*
+!.env.example
+Pass
+*.bak
+*.backup
+*.old
+certs/*.key
+certs/*.pem
+.local-integration

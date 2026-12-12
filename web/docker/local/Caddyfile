@@ -1,0 +1,13 @@
+{
+	admin off
+}
+
+https://two.test:13443 {
+	tls internal
+	reverse_proxy app:3000
+}
+
+https://s3.two.test:13444 {
+	tls internal
+	reverse_proxy rustfs:9000
+}

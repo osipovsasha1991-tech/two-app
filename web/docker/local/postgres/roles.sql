@@ -1,0 +1,12 @@
+CREATE ROLE two_test_migrator LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD :'migrator_password';
+CREATE ROLE two_test_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD :'runtime_password';
+
+GRANT CONNECT, CREATE ON DATABASE two_local_test TO two_test_migrator;
+GRANT CONNECT ON DATABASE two_local_test TO two_test_runtime;
+GRANT CREATE ON SCHEMA public TO two_test_migrator;
+GRANT USAGE ON SCHEMA public TO two_test_runtime;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE two_test_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO two_test_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE two_test_migrator IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO two_test_runtime;

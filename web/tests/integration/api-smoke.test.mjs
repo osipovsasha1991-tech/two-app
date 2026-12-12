@@ -1,20 +1,39 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { LOCAL_INTEGRATION_APP_URL, LOCAL_INTEGRATION_CONFIRMATION } from "../../src/lib/local-integration-config-core.mjs";
 
 const enabled = process.env.TWO_ENABLE_API_SMOKE_TESTS === "1";
 
-function localBaseUrl() {
-  if (!process.env.TWO_TEST_APP_URL) throw new Error("TWO_TEST_APP_URL is required when API smoke tests are explicitly enabled.");
+export function resolveLocalSmokeBaseUrl(env = process.env) {
+  if (!env.TWO_TEST_APP_URL) throw new Error("TWO_TEST_APP_URL is required when API smoke tests are explicitly enabled.");
   let url;
-  try { url = new URL(process.env.TWO_TEST_APP_URL); } catch { throw new Error("TWO_TEST_APP_URL must be a valid local URL."); }
-  if (!(["localhost", "127.0.0.1", "::1"].includes(url.hostname)) || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+  try { url = new URL(env.TWO_TEST_APP_URL); } catch { throw new Error("TWO_TEST_APP_URL must be a valid local URL."); }
+  const loopback = ["localhost", "127.0.0.1", "::1"].includes(url.hostname) && ["http:", "https:"].includes(url.protocol);
+  const fixedComposeTarget = env.TWO_DEPLOYMENT_ENV === "local-integration" &&
+    env.TWO_LOCAL_INTEGRATION_CONFIRM === LOCAL_INTEGRATION_CONFIRMATION &&
+    url.origin === LOCAL_INTEGRATION_APP_URL;
+  if (!(loopback || fixedComposeTarget) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
     throw new Error("API smoke tests may target localhost only and cannot include credentials.");
   }
   return url.origin;
 }
 
+test("API smoke target accepts only loopback or the explicitly confirmed fixed local Compose origin", () => {
+  assert.equal(resolveLocalSmokeBaseUrl({ TWO_TEST_APP_URL: "http://127.0.0.1:13000" }), "http://127.0.0.1:13000");
+  assert.equal(resolveLocalSmokeBaseUrl({
+    TWO_TEST_APP_URL: LOCAL_INTEGRATION_APP_URL,
+    TWO_DEPLOYMENT_ENV: "local-integration",
+    TWO_LOCAL_INTEGRATION_CONFIRM: LOCAL_INTEGRATION_CONFIRMATION,
+  }), LOCAL_INTEGRATION_APP_URL);
+  assert.throws(() => resolveLocalSmokeBaseUrl({ TWO_TEST_APP_URL: "https://only-two.ru" }));
+  assert.throws(() => resolveLocalSmokeBaseUrl({
+    TWO_TEST_APP_URL: LOCAL_INTEGRATION_APP_URL,
+    TWO_DEPLOYMENT_ENV: "local-integration",
+  }));
+});
+
 test("API smoke: auth, couple and photo endpoints enforce origin and session boundaries", { skip: !enabled && "Set TWO_ENABLE_API_SMOKE_TESTS=1 only for a locally running test app." }, async () => {
-  const base = localBaseUrl();
+  const base = resolveLocalSmokeBaseUrl();
   const auth = await fetch(`${base}/api/auth/me`, { cache: "no-store" });
   assert.equal(auth.status, 401);
 

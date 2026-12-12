@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 test("landing and Email-first entry render without horizontal overflow", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
+  });
   const health = await page.request.get("/api/health");
   expect(health.status()).toBe(204);
   expect(health.headers()["cache-control"]).toContain("no-store");

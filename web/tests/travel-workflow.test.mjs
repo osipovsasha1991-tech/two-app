@@ -26,11 +26,13 @@ function normalizedSql(value) {
   return value.replace(/\r\n/gu, "\n").replace(/\n{2,}/gu, "\n").trim();
 }
 
-test("2026121201 is the final additive baseline block and matches its migration", () => {
+test("2026121201 additive baseline block matches its migration", () => {
   const marker = "-- 2026121201_trip_booking_attachments.sql — cumulative schema reference.";
   const start = schema.lastIndexOf(marker);
+  const nextMarker = schema.indexOf("-- 2026121202_outbox_conflict_visibility.sql — cumulative schema reference.", start);
   assert.notEqual(start, -1);
-  assert.equal(normalizedSql(schema.slice(start + marker.length)), normalizedSql(migration));
+  assert.notEqual(nextMarker, -1);
+  assert.equal(normalizedSql(schema.slice(start + marker.length, nextMarker)), normalizedSql(migration));
   assert.match(migration, /ADD COLUMN IF NOT EXISTS departure/u);
   assert.match(migration, /ADD COLUMN IF NOT EXISTS arrival/u);
   assert.match(migration, /ADD COLUMN IF NOT EXISTS status/u);
@@ -91,6 +93,10 @@ test("trip tasks can be created, linked once, unlinked only from their trip, and
   assert.match(itemRoute, /reminderDaysBefore/u);
   assert.match(tripRoute, /COALESCE\(details->>'reminderDaysBefore','0'\)/u);
   assert.match(travelUi, /Срок напоминания задачи/u);
+});
+
+test("itinerary insert parameters match the date and title SQL positions", () => {
+  assert.match(itemRoute, /VALUES\s*\(\$1,\$2,\$3,\$4::date,\$5,\$6::time[\s\S]*?\[auth\.coupleId,tripId,placeId,date,title,time,location,description,url,calendarEventId,auth\.user\.id\]/u);
 });
 
 test("task reminder offsets are stored only for supported values", () => {

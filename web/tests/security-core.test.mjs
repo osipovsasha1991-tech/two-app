@@ -488,17 +488,22 @@ test("API logs contain only fixed messages and never exception values", async ()
     "../src/app/api/couples/photos/route.ts",
     "../src/app/api/profile/avatar/route.ts",
     "../src/app/api/profile/wishlist/image/route.ts",
+    "../src/app/api/calendar/events/route.ts",
   ]);
   for (const route of routes) {
     const source = await readFile(new URL(route, import.meta.url), "utf8");
     for (const match of source.matchAll(/console\.error\(([^)]*)\)/gu)) {
-      if (diagnosticRoutes.has(route) && /\bdiagnostic\b/u.test(match[1])) {
+      if (route === "../src/app/api/calendar/events/route.ts" && /safeDatabaseDiagnostic/u.test(match[1])) {
+        assert.match(match[1], /^\s*"[^"\n]*",\s*safeDatabaseDiagnostic\(error,\s*failureStage,\s*requestId$/u, `${route} should log only its safe database diagnostic`);
+      } else if (diagnosticRoutes.has(route) && /\bdiagnostic\b/u.test(match[1])) {
         assert.match(match[1], /^\s*"[^"\n]*",\s*diagnostic\s*$/u, `${route} should log only its safe diagnostic object`);
       } else {
         assert.match(match[1], /^\s*"[^"\n]*"\s*$/u, `${route} should log only a fixed message`);
       }
     }
-    if (diagnosticRoutes.has(route)) assert.match(source, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
+    if (diagnosticRoutes.has(route) && route !== "../src/app/api/calendar/events/route.ts") {
+      assert.match(source, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
+    }
   }
 });
 
@@ -621,8 +626,8 @@ test("photo and avatar APIs enforce same-origin, pair membership, and private st
   assert.match(storage, /endpoint: config\.endpoint/);
   assert.match(storage, /env\.S3_ENDPOINT/);
   assert.match(storage, /assertStagingS3Config/);
-  assert.match(storage, /endpoint\.hostname !== "s3\.twcstorage\.ru"/);
-  assert.match(storage, /region !== "ru-1"/);
+  assert.match(storage, /endpoint\.protocol === "https:" && endpoint\.hostname === "s3\.twcstorage\.ru"/);
+  assert.match(storage, /region === "ru-1"/);
   assert.match(storage, /IfMatch: etag/);
   assert.match(storage, /Range: `bytes=0-/);
   assert.match(storage, /PutObjectCommand/);
@@ -772,7 +777,7 @@ test("storage cleanup endpoint requires a high-entropy bearer and never returns 
 });
 
 test("repository-root ignore rules exclude local secrets, backups, and private keys", async () => {
-  const ignoreRules = await readFile(new URL("../../.gitignore", import.meta.url), "utf8");
+  const ignoreRules = await readFile(process.env.TWO_TEST_REPOSITORY_GITIGNORE ?? new URL("../../.gitignore", import.meta.url), "utf8");
   assert.match(ignoreRules, /^\/Pass\/$/m);
   assert.match(ignoreRules, /^\*\*\/\.env\.local$/m);
   assert.match(ignoreRules, /^\*\*\/Pass\/$/m);

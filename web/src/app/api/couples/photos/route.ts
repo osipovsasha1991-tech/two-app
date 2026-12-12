@@ -250,6 +250,7 @@ export async function POST(request: Request) {
         await client.query(`INSERT INTO couple_photo_uploads (id,couple_id,user_id,pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,NOW()+INTERVAL '15 minutes')`,
         [id,coupleId,user.id,pendingKey,input.contentType,visibility,albumId,entryId,calendarEventId,occurrenceStart]);
+        failureStage = "enqueue_pending_photo_cleanup";
         await enqueueObjectDeletions(client, [pendingKey], 15 * 60);
         }
         failureStage = "create_upload";

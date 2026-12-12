@@ -33,6 +33,24 @@ test("push subscription validation permits supported HTTPS services and rejects 
   assert.equal(normalizePushSubscription({ ...subscription, extra: "unexpected" }), null);
 });
 
+test("local push sink endpoint is accepted only with the explicit local test transport option", () => {
+  const localSubscription = {
+    endpoint: "http://push-sink:8765/push/123e4567-e89b-12d3-a456-426614174000",
+    keys: { p256dh: Buffer.alloc(65, 7).toString("base64url"), auth: Buffer.alloc(16, 9).toString("base64url") },
+  };
+  assert.equal(isAllowedPushEndpoint(localSubscription.endpoint), false);
+  assert.equal(normalizePushSubscription(localSubscription), null);
+  assert.equal(isAllowedPushEndpoint(localSubscription.endpoint, { allowLocalTestTransport: true }), true);
+  const sealed = encryptPushSubscription(localSubscription, secret, Buffer.alloc(12, 6), { allowLocalTestTransport: true });
+  assert.deepEqual(decryptPushSubscription(sealed, secret, { allowLocalTestTransport: true }), localSubscription);
+  for (const endpoint of [
+    "http://push-sink:8765/admin",
+    "http://push-sink:8765/push/123e4567-e89b-12d3-a456-426614174000?redirect=https://only-two.ru",
+    "http://127.0.0.1:8765/push/123e4567-e89b-12d3-a456-426614174000",
+    "http://push-sink:80/push/123e4567-e89b-12d3-a456-426614174000",
+  ]) assert.equal(isAllowedPushEndpoint(endpoint, { allowLocalTestTransport: true }), false);
+});
+
 test("subscription secrets are strict and encrypted subscription storage round trips without plaintext", () => {
   assert.equal(parseNotificationSubscriptionSecret(secret)?.length, 32);
   assert.equal(parseNotificationSubscriptionSecret("short"), null);
@@ -183,5 +201,7 @@ test("subscription persistence queues delivery atomically and logout removes thi
   const route = await readFile(new URL("../src/app/api/notifications/push-subscription/route.ts", import.meta.url), "utf8");
   const space = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
   assert.match(route, /WITH saved_subscription AS \([\s\S]*?INSERT INTO notification_user_queue/u);
+  assert.match(route, /INSERT INTO notification_user_queue \(user_id\)[\s\S]*?ON CONFLICT DO NOTHING/u);
+  assert.doesNotMatch(route, /INSERT INTO notification_user_queue \(user_id\)[\s\S]*?ON CONFLICT \(/u);
   assert.match(space, /api\/notifications\/push-subscription[\s\S]*?method: "DELETE"[\s\S]*?subscription\.unsubscribe\(\)[\s\S]*?api\/auth\/logout/u);
 });

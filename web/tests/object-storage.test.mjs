@@ -33,8 +33,9 @@ test("server validates a bounded ETag-pinned image and stores only re-encoded pr
 });
 
 test("storage endpoints and bucket settings are fixed and private URLs are short-lived", () => {
-  assert.match(storage, /endpoint\.hostname !== "s3\.twcstorage\.ru"/u);
-  assert.match(storage, /region !== "ru-1"/u);
+  assert.match(storage, /endpoint\.protocol === "https:" && endpoint\.hostname === "s3\.twcstorage\.ru"/u);
+  assert.match(storage, /endpoint\.port === "" \|\| endpoint\.port === "443"/u);
+  assert.match(storage, /region === "ru-1"/u);
   assert.match(storage, /getSignedUrl\(s3, new GetObjectCommand/u);
   assert.match(storage, /expiresIn = 60/u);
 });

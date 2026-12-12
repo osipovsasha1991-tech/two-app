@@ -11,10 +11,18 @@ import {
   normalizePushSubscription,
   parseNotificationSubscriptionSecret,
 } from "@/lib/notification-push-core.mjs";
+import { assertLocalIntegrationAppConfig } from "@/lib/local-integration-config-core.mjs";
+import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store, private", Vary: "Cookie", "X-Robots-Tag": "noindex, nofollow" };
+
+function localPushOptions() {
+  if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") return {};
+  assertLocalIntegrationAppConfig(process.env);
+  return { allowLocalTestTransport: true };
+}
 
 function pushAvailable() {
   return Boolean(parseNotificationSubscriptionSecret(process.env.NOTIFICATION_SUBSCRIPTION_SECRET))
@@ -72,10 +80,11 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
     if (!pushAvailable()) return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
     const body = await readJson(request);
-    const subscription = normalizePushSubscription(body?.subscription);
+    const options = localPushOptions();
+    const subscription = normalizePushSubscription(body?.subscription, options);
     if (!subscription) return NextResponse.json({ error: "Проверьте данные подписки." }, { status: 400, headers });
     const secret = process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "";
-    const sealed = encryptPushSubscription(subscription, secret);
+    const sealed = encryptPushSubscription(subscription, secret, undefined, options);
     await db.query(`WITH saved_subscription AS (
       INSERT INTO user_push_subscriptions
         (user_id, endpoint_hash, encrypted_subscription, encryption_iv, encryption_tag, updated_at)
@@ -86,11 +95,11 @@ export async function POST(request: Request) {
     )
     INSERT INTO notification_user_queue (user_id)
     SELECT user_id FROM saved_subscription
-    ON CONFLICT (user_id) DO NOTHING`,
+    ON CONFLICT DO NOTHING`,
     [user.id, sealed.endpointHash, sealed.ciphertext, sealed.iv, sealed.tag]);
     return NextResponse.json({ ok: true }, { headers });
-  } catch {
-    console.error("Push subscription could not be saved.", { requestId, stage: "save" });
+  } catch (error) {
+    console.error("Push subscription could not be saved.", safeDatabaseDiagnostic(error, "persist_push_subscription", requestId));
     return NextResponse.json({ error: "Не удалось включить push-уведомления.", requestId }, { status: 503, headers });
   }
 }
@@ -106,10 +115,11 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
     }
     const body = await readJson(request);
-    if (typeof body?.endpoint !== "string" || !isAllowedPushEndpoint(body.endpoint)) {
+    const options = localPushOptions();
+    if (typeof body?.endpoint !== "string" || !isAllowedPushEndpoint(body.endpoint, options)) {
       return NextResponse.json({ error: "Проверьте данные подписки." }, { status: 400, headers });
     }
-    const endpointHash = hashPushEndpoint(body.endpoint, process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "");
+    const endpointHash = hashPushEndpoint(body.endpoint, process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "", options);
     await db.query("DELETE FROM user_push_subscriptions WHERE user_id=$1::uuid AND endpoint_hash=$2::bytea", [user.id, endpointHash]);
     await db.query(`DELETE FROM notification_user_queue q WHERE q.user_id=$1::uuid
       AND NOT EXISTS (SELECT 1 FROM user_push_subscriptions s WHERE s.user_id=q.user_id)`, [user.id]);

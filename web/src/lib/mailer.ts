@@ -1,8 +1,11 @@
 import nodemailer from "nodemailer";
 import { assertStagingSmtpConfig } from "@/lib/staging-config-core.mjs";
 import { createMailSender } from "@/lib/staging-mail-core.mjs";
+import { assertLocalIntegrationAppConfig } from "@/lib/local-integration-config-core.mjs";
 
 const staging = process.env.TWO_DEPLOYMENT_ENV === "staging";
+const localIntegration = process.env.TWO_DEPLOYMENT_ENV === "local-integration";
+if (localIntegration) assertLocalIntegrationAppConfig(process.env);
 const host = staging ? process.env.STAGING_SMTP_HOST : process.env.SMTP_HOST;
 const port = Number((staging ? process.env.STAGING_SMTP_PORT : process.env.SMTP_PORT) || 465);
 const user = staging ? process.env.STAGING_SMTP_USER : process.env.SMTP_USER;
@@ -17,7 +20,8 @@ if (!host || !user || !password || !Number.isInteger(port) || port < 1 || port >
 const smtpOptions = {
   host,
   port,
-  secure: true,
+  secure: !localIntegration,
+  ...(localIntegration ? { ignoreTLS: true } : {}),
   auth: {
     user,
     pass: password,

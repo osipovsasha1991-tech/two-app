@@ -48,3 +48,11 @@ test("photo metadata diagnostics identify the exact insert that failed without e
   assert.equal(diagnostic.constraint, "photo_visibility_policy");
   assert.doesNotMatch(JSON.stringify(diagnostic), /email|SQL values|token/iu);
 });
+
+test("pending object cleanup diagnostics identify its separate database write stage", () => {
+  const error = Object.assign(new Error("private SQL and pending object key"), { code: "42501" });
+  const diagnostic = diagnoseImageFailure(error, "enqueue_pending_photo_cleanup", "81c70dea-6f88-474c-a0f3-ef1957c9c965");
+  assert.equal(diagnostic.stage, "enqueue_pending_photo_cleanup");
+  assert.equal(diagnostic.pgCode, "42501");
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private|pending object|SQL/iu);
+});

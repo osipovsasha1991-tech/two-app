@@ -10,9 +10,11 @@ import {
   isValidVapidConfig,
   parseNotificationSubscriptionSecret,
   processNotificationDeliveries,
+  isAllowedPushEndpoint,
   type PushSubscriptionRecord,
 } from "@/lib/notification-push-core.mjs";
 import { deferDuringQuietHours, isValidTimeZone } from "@/lib/notification-time-core.mjs";
+import { assertLocalIntegrationAppConfig } from "@/lib/local-integration-config-core.mjs";
 
 const MAX_USERS_PER_RUN = 25;
 const MAX_DELIVERIES_PER_RUN = 10;
@@ -161,7 +163,7 @@ async function claimDeliveries(limit: number): Promise<ClaimedDelivery[]> {
     return result.rows.map((row) => {
       let subscription: PushSubscriptionRecord | null = null;
       try {
-        subscription = decryptPushSubscription({ ciphertext: row.encrypted_subscription, iv: row.encryption_iv, tag: row.encryption_tag }, process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "");
+        subscription = decryptPushSubscription({ ciphertext: row.encrypted_subscription, iv: row.encryption_iv, tag: row.encryption_tag }, process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "", localPushOptions());
       } catch { /* Corrupt or undecryptable records are revoked by the normal 410 path. */ }
       return {
         id: row.id, userId: row.user_id, subscriptionId: row.subscription_id, leaseToken: row.lease_token,
@@ -169,6 +171,30 @@ async function claimDeliveries(limit: number): Promise<ClaimedDelivery[]> {
       };
     });
   });
+}
+
+function localPushOptions() {
+  if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") return {};
+  assertLocalIntegrationAppConfig(process.env);
+  return { allowLocalTestTransport: true };
+}
+
+async function dispatchPush(subscription: PushSubscriptionRecord, payload: string, deliveryKey: string, vapidDetails: { subject: string; publicKey: string; privateKey: string }) {
+  if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") {
+    return sendNotification(subscription, payload, { vapidDetails, TTL: 3600, urgency: "normal", topic: notificationDeliveryTag(deliveryKey), timeout: 10000 });
+  }
+  const options = localPushOptions();
+  if (!isAllowedPushEndpoint(subscription.endpoint, options)) throw Object.assign(new Error("Local push endpoint rejected"), { statusCode: 400 });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(subscription.endpoint, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload, signal: controller.signal, redirect: "error" });
+    if (!response.ok) throw Object.assign(new Error("Local push sink rejected delivery"), { statusCode: response.status });
+    return { statusCode: response.status };
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "statusCode" in error) throw error;
+    throw Object.assign(new Error("Local push sink is unavailable"), { statusCode: 503 });
+  } finally { clearTimeout(timeout); }
 }
 
 function settingAllows(kind: ClaimedDelivery["kind"], settings: ReturnType<typeof mapSettings>) {
@@ -252,7 +278,7 @@ export async function runNotificationWorker(now = new Date()) {
       const nextAllowed = deferDuringQuietHours(now, settings);
       if (!nextAllowed) return { cancel: true };
       if (nextAllowed.getTime() > now.getTime()) return { deferUntil: nextAllowed.toISOString() };
-      const response = await sendNotification(subscription, payload, { vapidDetails, TTL: 3600, urgency: "normal", topic: notificationDeliveryTag(_deliveryKey), timeout: 10000 });
+      const response = await dispatchPush(subscription, payload, _deliveryKey, vapidDetails);
       return { statusCode: response.statusCode };
     },
     settle: async (id, plan) => {

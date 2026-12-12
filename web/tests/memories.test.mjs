@@ -17,6 +17,7 @@ const wishlistImageApi = await readFile(new URL("../src/app/api/profile/wishlist
 const profileUi = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 const profilePanelsUi = await readFile(new URL("../src/app/space/profile-panels.tsx", import.meta.url), "utf8");
 const migration = await readFile(new URL("../database/migrations/2026120917_memories_privacy_media.sql", import.meta.url), "utf8");
+const outboxMigration = await readFile(new URL("../database/migrations/2026121202_outbox_conflict_visibility.sql", import.meta.url), "utf8");
 const schema = await readFile(new URL("../database/schema.sql", import.meta.url), "utf8");
 const schemaChecker = await readFile(new URL("../scripts/check-schema.mjs", import.meta.url), "utf8");
 const stagingChecker = await readFile(new URL("../scripts/staging-db-core.mjs", import.meta.url), "utf8");
@@ -54,7 +55,7 @@ test("48 MP HEIC is decoded within the explicit pixel ceiling", async () => {
 test("capture date is retained while GPS and other EXIF metadata are removed", async () => {
   const result = await decodeFixture("exif-gps-date.heic", "image/heic");
   assert.ok(result);
-  assert.equal(result.takenAt, "2026-01-01T09:00:00.000Z");
+  assert.equal(result.takenAt, "2026-01-01T12:00:00.000Z");
   const metadata = await sharp(result.body).metadata();
   assert.equal(metadata.exif, undefined);
   const tags = await exifr.parse(result.body);
@@ -135,6 +136,15 @@ test("memory migration is additive, repeatable and synchronized with schema.sql"
   assert.match(stagingChecker, /two_enqueue_expired_photo_uploads/u);
   assert.match(postgresIntegration, /the other partner cannot read a private photo by ID/u);
   assert.match(postgresIntegration, /a different couple cannot read another user's private photo/u);
+});
+
+test("outbox migration preserves hidden-row isolation without targeted conflict lookup", () => {
+  const marker = "-- 2026121202_outbox_conflict_visibility.sql — cumulative schema reference.";
+  const start = schema.lastIndexOf(marker);
+  assert.notEqual(start, -1);
+  assert.equal(normalizeSqlForComparison(schema.slice(start + marker.length)), normalizeSqlForComparison(outboxMigration));
+  assert.equal((outboxMigration.match(/ON CONFLICT DO NOTHING/gu) ?? []).length, 2);
+  assert.doesNotMatch(outboxMigration, /ON CONFLICT\s*\(\s*object_key\s*\)/iu);
 });
 
 test("photo and album APIs preserve privacy, association, ordering and outbox contracts", () => {

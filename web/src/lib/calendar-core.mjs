@@ -48,6 +48,16 @@ export function isValidDateOnly(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** Preserve PostgreSQL DATE values regardless of the process timezone. */
+export function normalizeDateOnlyValue(value) {
+  let dateOnly = null;
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(value)) dateOnly = value.slice(0, 10);
+  else if (value instanceof Date && Number.isFinite(value.getTime())) {
+    dateOnly = `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+  }
+  return dateOnly && isValidDateOnly(dateOnly) ? dateOnly : null;
+}
+
 export function isValidIanaTimeZone(value) {
   if (typeof value !== "string" || value.length < 1 || value.length > 100 || value !== value.trim()) return false;
   try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date(0)); return true; }
@@ -205,7 +215,7 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
   }
 
   for (const person of [...birthdays, ...children]) {
-    const birth = typeof person.birthday === "string" ? person.birthday.slice(0, 10) : "";
+    const birth = normalizeDateOnlyValue(person.birthday) ?? "";
     if (!isValidDateOnly(birth)) continue;
     const sourceId = person.user_id || person.id;
     if (!sourceId) continue;
@@ -219,7 +229,7 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
   }
 
   for (const milestone of relationshipDates) {
-    const base = typeof milestone.event_date === "string" ? milestone.event_date.slice(0, 10) : "";
+    const base = normalizeDateOnlyValue(milestone.event_date) ?? "";
     if (!isValidDateOnly(base) || (surface === "home" ? milestone.show_on_home === false : milestone.show_in_calendar === false)) continue;
     const kind = milestone.kind;
     const label = DATE_EVENT_LABELS[kind];
@@ -312,7 +322,14 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
       const eventEnd = event.endsAt
         ? new Date(event.endsAt)
         : event.allDay ? new Date(base.getTime() + 86400000) : base;
-      if (base < end && eventEnd > start && !exceptions.has(new Date(event.startsAt).toISOString())) output.push({ ...event, occurrenceId: event.id, occurrenceStart: event.startsAt, occurrenceEnd: event.endsAt ?? null });
+      if (base < end && eventEnd > start && !exceptions.has(base.toISOString())) output.push({
+        ...event,
+        startsAt: base.toISOString(),
+        endsAt: event.endsAt ? eventEnd.toISOString() : null,
+        occurrenceId: event.id,
+        occurrenceStart: base.toISOString(),
+        occurrenceEnd: event.endsAt ? eventEnd.toISOString() : null,
+      });
       continue;
     }
 

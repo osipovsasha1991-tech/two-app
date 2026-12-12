@@ -2,7 +2,7 @@ const STAGES = new Set([
   "request_validation", "database_connect", "begin_transaction", "verify_upload_context", "create_upload", "read_pending_object", "read_source_head", "read_source_object", "normalize_image", "decode_image",
   "create_thumbnail", "store_image", "verify_stored_image", "persist_metadata",
   "persist_photo_row", "persist_album_link", "persist_calendar_link", "delete_upload_row",
-  "commit_metadata", "remove_image", "unknown",
+  "enqueue_pending_photo_cleanup", "commit_metadata", "remove_image", "unknown",
 ]);
 
 const TRANSPORT_CATEGORIES = new Map([

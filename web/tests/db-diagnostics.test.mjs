@@ -23,6 +23,44 @@ test("database diagnostic stages and fields reject arbitrary exception text", ()
   assert.deepEqual(diagnostic, { requestId: "unknown", stage: "unknown", errorType: "Error" });
 });
 
+test("trip item database failures expose only the approved operation stage and SQLSTATE", () => {
+  const error = Object.assign(new Error("private query text, email, password and token"), { code: "42501", constraint: "trip_event_policy" });
+  const diagnostic = safeDatabaseDiagnostic(error, "insert_itinerary_event", requestId);
+  assert.deepEqual(diagnostic, {
+    requestId, stage: "insert_itinerary_event", errorType: "DatabaseError", pgCode: "42501", constraint: "trip_event_policy",
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private|email|password|token|query/u);
+});
+
+test("calendar query diagnostics keep a fixed stage, request id, and SQLSTATE only", () => {
+  const error = Object.assign(new Error("user email, token, SQL text and connection details"), { code: "42501" });
+  const diagnostic = safeDatabaseDiagnostic(error, "load_relationship_dates", requestId);
+  assert.deepEqual(diagnostic, {
+    requestId, stage: "load_relationship_dates", errorType: "DatabaseError", pgCode: "42501",
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /email|token|SQL text|connection/iu);
+});
+
+test("calendar photo-link diagnostic stage is constrained and contains no error text", () => {
+  const error = Object.assign(new TypeError("private photo metadata"), { code: "leak" });
+  assert.deepEqual(safeDatabaseDiagnostic(error, "resolve_calendar_photo_links", requestId), {
+    requestId, stage: "resolve_calendar_photo_links", errorType: "TypeError",
+  });
+});
+
+test("calendar expansion sub-stages are allowlisted before they enter diagnostics", () => {
+  const error = Object.assign(new TypeError("private data"), { code: "secret" });
+  assert.equal(safeDatabaseDiagnostic(error, "expand_user_calendar_events", requestId).stage, "expand_user_calendar_events");
+  assert.equal(safeDatabaseDiagnostic(error, "expand_automatic_calendar_events", requestId).stage, "expand_automatic_calendar_events");
+});
+
+test("push subscription diagnostics include only the approved write stage and SQLSTATE", () => {
+  const error = Object.assign(new Error("private user and token data"), { code: "42501" });
+  const diagnostic = safeDatabaseDiagnostic(error, "persist_push_subscription", requestId);
+  assert.deepEqual(diagnostic, { requestId, stage: "persist_push_subscription", errorType: "DatabaseError", pgCode: "42501" });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private|user|token/u);
+});
+
 test("one home section failure does not erase successful data or masquerade as an empty result", async () => {
   const diagnostics = [];
   const result = await collectHomeSections({

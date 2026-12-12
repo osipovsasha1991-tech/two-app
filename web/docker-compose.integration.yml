@@ -1,0 +1,328 @@
+name: two332-integration
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: docker/local/postgres/Dockerfile
+    environment:
+      POSTGRES_USER: two_local_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run local:env first}
+      POSTGRES_DB: two_local_test
+      TWO_LOCAL_DB_MIGRATOR_PASSWORD: ${TWO_LOCAL_DB_MIGRATOR_PASSWORD:?Run npm run local:env first}
+      TWO_LOCAL_DB_RUNTIME_PASSWORD: ${TWO_LOCAL_DB_RUNTIME_PASSWORD:?Run npm run local:env first}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/local-tls/server.crt", "-c", "ssl_key_file=/var/lib/postgresql/local-tls/server.key", "-c", "ssl_min_protocol_version=TLSv1.2", "-c", "password_encryption=scram-sha-256"]
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - postgres-private-tls:/var/lib/postgresql/local-tls
+      - postgres-public-ca:/run/postgres-public-ca
+    networks: [two-integration]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U two_local_admin -d two_local_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
+      RUSTFS_SECRET_KEY: ${TWO_LOCAL_S3_SECRET_ACCESS_KEY:?Run npm run local:env first}
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+    volumes:
+      - rustfs-data:/data
+    networks: [two-integration]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 20s
+    restart: unless-stopped
+    depends_on:
+      rustfs-data-init:
+        condition: service_completed_successfully
+
+  rustfs-data-init:
+    image: busybox:1.37.0
+    command: ["sh", "-c", "mkdir -p /data && chown -R 10001:10001 /data"]
+    volumes:
+      - rustfs-data:/data
+    networks: [two-integration]
+    restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "5000"
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+      MP_SMTP_BIND_ADDR: 0.0.0.0:1025
+      MP_UI_BIND_ADDR: 0.0.0.0:8025
+    volumes:
+      - mailpit-data:/data
+    ports:
+      - "127.0.0.1:18025:8025"
+    networks: [two-integration]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8025/api/v1/info"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  push-sink:
+    image: node:22.24.0-bookworm-slim
+    working_dir: /app
+    command: ["node", "/app/push-sink.mjs"]
+    volumes:
+      - ./docker/local/push-sink.mjs:/app/push-sink.mjs:ro
+    networks: [two-integration]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/health').then((r)=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    volumes:
+      - ./docker/local/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "127.0.0.1:13443:13443"
+      - "127.0.0.1:13444:13444"
+    networks:
+      two-integration:
+        aliases:
+          - two.test
+          - s3.two.test
+    healthcheck:
+      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  caddy-ca-export:
+    image: node:22.24.0-bookworm-slim
+    command: ["node", "/app/export-caddy-ca.mjs"]
+    volumes:
+      - caddy-data:/source:ro
+      - caddy-public-ca:/public
+      - ./docker/local/export-caddy-ca.mjs:/app/export-caddy-ca.mjs:ro
+    networks: [two-integration]
+    depends_on:
+      caddy:
+        condition: service_started
+    restart: "no"
+
+  app:
+    image: two332-local-app:node22
+    build:
+      context: .
+      dockerfile: Dockerfile.local-integration
+      target: app
+    environment:
+      NODE_ENV: production
+      TWO_DEPLOYMENT_ENV: local-integration
+      TWO_LOCAL_INTEGRATION_CONFIRM: ${TWO_LOCAL_INTEGRATION_CONFIRM:?Run npm run local:env first}
+      TWO_LOCAL_PUSH_TRANSPORT: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      APP_URL: https://two.test:13443
+      PORT: "3000"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: two_local_test
+      DB_USER: two_test_runtime
+      DB_PASSWORD: ${TWO_LOCAL_DB_RUNTIME_PASSWORD:?Run npm run local:env first}
+      DB_SSL_MODE: verify-full
+      TWO_LOCAL_PG_CA_FILE: /run/postgres-public-ca/ca.crt
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USER: two-local-integration@example.invalid
+      SMTP_PASSWORD: ${TWO_LOCAL_SMTP_PASSWORD:?Run npm run local:env first}
+      SMTP_SECURE: "0"
+      S3_ENDPOINT: https://s3.two.test:13444
+      S3_REGION: us-east-1
+      S3_BUCKET: two-local-integration
+      S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
+      S3_SECRET_ACCESS_KEY: ${TWO_LOCAL_S3_SECRET_ACCESS_KEY:?Run npm run local:env first}
+      NOTIFICATION_WORKER_SECRET: ${NOTIFICATION_WORKER_SECRET:?Run npm run local:env first}
+      NOTIFICATION_SUBSCRIPTION_SECRET: ${NOTIFICATION_SUBSCRIPTION_SECRET:?Run npm run local:env first}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:?Run npm run local:env first}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:?Run npm run local:env first}
+      WEB_PUSH_CONTACT: mailto:two-local-integration@example.invalid
+      STORAGE_CLEANUP_SECRET: ${STORAGE_CLEANUP_SECRET:?Run npm run local:env first}
+      SERVICE_DIAGNOSTICS_SECRET: ${SERVICE_DIAGNOSTICS_SECRET:?Run npm run local:env first}
+      NODE_EXTRA_CA_CERTS: /run/caddy-ca/caddy-root.crt
+    volumes:
+      - postgres-public-ca:/run/postgres-public-ca:ro
+      - caddy-public-ca:/run/caddy-ca:ro
+    ports:
+      - "127.0.0.1:13000:3000"
+    networks: [two-integration]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      push-sink:
+        condition: service_healthy
+      caddy-ca-export:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.status===204?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 45s
+    restart: unless-stopped
+
+  test-runner:
+    image: two332-local-app:node22
+    profiles: [tools]
+    environment:
+      NODE_ENV: test
+      TWO_DEPLOYMENT_ENV: local-integration
+      TWO_LOCAL_INTEGRATION_CONFIRM: ${TWO_LOCAL_INTEGRATION_CONFIRM:?Run npm run local:env first}
+      TWO_LOCAL_INTEGRATION_EXECUTION: container
+      TWO_LOCAL_PUSH_TRANSPORT: "1"
+      NODE_EXTRA_CA_CERTS: /run/caddy-ca/caddy-root.crt
+      TWO_ENABLE_PG_INTEGRATION_TESTS: "1"
+      TWO_ENABLE_API_SMOKE_TESTS: "1"
+      TWO_TEST_APP_URL: https://two.test:13443
+      TWO_TEST_REPOSITORY_GITIGNORE: /workspace/repository.gitignore
+      TWO_TEST_DB_DISPOSABLE: I_UNDERSTAND_THIS_DATABASE_IS_FOR_TESTS_ONLY
+      TWO_TEST_DB_HOST: postgres
+      TWO_TEST_DB_PORT: "5432"
+      TWO_TEST_DB_NAME: two_local_test
+      TWO_TEST_DB_USER: two_test_migrator
+      TWO_TEST_DB_PASSWORD: ${TWO_LOCAL_DB_MIGRATOR_PASSWORD:?Run npm run local:env first}
+      TWO_TEST_DB_RUNTIME_USER: two_test_runtime
+      TWO_TEST_DB_RUNTIME_PASSWORD: ${TWO_LOCAL_DB_RUNTIME_PASSWORD:?Run npm run local:env first}
+      TWO_TEST_DB_RUNTIME_ROLE: two_test_runtime
+      TWO_TEST_DB_SSL: "1"
+      TWO_TEST_DB_CA_FILE: /run/postgres-public-ca/ca.crt
+      TWO_TEST_DB_ALLOWLIST: '[{"host":"postgres","port":5432,"database":"two_local_test"}]'
+      PRODUCTION_DB_TARGETS: ${PRODUCTION_DB_TARGETS:?Run npm run local:env first}
+      TWO_ENABLE_LOCAL_S3_INTEGRATION_TESTS: "1"
+      TWO_TEST_S3_ENDPOINT: https://s3.two.test:13444
+      TWO_TEST_S3_REGION: us-east-1
+      TWO_TEST_S3_BUCKET: two-local-integration
+      TWO_TEST_S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
+      TWO_TEST_S3_SECRET_ACCESS_KEY: ${TWO_LOCAL_S3_SECRET_ACCESS_KEY:?Run npm run local:env first}
+      TWO_TEST_S3_ALLOWLIST: '[{"endpoint":"https://s3.two.test:13444","region":"us-east-1","bucket":"two-local-integration"}]'
+      S3_ENDPOINT: https://s3.two.test:13444
+      S3_REGION: us-east-1
+      S3_BUCKET: two-local-integration
+      S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
+      S3_SECRET_ACCESS_KEY: ${TWO_LOCAL_S3_SECRET_ACCESS_KEY:?Run npm run local:env first}
+      TWO_ENABLE_MAILPIT_INTEGRATION_TESTS: "1"
+      TWO_TEST_SMTP_HOST: mailpit
+      TWO_TEST_SMTP_PORT: "1025"
+      TWO_TEST_SMTP_USER: two-local-integration@example.invalid
+      TWO_TEST_SMTP_PASSWORD: ${TWO_LOCAL_SMTP_PASSWORD:?Run npm run local:env first}
+      APP_URL: https://two.test:13443
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: two_local_test
+      DB_USER: two_test_runtime
+      DB_PASSWORD: ${TWO_LOCAL_DB_RUNTIME_PASSWORD:?Run npm run local:env first}
+      DB_SSL_MODE: verify-full
+      TWO_LOCAL_PG_CA_FILE: /run/postgres-public-ca/ca.crt
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USER: two-local-integration@example.invalid
+      SMTP_PASSWORD: ${TWO_LOCAL_SMTP_PASSWORD:?Run npm run local:env first}
+      SMTP_SECURE: "0"
+      NOTIFICATION_WORKER_SECRET: ${NOTIFICATION_WORKER_SECRET:?Run npm run local:env first}
+      NOTIFICATION_SUBSCRIPTION_SECRET: ${NOTIFICATION_SUBSCRIPTION_SECRET:?Run npm run local:env first}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:?Run npm run local:env first}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:?Run npm run local:env first}
+      WEB_PUSH_CONTACT: mailto:two-local-integration@example.invalid
+      STORAGE_CLEANUP_SECRET: ${STORAGE_CLEANUP_SECRET:?Run npm run local:env first}
+      SERVICE_DIAGNOSTICS_SECRET: ${SERVICE_DIAGNOSTICS_SECRET:?Run npm run local:env first}
+    volumes:
+      - postgres-public-ca:/run/postgres-public-ca:ro
+      - caddy-public-ca:/run/caddy-ca:ro
+      - ./database:/app/database:ro
+      - ./scripts:/app/scripts:ro
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ../.gitignore:/workspace/repository.gitignore:ro
+    networks: [two-integration]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      caddy-ca-export:
+        condition: service_completed_successfully
+
+  playwright:
+    image: two332-local-playwright:1.66.0
+    build:
+      context: .
+      dockerfile: Dockerfile.local-playwright
+    profiles: [tools]
+    environment:
+      CI: "1"
+      TWO_E2E_DOCKER: "1"
+      TWO_E2E_APP_URL: https://two.test:13443
+      TWO_E2E_MAILPIT_URL: http://mailpit:8025
+      NOTIFICATION_WORKER_SECRET: ${NOTIFICATION_WORKER_SECRET:?Run npm run local:env first}
+      NODE_EXTRA_CA_CERTS: /run/caddy-ca/caddy-root.crt
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    volumes:
+      - caddy-public-ca:/run/caddy-ca:ro
+      - ./tests/e2e:/app/tests/e2e:ro
+      - ./test-results/e2e-docker:/app/test-results/e2e-docker
+    networks: [two-integration]
+    depends_on:
+      app:
+        condition: service_healthy
+    entrypoint: ["npx", "playwright", "test", "--config", "playwright.config.ts"]
+
+networks:
+  two-integration:
+    name: two332-integration-network
+    internal: true
+
+volumes:
+  postgres-data:
+    name: two332-integration-postgres-data
+  postgres-private-tls:
+    name: two332-integration-postgres-private-tls
+  postgres-public-ca:
+    name: two332-integration-postgres-public-ca
+  rustfs-data:
+    name: two332-integration-rustfs-data
+  mailpit-data:
+    name: two332-integration-mailpit-data
+  caddy-data:
+    name: two332-integration-caddy-data
+  caddy-config:
+    name: two332-integration-caddy-config
+  caddy-public-ca:
+    name: two332-integration-caddy-public-ca

@@ -6,8 +6,11 @@ import { Pool, type PoolClient } from "pg";
 import { initializeDatabaseContext } from "@/lib/db-context-core.mjs";
 import { wrapTransactionClient } from "@/lib/db-client-core.mjs";
 import { assertStagingApplicationConfig } from "@/lib/staging-config-core.mjs";
+import { assertLocalIntegrationAppConfig, LOCAL_INTEGRATION_PG_CA_FILE } from "@/lib/local-integration-config-core.mjs";
 
 if (process.env.TWO_DEPLOYMENT_ENV === "staging") assertStagingApplicationConfig(process.env);
+const localIntegration = process.env.TWO_DEPLOYMENT_ENV === "local-integration";
+if (localIntegration) assertLocalIntegrationAppConfig(process.env);
 
 const requiredEnv = ["DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"];
 for (const name of requiredEnv) {
@@ -15,6 +18,7 @@ for (const name of requiredEnv) {
 }
 
 const certificatePath = (() => {
+  if (localIntegration) return LOCAL_INTEGRATION_PG_CA_FILE;
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging") return path.join(process.cwd(), "certs", "root.crt");
   const configuredPath = (process.env.STAGING_DB_CA_FILE || "").replaceAll("\\", "/");
   const match = /^certs\/([^/]+)$/u.exec(configuredPath);

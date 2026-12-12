@@ -1,88 +1,95 @@
-# TWO — тестирование и release gate
+# TWO — тестирование и локальный release gate
 
-## Что проверяется автоматически
+## Локальный изолированный стенд
 
-| Уровень | Команда | Тип проверки | Внешние сервисы |
-| --- | --- | --- | --- |
-| Unit/security | `npm run test:unit` | Бизнес-правила, RLS-контекст, privacy, миграционные guard-ы, отказоустойчивость | Нет |
-| SMTP | `npm run test:integration:smtp` | Nodemailer ↔ локальный SMTP sink по TCP; проверка русской MIME-темы/тела, recipient guard и недоступного транспорта | Нет, только loopback |
-| PostgreSQL | `npm run test:integration:postgres` | Очередь миграций, upgrade с версии 2026120918, повторный запуск, runtime grants, RLS, фото-метаданные, пары, приглашения, outbox | Только точная disposable `TWO_TEST_DB_*` цель |
-| S3 | `npm run test:integration:s3` | Реальная загрузка/чтение/замена/удаление одного случайного синтетического объекта | Только отдельно разрешённый приватный `two-test-*` bucket |
-| API smoke | `npm run test:integration` | Неавторизованные API, Origin/CSRF и граница сессии | Только вручную запущенное приложение на `127.0.0.1` |
-| Browser smoke | `npm run test:e2e` | Главная и Email-first shell, health liveness, горизонтальная прокрутка, изоляция browser contexts | Локальный изолированный Next процесс; Chromium/WebKit |
-| Release gate | `npm run release:gate` | Все предыдущие команды, TypeScript, ESLint, production build и `git diff --check` | Gate отказывается запускаться без явных изолированных целей |
+Полный локальный прогон использует Docker Compose: PostgreSQL 19, приватное S3-совместимое RustFS, Mailpit, приложение в Linux Node.js 22, Caddy с локальным TLS и Playwright Chromium/WebKit. Сеть сервисов внутренняя; опубликованные порты привязаны к `127.0.0.1`. Используются только сгенерированные синтетические реквизиты и тестовые данные. Production/staging DB, S3, SMTP и их `.env.local` не используются.
 
-Unit/source tests не считаются заменой PostgreSQL, S3, SMTP или браузерных интеграций. В `npm test` три удалённые интеграции (`postgres`, `s3`, `api-smoke`) штатно пропускаются, если их явные флаги выключены. Читайте итоговые `pass/skip` числа; пропуск не является успехом интеграции.
-
-## Windows PowerShell
-
-Обычные локальные проверки:
+Создать локальную конфигурацию один раз и выполнить полный gate:
 
 ```powershell
-npm.cmd run test:unit
-npm.cmd run test:integration:smtp
+npm.cmd run local:env
+npm.cmd run local:release-gate
+```
+
+`local:env` создаёт игнорируемый `.env.integration.local` с одноразовыми локальными значениями. Не копируйте этот файл в отчёты или Git. Release gate выполняет шаги по порядку и останавливается при первой ошибке:
+
+1. запускает только фиксированный локальный Compose stack;
+2. создаёт приватный локальный bucket;
+3. запускает unit/source тесты, PostgreSQL, S3 и Mailpit integrations, API smoke;
+4. инициализирует пустую локальную БД и применяет полную очередь миграций;
+5. проверяет состояние схемы;
+6. запускает production build и supervisor в Linux Node.js 22, проверяет health/readiness;
+7. выполняет двухпользовательский E2E в Chromium desktop, Chromium iPhone 15 Pro Max, WebKit iPhone 16 Pro Max и компактном WebKit mobile.
+
+Для отдельных операций:
+
+| Команда | Действие |
+| --- | --- |
+| `npm.cmd run local:up` | Запуск локальных сервисов |
+| `npm.cmd run storage:local:init` | Создание локального приватного bucket |
+| `npm.cmd run local:integration` | Unit и локальные PostgreSQL/S3/Mailpit/API проверки |
+| `npm.cmd run db:local:init` | Инициализация только фиксированной local-integration базы |
+| `npm.cmd run db:local:state` | Read-only сверка локальной схемы и migration ledger |
+| `npm.cmd run local:app:start` | Запуск локального приложения |
+| `npm.cmd run local:postgres` | Только PostgreSQL integration suite |
+| `npm.cmd run local:s3` | Только RustFS integration suite |
+| `npm.cmd run local:mailpit` | Только Mailpit integration suite |
+| `npm.cmd run local:e2e` | Только Playwright E2E |
+| `npm.cmd run local:stop` | Остановка локальных контейнеров без удаления томов |
+| `npm.cmd run local:reset` | Удаление только именованных локальных тестовых томов после отдельного интерактивного подтверждения |
+
+Не запускайте сброс, если хотите сохранить локальные тестовые записи для повторной диагностики. Никакая команда локального стенда не принимает адреса или SQL через CLI; фиксированные targets проверяются guard-ом.
+
+## Обычные проверки
+
+```powershell
+npm.cmd test
 npx.cmd tsc --noEmit
 npm.cmd run lint
 npm.cmd run build
 git diff --check
 ```
 
-Для E2E сначала соберите приложение, установите браузеры один раз, затем задайте только локальный origin:
+При запуске вне Compose `npm test` исполняет локальные unit/source tests и SMTP loopback test. PostgreSQL, локальные S3, Mailpit API и Timeweb S3 тесты без соответствующих явно заданных test-only флагов пропускаются. Пропущенный тест не считается интеграционным PASS. Полный локальный Compose gate выше запускает разрешённые локальные интеграции и API smoke.
 
-```powershell
-npm.cmd run test:e2e:install
-$env:TWO_E2E_APP_URL = 'http://127.0.0.1:39177'
-npm.cmd run test:e2e
-Remove-Item Env:TWO_E2E_APP_URL
-```
+## Что проверяет каждая интеграция
 
-Playwright сам запускает `next start` на указанном loopback-порту. В дочерний процесс передаются инертные значения DB/S3/SMTP, порт БД равен `1`, а storage target не проходит валидацию; это защищает E2E smoke от использования рабочей инфраструктуры. Тесты не отправляют форму регистрации и не выполняют запросы создания данных.
+### PostgreSQL
 
-## Linux / CI
+`tests/integration/postgres.test.mjs` выполняется на отдельной локальной PostgreSQL 19, с раздельными migrator и runtime ролями и TLS `verify-full` с локальным CA. Suite моделирует предыдущий релиз до `2026120918_notification_web_push.sql`, применяет более новые миграции по порядку, повторно запускает очередь, проверяет ledger, привилегии runtime-роли, ENABLE/FORCE RLS, изоляцию независимых пар, создание/сохранение фото-метаданных, альбомы и календарные связи, конкурентное присоединение к паре, уведомления и cleanup outbox. Она включает регрессию PostgreSQL `42501` для targeted `ON CONFLICT` при скрытой RLS-строке и проверяет безопасный targetless conflict.
 
-CI использует Node.js 22 на Ubuntu, disposable PostgreSQL service, ограниченные миграционную и runtime-роли, локальный SMTP sink и Playwright Chromium/WebKit. workflow запускает статические проверки, PostgreSQL migration/RLS suite и browser smoke. S3 integration и API smoke там не выполняются, потому что CI не использует удалённые credentials и не поднимает локальный S3/app fixture. В workflow нет шага deployment.
+`db:local:init` дополнительно проверяет чистую инициализацию и полный schema-state. Эти команды рассчитаны только на именованную disposable локальную базу `two_local_test`; они не используют staging `two_stage`, integration `default_db` из Timeweb или production.
 
-## PostgreSQL integration
+### S3 и изображения
 
-Integration test сам bootstrap-ит только пустую базу без журнала миграций и отказывается, если схема уже содержит таблицы. Используйте исключительно disposable target. Обязательные переменные процесса:
+`tests/integration/local-s3.test.mjs` работает только с приватным `two-local-integration` на локальном RustFS. В Linux Node.js 22 проверяются JPEG, PNG, WebP и нормализация HEIC/HEIF в JPEG, размер миниатюр, PDF bytes, чтение, приватность без credentials и удаление синтетических объектов. `tests/e2e/two-user-flow.spec.ts` проверяет через API создание общей и личной фотографий, видимость для обоих участников пары, запрет доступа к приватной фотографии партнёра и недоступность фотографии другой пары.
 
-- `TWO_ENABLE_PG_INTEGRATION_TESTS=1`;
-- `TWO_TEST_DB_DISPOSABLE=I_UNDERSTAND_THIS_DATABASE_IS_FOR_TESTS_ONLY`;
-- `TWO_TEST_DB_HOST`, `TWO_TEST_DB_PORT`, `TWO_TEST_DB_NAME`;
-- `TWO_TEST_DB_USER`, `TWO_TEST_DB_PASSWORD` — миграционный login;
-- `TWO_TEST_DB_RUNTIME_USER`, `TWO_TEST_DB_RUNTIME_PASSWORD`, `TWO_TEST_DB_RUNTIME_ROLE` — отдельный runtime login/role;
-- `TWO_TEST_DB_ALLOWLIST` — точный JSON-массив `{host, port, database}`;
-- `PRODUCTION_DB_TARGETS` — непустой JSON denylist целей;
-- `TWO_TEST_DB_SSL=0` только для disposable loopback PostgreSQL, либо `TWO_TEST_DB_SSL=1` вместе с `TWO_TEST_DB_CA_FILE`.
+Suite `test:integration:s3` для удалённого Timeweb S3 в локальный gate не включается и здесь не запускалась. Для неё требуются отдельные разрешённые тестовые credentials и приватный тестовый бакет; production bucket запрещён.
 
-Runtime role должна быть заранее создана администратором disposable DB без `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, владения таблицами и membership в migrator. Test harness выдаёт ей минимальные DML/sequence права на одноразовой схеме, убирает доступ к `schema_migrations`, затем выполняет проверки приложений через отдельный runtime pool. Тест пишет synthetic users/couples/photos/outbox rows и удаляет fixtures по завершении. Не указывайте staging `two_stage`, production DB, app `DB_*` или `.env.local`.
+### SMTP, API и E2E
 
-На чистой базе сначала применяется test bootstrap, затем queue до `2026120918_notification_web_push.sql` как модель предыдущего релиза, после чего применяются новые версии, и повторная очередь должна пропустить всё уже записанное. На базе с неизвестной/частичной схемой тест прекращается и не удаляет объекты.
+Mailpit перехватывает локальные письма; письма реальным получателям не отправляются. Проверяются Email-first регистрация двух пользователей, подтверждение email, повторная отправка, неверный пароль, восстановление пароля, смена пароля и повторный вход. Прямой SMTP suite проверяет русское тело письма и отказ при недоступном локальном SMTP.
 
-## S3 и API
+API smoke разрешает loopback либо исключительно фиксированный HTTPS origin `https://two.test:13443` при явном `local-integration` подтверждении. Он проверяет публичность/границы auth, Origin/CSRF и отказ без сессии. Произвольный внешний URL отклоняется.
 
-S3 проверка меняет один синтетический объект в тестовом бакете, затем удаляет его в `finally`. Требуются `TWO_ENABLE_S3_INTEGRATION_TESTS=1`, exact `TWO_TEST_S3_ALLOWLIST` и отдельные `TWO_TEST_S3_*` credentials. Не запускать без подтверждения, что credentials не имеют доступа к `two-photos` и другим рабочим bucket. Эта проверка не доказывает полной IAM изоляции.
+Playwright использует независимые browser contexts. Двухпользовательский сценарий проверяет пару и одноразовое приглашение, профили и памятные даты, счётчик дней, календарь и главную, фотографии/альбомы, поездку через декабрь/январь, бронирование и PDF, задачу, совместный расход, уведомления/Web Push test transport, сохранность после обновления/повторного входа и изоляцию третьего пользователя. PNG/PDF и учетные данные синтетические. Успешные скриншоты сохраняются в `test-results/e2e-docker/` и не включаются в Git.
 
-API smoke требует `TWO_ENABLE_API_SMOKE_TESTS=1` и `TWO_TEST_APP_URL=http://127.0.0.1:<port>`. Он проверяет только unauthenticated boundaries и не создаёт пользовательские данные. Не задавайте публичный домен даже если он доступен через локальный hosts/proxy.
+## Linux и GitHub Actions
 
-## Full release gate
+`Dockerfile.local-integration` закреплён на Linux Node.js `22.24.0`; интеграции и браузеры используют отдельные фиксированные образы. Workflow `.github/workflows/ci.yml` выполняет TypeScript и ESLint на Node.js 22, генерирует только эфемерную локальную конфигурацию и запускает тот же Compose release gate. В workflow нет `deploy`, миграций на staging/production и секретов проекта.
 
-`npm run release:gate` сначала проверяет явный `TWO_RELEASE_GATE_FULL=1`, disposable PostgreSQL guard, отдельный runtime login, S3 allowlist и локальные API/E2E origins. При любой отсутствующей/неверной настройке gate печатает только имена требований, завершается до запуска процессов и не показывает значения env.
+## Отдельные ручные проверки
 
-При принятой конфигурации gate выполняет в порядке:
-
-1. `npm test` (включая PostgreSQL/S3/API, потому что их флаги требуются gate-проверкой);
-2. Playwright desktop + Chromium/WebKit mobile smoke;
-3. TypeScript, ESLint и `next build`;
-4. `git diff --check`.
-
-Не устанавливайте `TWO_RELEASE_GATE_FULL=1`, пока оператор не подтвердил disposable PostgreSQL и отдельные S3 credentials/bucket. Текущая конфигурация проекта не должна получать эти флаги постоянно.
+- Удалённый Timeweb S3 integration и реальные провайдерские права не подтверждаются RustFS и требуют отдельного тестового бакета.
+- Физическая установка PWA, safe-area, push permissions и offline-переходы на настоящих iPhone не заменяются эмуляцией WebKit/Chromium.
+- Production/Timeweb окружение не проверяется локальным release gate; перед production остаются отдельные операторские проверки и release steps.
+- GitHub Actions workflow должен быть фактически запущен после публикации изменений; локально проверяется только эквивалентный Compose gate.
 
 ## Diagnostics и health endpoints
 
-- `GET /api/health` остаётся liveness для Timeweb: HTTP 204, не зависит от БД, SMTP, S3 и Web Push.
-- `GET /api/health/readiness` проверяет только критичный PostgreSQL `SELECT 1`; возвращает 204/503 без деталей.
-- `POST /api/internal/service-diagnostics` требует отдельный bearer `SERVICE_DIAGNOSTICS_SECRET`; он проверяет DB SELECT, S3 `HeadBucket` и SMTP `verify()` без отправки писем и не выводит адреса, SQLSTATE, provider response или секреты.
-- Диагностика сообщает `PASS`, `DEGRADED`, `FAIL`, `SKIP` или `NOT_CONFIGURED`, ограниченные категории и duration. Состояние supervisor и внешнего cleanup scheduler живёт в отдельных процессах, поэтому endpoint возвращает для них `SKIP`; используйте фиксированные operational logs для проверки этих запусков.
+- `GET /api/health` — liveness `HTTP 204`, не открывает соединений с сервисами.
+- `GET /api/health/readiness` — проверяет PostgreSQL `SELECT 1`, возвращает `204/503` без деталей.
+- `POST /api/internal/service-diagnostics` требует `SERVICE_DIAGNOSTICS_SECRET`; он проверяет DB SELECT, S3 `HeadBucket` и SMTP `verify()` без отправки писем и не выводит адреса, SQLSTATE, provider response или секреты.
+- Диагностика сообщает ограниченные `PASS`, `DEGRADED`, `FAIL`, `SKIP` или `NOT_CONFIGURED`; она не заменяет тестирование worker scheduler и реальных внешних провайдеров.
 
-Не вызывайте защищённую diagnostics route во время обычной сборки или в CI. На production/staging это только операторская проверка после отдельного решения; диагностика не изменяет данные, но открывает сетевые соединения к настроенным сервисам.
+Не вызывайте production/staging diagnostics во время локальной проверки. Диагностика этих окружений требует отдельного решения владельца.

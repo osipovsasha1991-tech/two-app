@@ -17,12 +17,15 @@ export interface NotificationDeliveryCandidate {
   kind: string;
   scheduledAt: string;
 }
+export interface PushEndpointOptions {
+  allowLocalTestTransport?: boolean;
+}
 export function parseNotificationSubscriptionSecret(value: unknown): Buffer | null;
-export function isAllowedPushEndpoint(value: unknown): boolean;
-export function normalizePushSubscription(input: unknown): PushSubscriptionRecord | null;
-export function hashPushEndpoint(endpoint: string, secretValue: string): Buffer;
-export function encryptPushSubscription(subscription: unknown, secretValue: string, iv?: Buffer): { ciphertext: Buffer; iv: Buffer; tag: Buffer; endpointHash: Buffer };
-export function decryptPushSubscription(value: { ciphertext: Buffer; iv: Buffer; tag: Buffer }, secretValue: string): PushSubscriptionRecord;
+export function isAllowedPushEndpoint(value: unknown, options?: PushEndpointOptions): boolean;
+export function normalizePushSubscription(input: unknown, options?: PushEndpointOptions): PushSubscriptionRecord | null;
+export function hashPushEndpoint(endpoint: string, secretValue: string, options?: PushEndpointOptions): Buffer;
+export function encryptPushSubscription(subscription: unknown, secretValue: string, iv?: Buffer, options?: PushEndpointOptions): { ciphertext: Buffer; iv: Buffer; tag: Buffer; endpointHash: Buffer };
+export function decryptPushSubscription(value: { ciphertext: Buffer; iv: Buffer; tag: Buffer }, secretValue: string, options?: PushEndpointOptions): PushSubscriptionRecord;
 export function isValidVapidConfig(env: Record<string, unknown> | NodeJS.ProcessEnv): boolean;
 export function buildNotificationDeliveryCandidates(input: { events?: Array<Record<string, unknown>>; automaticEvents?: Array<Record<string, unknown>>; entries?: Array<Record<string, unknown>>; settings?: NotificationSettingsForPush; now?: Date }): NotificationDeliveryCandidate[];
 export function notificationDeliveryTag(deliveryKey: string): string;

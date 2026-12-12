@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, getCalendarFieldsAtInstant, isValidDateOnly, normalizeCalendarEvent } from "@/lib/calendar-core.mjs";
+import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -21,6 +23,8 @@ async function getMembership(userId: string): Promise<string | null> {
 }
 
 export async function GET(request: Request) {
+  const requestId = randomUUID();
+  let failureStage = "authenticate";
   try {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: { "Cache-Control": "no-store" } });
@@ -30,6 +34,7 @@ export async function GET(request: Request) {
     if (!from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(to) <= Date.parse(from) || Date.parse(to) - Date.parse(from) > 400 * 86400000) {
       return NextResponse.json({ error: "Выберите период календаря не длиннее 13 месяцев." }, { status: 400 });
     }
+    failureStage = "load_events";
     const result = await db.query(`SELECT event.id, event.trip_id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
         source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title,
         event_photos.photo_links AS linked_photo_links
@@ -59,6 +64,7 @@ export async function GET(request: Request) {
         )
       )
       ORDER BY event.starts_at LIMIT 500`, [from, to]);
+    failureStage = "load_event_exceptions";
     const exceptions = result.rows.length
       ? await db.query("SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
       : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string; override: unknown }> };
@@ -73,14 +79,16 @@ export async function GET(request: Request) {
         exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), occurrenceStart]);
       }
     }
-    const [birthdays, relationshipDates, children] = await Promise.all([
-      db.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+    failureStage = "load_birthdays";
+    const birthdays = await db.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
         WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
           SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
-        )))`, [user.id]),
-      db.query("SELECT id, kind, title, event_date, show_in_calendar, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE", []),
-      db.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE", []),
-    ]);
+        )))`, [user.id]);
+    failureStage = "load_relationship_dates";
+    const relationshipDates = await db.query("SELECT id, kind, title, event_date, show_in_calendar, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE", []);
+    failureStage = "load_children";
+    const children = await db.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE", []);
+    failureStage = "build_automatic_events";
     const automaticEvents = buildAutomaticCalendarEvents({
       birthdays: birthdays.rows.map((row) => ({ user_id: row.user_id, display_name: row.display_name, birthday: row.birthday })),
       relationshipDates: relationshipDates.rows,
@@ -94,15 +102,20 @@ export async function GET(request: Request) {
       linkedEntryId: row.linked_entry_id ?? null, linkedEntryTitle: row.linked_entry_title ?? null,
       linkedPhotoLinks: Array.isArray(row.linked_photo_links) ? row.linked_photo_links : [],
     }));
-    const expanded = expandCalendarEvents([...userEvents, ...automaticEvents], from, to).map((event) => {
+    failureStage = "expand_user_calendar_events";
+    const expandedUserEvents = expandCalendarEvents(userEvents, from, to);
+    failureStage = "expand_automatic_calendar_events";
+    const expandedAutomaticEvents = expandCalendarEvents(automaticEvents, from, to);
+    failureStage = "resolve_calendar_photo_links";
+    const expanded = [...expandedUserEvents, ...expandedAutomaticEvents].map((event) => {
       const links = Array.isArray(event.linkedPhotoLinks) ? event.linkedPhotoLinks as Array<{ photoId?: string; occurrenceStart?: string | null }> : [];
       const seriesStart = event.seriesOccurrenceStart ?? event.occurrenceStart;
       const relevant = links.filter((link) => link.occurrenceStart === null || link.occurrenceStart === seriesStart);
       return { ...event, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
     });
     return NextResponse.json({ events: expanded.sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store, private", Vary: "Cookie" } });
-  } catch {
-    console.error("Calendar events could not be loaded.");
+  } catch (error) {
+    console.error("Calendar events could not be loaded.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось загрузить календарь." }, { status: 500, headers: { "Cache-Control": "no-store" } });
   }
 }

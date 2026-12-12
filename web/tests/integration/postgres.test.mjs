@@ -317,15 +317,35 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         VALUES ($1, $2, $3, 'image/jpeg', 123, 'shared', $4, $4)`, [savedPhotoId, firstCoupleId, savedPhotoKey, fixtureUsers[0]]);
       const savedPhoto = await verify.query("SELECT object_key, visibility FROM couple_photos WHERE id=$1", [savedPhotoId]);
       assert.deepEqual(savedPhoto.rows, [{ object_key: savedPhotoKey, visibility: "shared" }], "restricted runtime role can persist and read photo metadata");
+      await verify.query("SAVEPOINT reject_hidden_push_queue_conflict_target");
+      await assert.rejects(
+        verify.query("INSERT INTO notification_user_queue (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [fixtureUsers[0]]),
+        (error) => error?.code === "42501",
+        "targeted conflict handling requires SELECT visibility that the runtime policy intentionally withholds"
+      );
+      await verify.query("ROLLBACK TO SAVEPOINT reject_hidden_push_queue_conflict_target");
+      await verify.query("RELEASE SAVEPOINT reject_hidden_push_queue_conflict_target");
+      const pushContext = await verify.query("SELECT current_setting('app.user_id', true) = $1 AS user_matches, COALESCE(current_setting('app.notification_worker', true), '') = '1' AS worker_context", [fixtureUsers[0]]);
+      assert.equal(pushContext.rows[0]?.user_matches, true, "push queue insert context remains the authenticated user");
+      assert.equal(pushContext.rows[0]?.worker_context, false, "push queue insert does not elevate worker context");
+      const pushQueueInsert = await verify.query("INSERT INTO notification_user_queue (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [fixtureUsers[0]]);
+      assert.equal(pushQueueInsert.rowCount, 1, "a user may enqueue only their own push delivery work under FORCE RLS");
+      const duplicatePushQueueInsert = await verify.query("INSERT INTO notification_user_queue (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [fixtureUsers[0]]);
+      assert.equal(duplicatePushQueueInsert.rowCount, 0, "push queue initialization is idempotent without SELECT visibility");
+      assert.equal((await verify.query("SELECT user_id FROM notification_user_queue WHERE user_id=$1", [fixtureUsers[0]])).rowCount, 0,
+        "users cannot read the worker-only push queue");
       const own = await verify.query("SELECT title FROM couple_entries ORDER BY title");
       assert.deepEqual(own.rows.map((row) => row.title), ["Collection date idea", "Private A"]);
       const linkedCollection = await verify.query("SELECT collection_category, calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
       assert.deepEqual(linkedCollection.rows[0], { collection_category: "date_idea", calendar_event_id: collectionFixtures.event });
+      await verify.query("SAVEPOINT reject_cross_couple_link");
       await assert.rejects(
         verify.query("UPDATE couple_entries SET calendar_event_id=$2 WHERE id=$1", [collectionFixtures.entry, calendarFixtures.otherCouple]),
         (error) => error?.code === "23503",
         "a collection item cannot link to another couple's calendar event"
       );
+      await verify.query("ROLLBACK TO SAVEPOINT reject_cross_couple_link");
+      await verify.query("RELEASE SAVEPOINT reject_cross_couple_link");
       await verify.query("DELETE FROM calendar_events WHERE id=$1", [collectionFixtures.event]);
       const detachedCollection = await verify.query("SELECT calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
       assert.equal(detachedCollection.rows[0]?.calendar_event_id, null, "deleting a linked event safely detaches the collection item");
@@ -365,7 +385,10 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       assert.equal(hiddenUpdate.rowCount, 0, "An IDOR-style update by another couple id must affect no rows.");
       const hiddenDelete = await verify.query("DELETE FROM couple_entries WHERE couple_id = $1", [coupleIds[1]]);
       assert.equal(hiddenDelete.rowCount, 0, "An IDOR-style delete by another couple id must affect no rows.");
+      await verify.query("SAVEPOINT reject_cross_couple_insert");
       await assert.rejects(verify.query("INSERT INTO couple_entries (couple_id, kind, title) VALUES ($1, 'note', 'forbidden')", [coupleIds[1]]), (error) => error?.code === "42501");
+      await verify.query("ROLLBACK TO SAVEPOINT reject_cross_couple_insert");
+      await verify.query("RELEASE SAVEPOINT reject_cross_couple_insert");
       const ownerCalendar = await verify.query("SELECT id FROM calendar_events ORDER BY id");
       const ownerCalendarIds = new Set(ownerCalendar.rows.map((row) => row.id));
       assert.ok(ownerCalendarIds.has(calendarFixtures.sharedPersonal));
@@ -374,6 +397,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       assert.equal(ownerCalendarIds.has(calendarFixtures.otherCouple), false, "calendar rows from another couple must be isolated");
       const exception = await verify.query("SELECT occurrence_start FROM calendar_event_exceptions WHERE event_id=$1", [calendarFixtures.coupleRecurring]);
       assert.equal(exception.rowCount, 1, "the couple may read its recurring-event exception");
+      await setContext(verify, fixtureUsers[partnerIndex], firstCoupleId);
       const changedPartnerEvent = await verify.query("UPDATE calendar_events SET title='stolen' WHERE id=$1", [calendarFixtures.sharedPersonal]);
       assert.equal(changedPartnerEvent.rowCount, 0, "a partner cannot edit another user's personal event");
       await verify.query("ROLLBACK");
@@ -424,18 +448,64 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await outsiderCalendar.query("ROLLBACK");
     } finally { outsiderCalendar.release(); }
 
+    const pendingOutboxKey = `pending/couples/${firstCoupleId}/${randomUUID()}`;
+    const pendingOutbox = await runtimePool.connect();
+    let pendingOutboxDestroy = false;
+    try {
+      await pendingOutbox.query("BEGIN");
+      await setContext(pendingOutbox, fixtureUsers[0], firstCoupleId, { owner: true });
+      const enqueuePendingSql = `INSERT INTO object_storage_deletions (object_key, next_attempt_at)
+        SELECT object_key, NOW() + ($2::integer * INTERVAL '1 second')
+        FROM unnest($1::text[]) AS deletion_keys(object_key)
+        ON CONFLICT DO NOTHING`;
+      const firstPendingInsert = await pendingOutbox.query(enqueuePendingSql, [[pendingOutboxKey], 15 * 60]);
+      assert.equal(firstPendingInsert.rowCount, 1, "a couple member can enqueue its own pending upload for cleanup under FORCE RLS");
+      const duplicatePendingInsert = await pendingOutbox.query(enqueuePendingSql, [[pendingOutboxKey], 15 * 60]);
+      assert.equal(duplicatePendingInsert.rowCount, 0, "outbox enqueue remains idempotent without SELECT visibility");
+      const hiddenOutboxRow = await pendingOutbox.query("SELECT count(*)::int AS count FROM object_storage_deletions WHERE object_key=$1", [pendingOutboxKey]);
+      assert.equal(hiddenOutboxRow.rows[0].count, 0, "ordinary users cannot read pending outbox rows");
+      await pendingOutbox.query("ROLLBACK");
+    } catch (error) {
+      try { await pendingOutbox.query("ROLLBACK"); } catch { pendingOutboxDestroy = true; }
+      throw error;
+    } finally { pendingOutbox.release(pendingOutboxDestroy); }
+
+    const attachmentDelete = await runtimePool.connect();
+    let attachmentDeleteDestroy = false;
+    try {
+      await attachmentDelete.query("BEGIN");
+      await setContext(attachmentDelete, fixtureUsers[0], firstCoupleId, { owner: true });
+      const tripId = (await attachmentDelete.query(`INSERT INTO couple_trips (couple_id,title,starts_on,ends_on,created_by)
+        VALUES ($1,'Outbox trigger fixture','2026-12-30','2027-01-04',$2) RETURNING id`, [firstCoupleId, fixtureUsers[0]])).rows[0].id;
+      const bookingId = (await attachmentDelete.query(`INSERT INTO trip_bookings (couple_id,trip_id,booking_type,title,created_by)
+        VALUES ($1,$2,'lodging','Outbox trigger fixture',$3) RETURNING id`, [firstCoupleId, tripId, fixtureUsers[0]])).rows[0].id;
+      const attachmentId = randomUUID();
+      const attachmentKey = `trips/${firstCoupleId}/bookings/${bookingId}/${attachmentId}`;
+      await attachmentDelete.query(`INSERT INTO trip_booking_attachments (id,couple_id,trip_id,booking_id,file_name,content_type,byte_size,object_key,created_by)
+        VALUES ($1,$2,$3,$4,'fixture.pdf','application/pdf',32,$5,$6)`, [attachmentId, firstCoupleId, tripId, bookingId, attachmentKey, fixtureUsers[0]]);
+      await attachmentDelete.query("DELETE FROM trip_booking_attachments WHERE id=$1", [attachmentId]);
+      await attachmentDelete.query("SELECT set_config('app.storage_worker','1',true)");
+      const queuedAttachment = await attachmentDelete.query("SELECT object_key FROM object_storage_deletions WHERE object_key=$1", [attachmentKey]);
+      assert.equal(queuedAttachment.rowCount, 1, "deleting a booking attachment enqueues its object despite user-level outbox SELECT isolation");
+      await attachmentDelete.query("DELETE FROM object_storage_deletions WHERE object_key=$1", [attachmentKey]);
+      await attachmentDelete.query("ROLLBACK");
+    } catch (error) {
+      try { await attachmentDelete.query("ROLLBACK"); } catch { attachmentDeleteDestroy = true; }
+      throw error;
+    } finally { attachmentDelete.release(attachmentDeleteDestroy); }
+
     const outboxKey = `couples/${firstCoupleId}/${randomUUID()}`;
     outboxKeys.push(outboxKey);
     const enqueue = await runtimePool.connect();
     try {
       await enqueue.query("BEGIN");
       await setContext(enqueue, fixtureUsers[0], firstCoupleId, { owner: true });
-      await enqueue.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [outboxKey]);
+      await enqueue.query("INSERT INTO object_storage_deletions (object_key, next_attempt_at) VALUES ($1, '2000-01-01T00:00:00.000Z')", [outboxKey]);
       await enqueue.query("COMMIT");
     } finally { enqueue.release(); }
     const worker = await runtimePool.connect();
     const deletedKeys = [];
-    const deletionResult = await processObjectDeletionBatch(worker, { async deleteStoredImage(key) { deletedKeys.push(key); } }, 10);
+    const deletionResult = await processObjectDeletionBatch(worker, { async deleteStoredImage(key) { deletedKeys.push(key); } }, 1);
     assert.deepEqual(deletionResult, { deleted: 1, failed: 0 });
     assert.deepEqual(deletedKeys, [outboxKey]);
     const outboxCheck = await runtimePool.connect();
@@ -450,13 +520,13 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await wishlistSetup.query("BEGIN");
       await setContext(wishlistSetup, fixtureUsers[0], firstCoupleId);
       await wishlistSetup.query("INSERT INTO wishlist_items (owner_user_id, title, image_key) VALUES ($1, 'Image outbox fixture', $2)", [fixtureUsers[0], wishlistImageKey]);
-      await wishlistSetup.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [wishlistImageKey]);
+      await wishlistSetup.query("INSERT INTO object_storage_deletions (object_key, next_attempt_at) VALUES ($1, '2001-01-01T00:00:00.000Z')", [wishlistImageKey]);
       await wishlistSetup.query("COMMIT");
     } catch (error) { try { await wishlistSetup.query("ROLLBACK"); } catch { wishlistSetupDestroy = true; } throw error; }
     finally { wishlistSetup.release(wishlistSetupDestroy); }
     const wishlistWorker = await runtimePool.connect();
     const wishlistDeletedKeys = [];
-    const wishlistDeletion = await processObjectDeletionBatch(wishlistWorker, { async deleteStoredImage(key) { wishlistDeletedKeys.push(key); } }, 10);
+    const wishlistDeletion = await processObjectDeletionBatch(wishlistWorker, { async deleteStoredImage(key) { wishlistDeletedKeys.push(key); } }, 1);
     assert.deepEqual(wishlistDeletion, { deleted: 1, failed: 0 });
     assert.deepEqual(wishlistDeletedKeys, [wishlistImageKey]);
 
@@ -466,20 +536,20 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     try {
       await retryInsert.query("BEGIN");
       await setContext(retryInsert, fixtureUsers[0], firstCoupleId, { owner: true });
-      await retryInsert.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [retryKey]);
+      await retryInsert.query("INSERT INTO object_storage_deletions (object_key, next_attempt_at) VALUES ($1, '2002-01-01T00:00:00.000Z')", [retryKey]);
       await retryInsert.query("COMMIT");
     } finally { retryInsert.release(); }
     const failedWorker = await runtimePool.connect();
-    const firstAttempt = await processObjectDeletionBatch(failedWorker, { async deleteStoredImage() { throw new Error("simulated temporary failure"); } }, 10);
+    const firstAttempt = await processObjectDeletionBatch(failedWorker, { async deleteStoredImage() { throw new Error("simulated temporary failure"); } }, 1);
     assert.deepEqual(firstAttempt, { deleted: 0, failed: 1 });
     const delayedCheck = await runtimePool.connect();
     try { await delayedCheck.query("BEGIN"); await delayedCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const delayed = await delayedCheck.query("SELECT attempts FROM object_storage_deletions WHERE object_key = $1", [retryKey]); assert.equal(delayed.rows[0]?.attempts, 1); await delayedCheck.query("ROLLBACK"); }
     finally { delayedCheck.release(); }
     const makeDue = await runtimePool.connect();
-    try { await makeDue.query("BEGIN"); await makeDue.query("SELECT set_config('app.storage_worker', '1', true)"); await makeDue.query("UPDATE object_storage_deletions SET next_attempt_at = NOW() WHERE object_key = $1", [retryKey]); await makeDue.query("COMMIT"); }
+    try { await makeDue.query("BEGIN"); await makeDue.query("SELECT set_config('app.storage_worker', '1', true)"); await makeDue.query("UPDATE object_storage_deletions SET next_attempt_at = '2002-01-01T00:00:00.000Z' WHERE object_key = $1", [retryKey]); await makeDue.query("COMMIT"); }
     finally { makeDue.release(); }
     const retryWorker = await runtimePool.connect();
-    const secondAttempt = await processObjectDeletionBatch(retryWorker, { async deleteStoredImage() {} }, 10);
+    const secondAttempt = await processObjectDeletionBatch(retryWorker, { async deleteStoredImage() {} }, 1);
     assert.deepEqual(secondAttempt, { deleted: 1, failed: 0 });
 
     const leave = await runtimePool.connect();
@@ -497,8 +567,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     try {
       await transferredAccess.query("BEGIN");
       await setContext(transferredAccess, fixtureUsers[partnerIndex], firstCoupleId, { owner: true });
-      const retained = await transferredAccess.query("SELECT title FROM couple_entries");
-      assert.deepEqual(retained.rows.map((row) => row.title), ["Private A"], "the remaining partner must retain shared data after ownership transfer");
+      const retained = await transferredAccess.query("SELECT title FROM couple_entries ORDER BY title");
+      assert.deepEqual(retained.rows.map((row) => row.title), ["Collection date idea", "Private A"], "the remaining partner must retain shared data after ownership transfer");
       const retainedAlbum = await transferredAccess.query("SELECT id FROM couple_albums WHERE id=$1", [albumFixtures.first]);
       assert.equal(retainedAlbum.rowCount, 1, "the remaining partner retains access to shared albums");
       const departedProfile = await transferredAccess.query("SELECT user_id FROM profiles WHERE user_id = $1", [fixtureUsers[0]]);

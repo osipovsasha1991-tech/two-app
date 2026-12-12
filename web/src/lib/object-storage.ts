@@ -11,6 +11,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import sharp from "sharp";
 import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
 import { assertAllowedStagingObjectKey, assertStagingS3Config } from "@/lib/staging-config-core.mjs";
+import { assertLocalIntegrationAppConfig, LOCAL_INTEGRATION_S3 } from "@/lib/local-integration-config-core.mjs";
 
 export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
 export const MAX_TRIP_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -31,6 +32,8 @@ export interface ObjectStorageAdapter {
 
 export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
   const staging = env.TWO_DEPLOYMENT_ENV === "staging";
+  const localIntegration = env.TWO_DEPLOYMENT_ENV === "local-integration";
+  if (localIntegration) assertLocalIntegrationAppConfig(env);
   const stageConfig = staging ? assertStagingS3Config(env) : null;
   const endpointValue = stageConfig?.endpoint ?? env.S3_ENDPOINT;
   const region = stageConfig?.region ?? env.S3_REGION;
@@ -43,8 +46,11 @@ export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
   }
   let endpoint: URL;
   try { endpoint = new URL(endpointValue); } catch { return null; }
-  if (endpoint.protocol !== "https:" || endpoint.hostname !== "s3.twcstorage.ru" || endpoint.username || endpoint.password ||
-      (endpoint.port !== "" && endpoint.port !== "443") || endpoint.pathname !== "/" || endpoint.search || endpoint.hash || region !== "ru-1") {
+  const localEndpointAllowed = localIntegration && endpoint.origin === LOCAL_INTEGRATION_S3.endpoint && endpoint.pathname === "/";
+  const timewebEndpointAllowed = endpoint.protocol === "https:" && endpoint.hostname === "s3.twcstorage.ru" &&
+      (endpoint.port === "" || endpoint.port === "443") && region === "ru-1";
+  if ((!localEndpointAllowed && !timewebEndpointAllowed) || endpoint.pathname !== "/" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+      (staging && !timewebEndpointAllowed)) {
     if (staging) throw new Error("Staging S3 endpoint or region is not permitted.");
     return null;
   }

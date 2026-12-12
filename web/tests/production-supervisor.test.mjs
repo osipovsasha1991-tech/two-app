@@ -80,7 +80,9 @@ test("worker caller reports only safe timeout and network categories", async () 
       signal.addEventListener("abort", () => reject(new Error(`leaked ${workerSecret}`)), { once: true });
     }),
   });
+  const keepEventLoopAlive = setTimeout(() => {}, 100);
   const timeout = await timeoutRequest();
+  clearTimeout(keepEventLoopAlive);
   assert.deepEqual(timeout, { ok: false, category: "timeout" });
   assert.equal(WORKER_TIMEOUT_MS, 45_000);
 

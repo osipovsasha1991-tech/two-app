@@ -53,7 +53,21 @@ async function extractCaptureDate(exif) {
       translateValues: false,
     });
     const value = tags?.DateTimeOriginal ?? tags?.CreateDate;
-    if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+    if (value instanceof Date && Number.isFinite(value.getTime())) {
+      // EXIF DateTimeOriginal is a wall-clock value. Some exifr/Node combinations
+      // materialize it in the process timezone, so rebuild it from local parts
+      // before applying the file's explicit offset. The result is host-TZ stable.
+      const date = new Date(Date.UTC(
+        value.getFullYear(), value.getMonth(), value.getDate(),
+        value.getHours(), value.getMinutes(), value.getSeconds(), value.getMilliseconds(),
+      ));
+      const offset = typeof tags.OffsetTimeOriginal === "string" ? /^([+-])(\d{2}):(\d{2})$/u.exec(tags.OffsetTimeOriginal) : null;
+      if (offset) {
+        const signedMinutes = (offset[1] === "+" ? 1 : -1) * (Number(offset[2]) * 60 + Number(offset[3]));
+        date.setUTCMinutes(date.getUTCMinutes() - signedMinutes);
+      }
+      return date.toISOString();
+    }
     if (typeof value === "string") {
       const match = /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/u.exec(value.trim());
       if (!match) return null;

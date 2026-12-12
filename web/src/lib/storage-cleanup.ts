@@ -15,7 +15,7 @@ export async function enqueueObjectDeletions(client: PoolClient, keys: string[],
   await client.query(
     `INSERT INTO object_storage_deletions (object_key, next_attempt_at)
      SELECT object_key, NOW() + ($2::integer * INTERVAL '1 second') FROM unnest($1::text[]) AS deletion_keys(object_key)
-     ON CONFLICT (object_key) DO NOTHING`,
+     ON CONFLICT DO NOTHING`,
     [uniqueKeys, delaySeconds]
   );
 }

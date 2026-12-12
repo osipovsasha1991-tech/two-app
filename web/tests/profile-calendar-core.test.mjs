@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildAutomaticCalendarEvents, expandCalendarEvents, getCalendarFieldsAtInstant, isValidDateOnly, isValidIanaTimeZone, normalizeCalendarEvent, zonedLocalDateTimeToIso } from "../src/lib/calendar-core.mjs";
+import { buildAutomaticCalendarEvents, expandCalendarEvents, getCalendarFieldsAtInstant, isValidDateOnly, isValidIanaTimeZone, normalizeCalendarEvent, normalizeDateOnlyValue, zonedLocalDateTimeToIso } from "../src/lib/calendar-core.mjs";
 import { buildProfileUpsert, normalizeProfilePatch } from "../src/lib/profile-data-core.mjs";
 
 test("date-only validation rejects rollover dates and accepts leap days", () => {
@@ -8,6 +8,21 @@ test("date-only validation rejects rollover dates and accepts leap days", () => 
   assert.equal(isValidDateOnly("2025-02-29"), false);
   assert.equal(isValidDateOnly("2025-04-31"), false);
   assert.equal(isValidDateOnly("2025-4-01"), false);
+});
+
+test("PostgreSQL DATE values retain their calendar day and generate annual dates", () => {
+  const parsedDate = new Date(2023, 11, 13);
+  assert.equal(normalizeDateOnlyValue(parsedDate), "2023-12-13");
+  assert.equal(normalizeDateOnlyValue("2023-12-13"), "2023-12-13");
+
+  const events = buildAutomaticCalendarEvents({
+    birthdays: [{ user_id: "birthday-user", display_name: "Имя", birthday: new Date(2000, 11, 12) }],
+    relationshipDates: [{ id: "relationship-date", kind: "relationship_start", event_date: parsedDate, show_in_calendar: true }],
+    children: [],
+  }, "2026-12-01T00:00:00.000Z", "2027-01-15T00:00:00.000Z");
+
+  assert.ok(events.some((event) => event.id === "auto-date-relationship-date-2026-12-13"));
+  assert.ok(events.some((event) => event.id === "auto-birthday-birthday-user-2026-12-12"));
 });
 
 test("profile patch allows only bounded fields and rejects future or invalid birthdays", () => {
@@ -105,6 +120,20 @@ test("recurrence expands in the requested window and omits deleted occurrences",
   assert.deepEqual(events.map((event) => event.occurrenceStart), [
     "2026-12-01T10:00:00.000Z", "2026-12-08T10:00:00.000Z", "2026-12-22T10:00:00.000Z", "2026-12-29T10:00:00.000Z",
   ]);
+});
+
+test("calendar expansion normalizes PostgreSQL Date timestamps before sorting", () => {
+  const [event] = expandCalendarEvents([{
+    id: "postgres-timestamp", title: "Событие из PostgreSQL",
+    startsAt: new Date("2026-12-10T18:00:00.000Z"),
+    endsAt: new Date("2026-12-10T19:00:00.000Z"),
+    recurrence: { frequency: "none", interval: 1 }, exceptions: [], overrides: [],
+  }], "2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z");
+
+  assert.equal(event.startsAt, "2026-12-10T18:00:00.000Z");
+  assert.equal(event.endsAt, "2026-12-10T19:00:00.000Z");
+  assert.equal(event.occurrenceStart, "2026-12-10T18:00:00.000Z");
+  assert.equal(event.occurrenceEnd, "2026-12-10T19:00:00.000Z");
 });
 
 test("a recurring occurrence override changes only the selected instance and follows a moved date into its new window", () => {

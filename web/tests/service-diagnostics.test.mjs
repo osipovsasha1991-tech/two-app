@@ -13,10 +13,12 @@ test("service probe reports bounded PASS latency and never includes probe values
 
 test("service probe aborts timed out work and returns a fixed category", async () => {
   let signal;
+  const keepEventLoopAlive = setTimeout(() => {}, 100);
   const result = await runSafeServiceProbe((_signal) => {
     signal = _signal;
     return new Promise(() => {});
   }, { timeoutMs: 5 });
+  clearTimeout(keepEventLoopAlive);
   assert.equal(result.status, "DEGRADED");
   assert.equal(result.category, "timeout");
   assert.equal(signal.aborted, true);

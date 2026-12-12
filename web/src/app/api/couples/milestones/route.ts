@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
-import { isValidDateOnly } from "@/lib/calendar-core.mjs";
+import { isValidDateOnly, normalizeDateOnlyValue } from "@/lib/calendar-core.mjs";
 
 export const dynamic = "force-dynamic";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -22,7 +22,7 @@ export async function GET() {
       db.query("SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates ORDER BY event_date", []),
       db.query("SELECT id, display_name, birthday, show_in_calendar FROM couple_children ORDER BY birthday", []),
     ]);
-    return NextResponse.json({ dates: dates.rows.map((row) => ({ ...row, eventDate: new Date(row.event_date).toISOString().slice(0, 10), showInCalendar: row.show_in_calendar, showOnHome: row.show_on_home })), children: children.rows.map((row) => ({ ...row, birthday: new Date(row.birthday).toISOString().slice(0, 10), showInCalendar: row.show_in_calendar })) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ dates: dates.rows.map((row) => ({ ...row, eventDate: normalizeDateOnlyValue(row.event_date), showInCalendar: row.show_in_calendar, showOnHome: row.show_on_home })), children: children.rows.map((row) => ({ ...row, birthday: normalizeDateOnlyValue(row.birthday), showInCalendar: row.show_in_calendar })) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     console.error("Relationship milestones could not be loaded.");
     return NextResponse.json({ error: "Не удалось загрузить совместные даты." }, { status: 500, headers: { "Cache-Control": "no-store" } });
