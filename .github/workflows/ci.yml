@@ -1,0 +1,102 @@
+name: TWO CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - staging
+      - codex/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    defaults:
+      run:
+        working-directory: ./web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-postgres-password
+          POSTGRES_DB: two_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d two_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Install local browser binaries
+        run: npx playwright install --with-deps chromium webkit
+      - name: Prepare disposable CI database roles
+        env:
+          PGPASSWORD: ci-only-postgres-password
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "CREATE ROLE two_test_migrator LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'ci-only-migrator-password'"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "CREATE ROLE two_test_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'ci-only-runtime-password'"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "GRANT CREATE ON DATABASE two_test TO two_test_migrator"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE two_test TO two_test_runtime"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "GRANT CREATE ON SCHEMA public TO two_test_migrator"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA public TO two_test_runtime"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "ALTER DEFAULT PRIVILEGES FOR ROLE two_test_migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO two_test_runtime"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d two_test -v ON_ERROR_STOP=1 -c "ALTER DEFAULT PRIVILEGES FOR ROLE two_test_migrator IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO two_test_runtime"
+      - name: Unit and local SMTP integration tests
+        run: npm test
+      - name: TypeScript
+        run: npx tsc --noEmit
+      - name: ESLint
+        run: npm run lint
+      - name: Production build
+        env:
+          TWO_DEPLOYMENT_ENV: local-e2e
+          APP_URL: http://127.0.0.1:39177
+          DB_HOST: 127.0.0.1
+          DB_PORT: "1"
+          DB_NAME: two_build_unavailable
+          DB_USER: two_build_unavailable
+          DB_PASSWORD: ci-only-build-placeholder
+          SMTP_HOST: 127.0.0.1
+          SMTP_PORT: "1"
+          SMTP_USER: two-build-local-sink
+          SMTP_PASSWORD: ci-only-build-placeholder
+          S3_ENDPOINT: https://127.0.0.1:1
+          S3_REGION: local-e2e-disabled
+          S3_BUCKET: two-build-disabled
+          S3_ACCESS_KEY_ID: ci-only-unused
+          S3_SECRET_ACCESS_KEY: ci-only-build-placeholder
+        run: npm run build
+      - name: PostgreSQL migrations and restricted-runtime integration
+        env:
+          TWO_ENABLE_PG_INTEGRATION_TESTS: "1"
+          TWO_TEST_DB_DISPOSABLE: I_UNDERSTAND_THIS_DATABASE_IS_FOR_TESTS_ONLY
+          TWO_TEST_DB_HOST: 127.0.0.1
+          TWO_TEST_DB_PORT: "5432"
+          TWO_TEST_DB_NAME: two_test
+          TWO_TEST_DB_USER: two_test_migrator
+          TWO_TEST_DB_PASSWORD: ci-only-migrator-password
+          TWO_TEST_DB_RUNTIME_USER: two_test_runtime
+          TWO_TEST_DB_RUNTIME_PASSWORD: ci-only-runtime-password
+          TWO_TEST_DB_RUNTIME_ROLE: two_test_runtime
+          TWO_TEST_DB_SSL: "0"
+          TWO_TEST_DB_ALLOWLIST: '[{"host":"127.0.0.1","port":5432,"database":"two_test"}]'
+          PRODUCTION_DB_TARGETS: '[{"host":"production.invalid","port":5432,"database":"production"}]'
+        run: npm run test:integration:postgres
+      - name: Local desktop and mobile browser smoke tests
+        env:
+          TWO_E2E_APP_URL: http://127.0.0.1:39177
+        run: npm run test:e2e

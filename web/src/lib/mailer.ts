@@ -14,7 +14,7 @@ if (!host || !user || !password || !Number.isInteger(port) || port < 1 || port >
   throw new Error(staging ? "Staging SMTP sandbox settings are not configured." : "SMTP settings are not configured.");
 }
 
-const transporter = nodemailer.createTransport({
+const smtpOptions = {
   host,
   port,
   secure: true,
@@ -22,7 +22,23 @@ const transporter = nodemailer.createTransport({
     user,
     pass: password,
   },
-});
+};
+const transporter = nodemailer.createTransport(smtpOptions);
+
+/** Opens a short-lived connection for the protected diagnostics route; it never sends mail. */
+export async function verifyEmailTransport(): Promise<void> {
+  const probe = nodemailer.createTransport({
+    ...smtpOptions,
+    connectionTimeout: 2500,
+    greetingTimeout: 2500,
+    socketTimeout: 2500,
+  });
+  try {
+    await probe.verify();
+  } finally {
+    probe.close();
+  }
+}
 
 export const sendEmail = createMailSender({ transporter, sender: user, staging, recipients: stagingRecipients ?? undefined }) as (options: {
   to: string;

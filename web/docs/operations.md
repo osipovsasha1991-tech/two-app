@@ -19,6 +19,7 @@
 | `WEB_PUSH_CONTACT` | HTTPS URL или mailto контакт VAPID |
 | `NOTIFICATION_WORKER_SECRET` | Отдельный случайный bearer secret не короче 32 байт, только scheduler и server |
 | `NOTIFICATION_SUBSCRIPTION_SECRET` | Base64url-encoded 32-byte key для шифрования push subscriptions и endpoint hashes |
+| `SERVICE_DIAGNOSTICS_SECRET` | Необязательный отдельный bearer secret не короче 32 байт для внутренней read-only диагностики; не переиспользовать cleanup/worker secrets |
 | `TRUST_PROXY_IP_HEADER` | Необязательная настройка; задавать только после проверки, что edge proxy переписывает `X-Real-IP` |
 
 Все переменные выше уже распознаются кодом приложения. Для Timeweb необходимо добавить их в серверную конфигурацию окружения тестового приложения; значения S3 и `STORAGE_CLEANUP_SECRET` сейчас остаются необязательными и требуют отдельного созданного владельцем ресурса. Для PostgreSQL-тестов требуются отдельные `TWO_TEST_DB_*`; для S3-тестов — отдельные `TWO_TEST_S3_*`. Ни одна из тестовых переменных не должна совпадать с рабочими целями.
@@ -38,6 +39,16 @@ RLS применяется к таблицам пользователей, пр�
 `GET /api/notifications` по-прежнему формирует owner-scoped in-app inbox. После миграции `2026120918_notification_web_push.sql` пользователь может отдельно включить Web Push в центре. Endpoint и browser keys шифруются, endpoint lookup хранится как HMAC, таблицы подписок и outbox включают `ENABLE/FORCE ROW LEVEL SECURITY`. Worker не получает глобальный доступ к данным пар: он устанавливает RLS-контекст конкретного владельца для чтения и использует отдельное служебное право только на таблицы своей очереди. Нейтральный payload не раскрывает событие, имя или дату.
 
 Для фоновой доставки задайте все пять `WEB_PUSH_*`, `NOTIFICATION_WORKER_SECRET` и `NOTIFICATION_SUBSCRIPTION_SECRET` в server-side secret store. Внешний доверенный scheduler вызывает `POST https://<APP_URL>/api/internal/notification-delivery` каждую минуту, без тела, с `Authorization: Bearer <NOTIFICATION_WORKER_SECRET>`. Используйте отдельный секрет от `STORAGE_CLEANUP_SECRET`; не храните его в URL/логах/клиентском бандле. Код не запускает scheduler автоматически при build/start. Наличие native cron в конкретном Timeweb тарифе этим изменением не проверено; если его нет, нужен отдельный изолированный cron/service.
+
+## Health, readiness и внутренняя диагностика
+
+`GET /api/health` остаётся liveness endpoint для платформенного health check. Он возвращает HTTP 204 и не открывает соединений с PostgreSQL, S3, SMTP или Web Push.
+
+`GET /api/health/readiness` делает только PostgreSQL `SELECT 1` и отвечает HTTP 204/503 без деталей ошибки. Не заменяйте им текущий Timeweb liveness health check без отдельной настройки платформы.
+
+`POST /api/internal/service-diagnostics` требует отдельный bearer `SERVICE_DIAGNOSTICS_SECRET` и пустое тело. Endpoint выполняет PostgreSQL `SELECT 1`, S3 `HeadBucket` на сконфигурированном bucket и SMTP `verify()` без отправки письма. Ответ ограничен request ID, временем, duration и фиксированными status/category; внутренние адреса, SQLSTATE, provider response, email и секреты не возвращаются. Недоступность DB даёт общий `FAIL`; ошибки optional S3/SMTP — `DEGRADED`.
+
+Supervisor уведомлений и внешний cleanup scheduler работают вне процесса Route Handler, поэтому diagnostics route возвращает для них `SKIP` (либо `NOT_CONFIGURED`, если cleanup secret отсутствует). Проверяйте supervisor по безопасному `tick result=...` журналу, а cleanup — по журналу platform scheduler и итогам его защищённого endpoint. Diagnostics route сама не вызывает workers и не изменяет данные, но открывает соединения с настроенными сервисами; не включайте её в liveness/CI и вызывайте только оператором.
 
 ## Настройка Timeweb S3
 

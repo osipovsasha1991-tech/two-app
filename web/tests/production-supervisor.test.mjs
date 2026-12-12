@@ -8,6 +8,7 @@ import {
   createNotificationWorkerRequest,
   stopChildGracefully,
   validateProductionSchedulerConfig,
+  runProductionSupervisor,
   WORKER_INTERVAL_MS,
   WORKER_TIMEOUT_MS,
 } from "../scripts/production-supervisor.mjs";
@@ -193,6 +194,78 @@ test("SIGTERM is sent first and an unresponsive child is killed after the grace 
   assert.deepEqual(stopped, { forced: true });
 });
 
+test("supervisor waits for health, restarts a crashed Next process once, and exits cleanly on SIGINT", async () => {
+  class FakeChild extends EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    signals = [];
+    constructor(id, events) { super(); this.id = id; this.events = events; }
+    crash() { this.exitCode = 1; this.events.push(`exit-${this.id}`); this.emit("exit", 1, null); }
+    kill(signal) {
+      this.signals.push(signal);
+      queueMicrotask(() => {
+        this.exitCode = 0;
+        this.signalCode = signal;
+        this.events.push(`exit-${this.id}`);
+        this.emit("exit", 0, signal);
+      });
+      return true;
+    }
+  }
+
+  const events = [];
+  const children = [];
+  const invocations = [];
+  const logs = [];
+  const signalSource = new EventEmitter();
+  let healthChecks = 0;
+  let workerCalls = 0;
+  const logger = Object.fromEntries(["info", "warn", "error"].map((level) => [level, (message) => logs.push(String(message))]));
+  const delayImpl = async (ms, _value, options = {}) => {
+    if (options.signal?.aborted) throw new Error("aborted");
+    if (ms >= 10_000) await new Promise((resolve) => setTimeout(resolve, 2));
+  };
+
+  const running = runProductionSupervisor({ port: 3456, secret: workerSecret }, {
+    signalSource,
+    logger,
+    delayImpl,
+    waitForHealthImpl: async () => { healthChecks += 1; return true; },
+    fetchImpl: async (url, options) => {
+      assert.equal(options.method, "POST");
+      workerCalls += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    spawnImpl: (_executable, args, options) => {
+      const child = new FakeChild(children.length + 1, events);
+      children.push(child);
+      events.push(`spawn-${child.id}`);
+      invocations.push({ args, options });
+      if (child.id === 1) setTimeout(() => child.crash(), 15);
+      return child;
+    },
+  });
+
+  const deadline = Date.now() + 1000;
+  while ((children.length < 2 || workerCalls < 2) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(children.length, 2, "the process should restart after the first child exits");
+  assert.ok(workerCalls >= 2, "a worker tick should start only after each healthy server startup");
+  signalSource.emit("SIGINT");
+  await running;
+
+  assert.equal(healthChecks, 2);
+  assert.deepEqual(children[1].signals, ["SIGTERM"]);
+  assert.ok(events.indexOf("exit-1") < events.indexOf("spawn-2"), "the failed child must exit before its port is reused");
+  assert.equal(invocations[0].args[1], "start");
+  assert.equal(invocations[0].args[2], "--hostname");
+  assert.equal(invocations[0].args[3], "0.0.0.0");
+  assert.equal(invocations[0].options.env.NODE_ENV, "production");
+  assert.ok(logs.some((message) => message.includes("shutdown complete")));
+  assert.doesNotMatch(logs.join("\n"), new RegExp(workerSecret));
+});
+
 test("production startup is isolated from build, development and maintenance commands", async () => {
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.scripts["start:production"], "node scripts/production-supervisor.mjs");
@@ -204,7 +277,8 @@ test("production startup is isolated from build, development and maintenance com
   const endpoint = await readFile(new URL("../src/app/api/internal/notification-delivery/route.ts", import.meta.url), "utf8");
   assert.match(source, /127\.0\.0\.1:\$\{port\}\/api\/internal\/notification-delivery/u);
   assert.match(source, /--hostname", "0\.0\.0\.0"/u);
-  assert.match(source, /process\.once\("SIGTERM"/u);
+  assert.match(source, /signalSource\.once\("SIGTERM"/u);
+  assert.match(source, /signalSource\.once\("SIGINT"/u);
   assert.match(endpoint, /createSingleFlight\(runNotificationWorker\)/u);
   assert.match(endpoint, /status: 409/u);
   assert.doesNotMatch(pkg.scripts.build + pkg.scripts.dev + pkg.scripts.maintenance, /production-supervisor/u);

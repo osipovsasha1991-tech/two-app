@@ -1,6 +1,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -67,6 +68,14 @@ function getClient(): S3Client | null {
 
 export function isObjectStorageConfigured(): boolean {
   return Boolean(getObjectStorageConfig());
+}
+
+/** Read-only dependency probe for the protected internal service diagnostics route. */
+export async function verifyObjectStorageAccess(signal?: AbortSignal): Promise<void> {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3) throw new Error("Object storage is not configured.");
+  await s3.send(new HeadBucketCommand({ Bucket: config.bucket }), { abortSignal: signal });
 }
 
 export async function createImageUpload(key: string, contentType: ImageInputType, maxBytes = MAX_IMAGE_BYTES) {

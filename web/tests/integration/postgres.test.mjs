@@ -23,8 +23,18 @@ function parseTargets(name, raw) {
 
 function getTestConfig() {
   if (process.env.TWO_TEST_DB_DISPOSABLE !== confirmDisposable) throw new Error("TWO_TEST_DB_DISPOSABLE must explicitly confirm a disposable test database.");
-  const required = ["TWO_TEST_DB_HOST", "TWO_TEST_DB_PORT", "TWO_TEST_DB_NAME", "TWO_TEST_DB_USER", "TWO_TEST_DB_PASSWORD"];
+  const required = [
+    "TWO_TEST_DB_HOST", "TWO_TEST_DB_PORT", "TWO_TEST_DB_NAME", "TWO_TEST_DB_USER", "TWO_TEST_DB_PASSWORD",
+    "TWO_TEST_DB_RUNTIME_USER", "TWO_TEST_DB_RUNTIME_PASSWORD", "TWO_TEST_DB_RUNTIME_ROLE",
+  ];
   for (const name of required) if (!process.env[name]) throw new Error(`${name} is required when PostgreSQL integration tests are enabled.`);
+  for (const name of ["TWO_TEST_DB_USER", "TWO_TEST_DB_RUNTIME_USER", "TWO_TEST_DB_RUNTIME_ROLE"]) {
+    if (!/^[a-z_][a-z0-9_]{0,62}$/u.test(process.env[name])) throw new Error(`${name} must be a canonical PostgreSQL role name.`);
+  }
+  if (process.env.TWO_TEST_DB_RUNTIME_USER !== process.env.TWO_TEST_DB_RUNTIME_ROLE ||
+      process.env.TWO_TEST_DB_RUNTIME_USER === process.env.TWO_TEST_DB_USER) {
+    throw new Error("The test runtime login must be a separate role from the migration login.");
+  }
   if (!/^[1-9]\d{0,4}$/u.test(process.env.TWO_TEST_DB_PORT) || Number(process.env.TWO_TEST_DB_PORT) > 65535) throw new Error("TWO_TEST_DB_PORT must be a canonical port number.");
   const target = { host: process.env.TWO_TEST_DB_HOST, port: Number(process.env.TWO_TEST_DB_PORT), database: process.env.TWO_TEST_DB_NAME };
   if (target.host !== target.host.trim() || target.database !== target.database.trim()) throw new Error("The test database target cannot contain surrounding whitespace.");
@@ -34,6 +44,11 @@ function getTestConfig() {
   if (!testTargets.some(matches)) throw new Error("The test database is not in TWO_TEST_DB_ALLOWLIST.");
   if (productionTargets.some(matches)) throw new Error("The test database matches a production target.");
   return target;
+}
+
+function quoteRoleName(role) {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/u.test(role)) throw new Error("A test database role name is invalid.");
+  return `"${role}"`;
 }
 
 async function setContext(client, userId, coupleId = "", { owner = false, invitationHash = "", storageWorker = false } = {}) {
@@ -96,6 +111,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
   }
 
   const pool = new Pool({ host: target.host, port: target.port, database: target.database, user: process.env.TWO_TEST_DB_USER, password: process.env.TWO_TEST_DB_PASSWORD, ssl, max: 4, connectionTimeoutMillis: 5000 });
+  let runtimePool;
   const fixtureUsers = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const coupleIds = [randomUUID(), randomUUID()];
   const outboxKeys = [];
@@ -129,8 +145,18 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const entries = await readdir(directory, { withFileTypes: true });
         const versions = sortMigrationFiles(entries.filter((entry) => entry.isFile() && entry.name.endsWith(".sql")).map((entry) => entry.name));
         const migrations = await Promise.all(versions.map(async (version) => ({ version, sql: await readFile(new URL(`../../database/migrations/${version}`, import.meta.url), "utf8") })));
-        const outcomes = await runMigrationQueueOnClient(client, migrations);
-        assert.deepEqual(outcomes.map((item) => item.version), versions, "Every migration must be applied in filename order on a fresh test database.");
+        const previousReleaseLastVersion = "2026120918_notification_web_push.sql";
+        const previousReleaseIndex = versions.indexOf(previousReleaseLastVersion);
+        assert.ok(previousReleaseIndex >= 0, "The known previous release migration must remain in the queue.");
+        const priorRelease = migrations.slice(0, previousReleaseIndex + 1);
+        const priorOutcomes = await runMigrationQueueOnClient(client, priorRelease);
+        assert.deepEqual(priorOutcomes.map((item) => item.status), priorRelease.map(() => "applied"), "The previous release schema must build from the test baseline.");
+        const upgradeOutcomes = await runMigrationQueueOnClient(client, migrations);
+        assert.deepEqual(upgradeOutcomes.map((item) => item.version), versions, "Upgrade must process every migration in filename order.");
+        assert.ok(upgradeOutcomes.slice(0, previousReleaseIndex + 1).every((item) => item.status === "skipped"), "Already registered previous-release versions must be skipped.");
+        assert.ok(upgradeOutcomes.slice(previousReleaseIndex + 1).every((item) => item.status === "applied"), "Only changes after the previous release should be applied.");
+        const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
+        assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
       finally {
         if (lockAcquired) {
@@ -178,6 +204,41 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     assert.equal(linkCheck.rows[0]?.is_unique, true);
     assert.equal(linkCheck.rows[0]?.valid, true);
     assert.match(linkCheck.rows[0]?.predicate ?? "", /link_token_hash is not null/u);
+
+    const runtimeRole = quoteRoleName(process.env.TWO_TEST_DB_RUNTIME_ROLE);
+    const migrationRole = quoteRoleName(process.env.TWO_TEST_DB_USER);
+    await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${runtimeRole}`);
+    await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${runtimeRole}`);
+    await pool.query(`REVOKE ALL ON TABLE schema_migrations FROM ${runtimeRole}`);
+    await pool.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migrationRole} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${runtimeRole}`);
+    await pool.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migrationRole} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${runtimeRole}`);
+    runtimePool = new Pool({
+      host: target.host,
+      port: target.port,
+      database: target.database,
+      user: process.env.TWO_TEST_DB_RUNTIME_USER,
+      password: process.env.TWO_TEST_DB_RUNTIME_PASSWORD,
+      ssl,
+      max: 4,
+      connectionTimeoutMillis: 5000,
+    });
+    const runtimeIdentity = await runtimePool.query(`
+      SELECT current_user,
+             r.rolsuper,
+             r.rolbypassrls,
+             has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_schema,
+             pg_has_role(current_user, $1, 'MEMBER') AS can_assume_migrator,
+             has_table_privilege(current_user, 'public.schema_migrations', 'SELECT') AS can_read_migration_journal,
+             EXISTS (SELECT 1 FROM pg_tables t WHERE t.schemaname='public' AND t.tableowner=current_user) AS owns_tables
+      FROM pg_roles r WHERE r.rolname=current_user
+    `, [process.env.TWO_TEST_DB_USER]);
+    assert.equal(runtimeIdentity.rows[0]?.current_user, process.env.TWO_TEST_DB_RUNTIME_ROLE);
+    assert.equal(runtimeIdentity.rows[0]?.rolsuper, false, "runtime role must not be a superuser");
+    assert.equal(runtimeIdentity.rows[0]?.rolbypassrls, false, "runtime role must not bypass RLS");
+    assert.equal(runtimeIdentity.rows[0]?.can_create_schema, false, "runtime role must not create schema objects");
+    assert.equal(runtimeIdentity.rows[0]?.can_assume_migrator, false, "runtime role must not assume the migration role");
+    assert.equal(runtimeIdentity.rows[0]?.can_read_migration_journal, false, "runtime role must not read the migration ledger");
+    assert.equal(runtimeIdentity.rows[0]?.owns_tables, false, "runtime role must not own application tables");
 
     for (const id of fixtureUsers) await pool.query("INSERT INTO users (id, email, password_hash, email_verified_at) VALUES ($1, $2, 'integration-only', NOW())", [id, `${id}@integration.invalid`]);
     fixtureUsersCreated = true;
@@ -227,13 +288,13 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     } finally { setup.release(); }
 
     const joined = await Promise.all([
-      joinUsingInvite(pool, fixtureUsers[1], competingInvites[0]),
-      joinUsingInvite(pool, fixtureUsers[2], competingInvites[1]),
+      joinUsingInvite(runtimePool, fixtureUsers[1], competingInvites[0]),
+      joinUsingInvite(runtimePool, fixtureUsers[2], competingInvites[1]),
     ]);
     assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
     const partnerIndex = joined[0] ? 1 : 2;
     for (let index = 0; index < fixtureUsers.length; index += 1) {
-      const profile = await pool.connect();
+      const profile = await runtimePool.connect();
       let destroy = false;
       try {
         await profile.query("BEGIN");
@@ -246,10 +307,16 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       finally { profile.release(destroy); }
     }
 
-    const verify = await pool.connect();
+    const verify = await runtimePool.connect();
     try {
       await verify.query("BEGIN");
       await setContext(verify, fixtureUsers[0], firstCoupleId, { owner: true });
+      const savedPhotoId = randomUUID();
+      const savedPhotoKey = `couples/${firstCoupleId}/${randomUUID()}`;
+      await verify.query(`INSERT INTO couple_photos (id, couple_id, object_key, content_type, byte_size, visibility, owner_user_id, created_by)
+        VALUES ($1, $2, $3, 'image/jpeg', 123, 'shared', $4, $4)`, [savedPhotoId, firstCoupleId, savedPhotoKey, fixtureUsers[0]]);
+      const savedPhoto = await verify.query("SELECT object_key, visibility FROM couple_photos WHERE id=$1", [savedPhotoId]);
+      assert.deepEqual(savedPhoto.rows, [{ object_key: savedPhotoKey, visibility: "shared" }], "restricted runtime role can persist and read photo metadata");
       const own = await verify.query("SELECT title FROM couple_entries ORDER BY title");
       assert.deepEqual(own.rows.map((row) => row.title), ["Collection date idea", "Private A"]);
       const linkedCollection = await verify.query("SELECT collection_category, calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
@@ -263,7 +330,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       const detachedCollection = await verify.query("SELECT calendar_event_id FROM couple_entries WHERE id=$1", [collectionFixtures.entry]);
       assert.equal(detachedCollection.rows[0]?.calendar_event_id, null, "deleting a linked event safely detaches the collection item");
       const ownPhotos = await verify.query("SELECT object_key FROM couple_photos");
-      assert.equal(ownPhotos.rowCount, 3, "shared and owner-private photos remain visible to their owner");
+      assert.equal(ownPhotos.rowCount, 4, "shared and owner-private photos remain visible to their owner, including the runtime-write probe");
       const ownAlbums = await verify.query("SELECT id, title FROM couple_albums ORDER BY title");
       assert.deepEqual(ownAlbums.rows, [{ id: albumFixtures.first, title: "Album A" }, { id: memoriesFixtures.privateAlbum, title: "Personal A" }]);
       const ownerPrivateLink = await verify.query("SELECT photo_id FROM couple_album_photos WHERE album_id=$1", [memoriesFixtures.privateAlbum]);
@@ -312,7 +379,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await verify.query("ROLLBACK");
     } finally { verify.release(); }
 
-    const birthdaySharing = await pool.connect();
+    const birthdaySharing = await runtimePool.connect();
     let birthdaySharingDestroy = false;
     try {
       await birthdaySharing.query("BEGIN");
@@ -321,7 +388,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await birthdaySharing.query("COMMIT");
     } catch (error) { try { await birthdaySharing.query("ROLLBACK"); } catch { birthdaySharingDestroy = true; } throw error; }
     finally { birthdaySharing.release(birthdaySharingDestroy); }
-    const sharedBirthday = await pool.connect();
+    const sharedBirthday = await runtimePool.connect();
     try {
       await sharedBirthday.query("BEGIN");
       await setContext(sharedBirthday, fixtureUsers[0], firstCoupleId, { owner: true });
@@ -333,7 +400,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await sharedBirthday.query("ROLLBACK");
     } finally { sharedBirthday.release(); }
 
-    const partnerCalendar = await pool.connect();
+    const partnerCalendar = await runtimePool.connect();
     try {
       await partnerCalendar.query("BEGIN");
       await setContext(partnerCalendar, fixtureUsers[partnerIndex], firstCoupleId);
@@ -348,7 +415,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await partnerCalendar.query("ROLLBACK");
     } finally { partnerCalendar.release(); }
 
-    const outsiderCalendar = await pool.connect();
+    const outsiderCalendar = await runtimePool.connect();
     try {
       await outsiderCalendar.query("BEGIN");
       await setContext(outsiderCalendar, fixtureUsers[2]);
@@ -359,25 +426,25 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
 
     const outboxKey = `couples/${firstCoupleId}/${randomUUID()}`;
     outboxKeys.push(outboxKey);
-    const enqueue = await pool.connect();
+    const enqueue = await runtimePool.connect();
     try {
       await enqueue.query("BEGIN");
       await setContext(enqueue, fixtureUsers[0], firstCoupleId, { owner: true });
       await enqueue.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [outboxKey]);
       await enqueue.query("COMMIT");
     } finally { enqueue.release(); }
-    const worker = await pool.connect();
+    const worker = await runtimePool.connect();
     const deletedKeys = [];
     const deletionResult = await processObjectDeletionBatch(worker, { async deleteStoredImage(key) { deletedKeys.push(key); } }, 10);
     assert.deepEqual(deletionResult, { deleted: 1, failed: 0 });
     assert.deepEqual(deletedKeys, [outboxKey]);
-    const outboxCheck = await pool.connect();
+    const outboxCheck = await runtimePool.connect();
     try { await outboxCheck.query("BEGIN"); await outboxCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const outboxLeft = await outboxCheck.query("SELECT count(*)::int AS count FROM object_storage_deletions WHERE object_key = $1", [outboxKey]); assert.equal(outboxLeft.rows[0].count, 0); await outboxCheck.query("ROLLBACK"); }
     finally { outboxCheck.release(); }
 
     const wishlistImageKey = `wishlists/${fixtureUsers[0]}/${randomUUID()}`;
     outboxKeys.push(wishlistImageKey);
-    const wishlistSetup = await pool.connect();
+    const wishlistSetup = await runtimePool.connect();
     let wishlistSetupDestroy = false;
     try {
       await wishlistSetup.query("BEGIN");
@@ -387,7 +454,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await wishlistSetup.query("COMMIT");
     } catch (error) { try { await wishlistSetup.query("ROLLBACK"); } catch { wishlistSetupDestroy = true; } throw error; }
     finally { wishlistSetup.release(wishlistSetupDestroy); }
-    const wishlistWorker = await pool.connect();
+    const wishlistWorker = await runtimePool.connect();
     const wishlistDeletedKeys = [];
     const wishlistDeletion = await processObjectDeletionBatch(wishlistWorker, { async deleteStoredImage(key) { wishlistDeletedKeys.push(key); } }, 10);
     assert.deepEqual(wishlistDeletion, { deleted: 1, failed: 0 });
@@ -395,27 +462,27 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
 
     const retryKey = `couples/${firstCoupleId}/${randomUUID()}`;
     outboxKeys.push(retryKey);
-    const retryInsert = await pool.connect();
+    const retryInsert = await runtimePool.connect();
     try {
       await retryInsert.query("BEGIN");
       await setContext(retryInsert, fixtureUsers[0], firstCoupleId, { owner: true });
       await retryInsert.query("INSERT INTO object_storage_deletions (object_key) VALUES ($1)", [retryKey]);
       await retryInsert.query("COMMIT");
     } finally { retryInsert.release(); }
-    const failedWorker = await pool.connect();
+    const failedWorker = await runtimePool.connect();
     const firstAttempt = await processObjectDeletionBatch(failedWorker, { async deleteStoredImage() { throw new Error("simulated temporary failure"); } }, 10);
     assert.deepEqual(firstAttempt, { deleted: 0, failed: 1 });
-    const delayedCheck = await pool.connect();
+    const delayedCheck = await runtimePool.connect();
     try { await delayedCheck.query("BEGIN"); await delayedCheck.query("SELECT set_config('app.storage_worker', '1', true)"); const delayed = await delayedCheck.query("SELECT attempts FROM object_storage_deletions WHERE object_key = $1", [retryKey]); assert.equal(delayed.rows[0]?.attempts, 1); await delayedCheck.query("ROLLBACK"); }
     finally { delayedCheck.release(); }
-    const makeDue = await pool.connect();
+    const makeDue = await runtimePool.connect();
     try { await makeDue.query("BEGIN"); await makeDue.query("SELECT set_config('app.storage_worker', '1', true)"); await makeDue.query("UPDATE object_storage_deletions SET next_attempt_at = NOW() WHERE object_key = $1", [retryKey]); await makeDue.query("COMMIT"); }
     finally { makeDue.release(); }
-    const retryWorker = await pool.connect();
+    const retryWorker = await runtimePool.connect();
     const secondAttempt = await processObjectDeletionBatch(retryWorker, { async deleteStoredImage() {} }, 10);
     assert.deepEqual(secondAttempt, { deleted: 1, failed: 0 });
 
-    const leave = await pool.connect();
+    const leave = await runtimePool.connect();
     try {
       await leave.query("BEGIN");
       await setContext(leave, fixtureUsers[0], firstCoupleId, { owner: true });
@@ -426,7 +493,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await leave.query("COMMIT");
       firstCoupleOwnerIndex = partnerIndex;
     } finally { leave.release(); }
-    const transferredAccess = await pool.connect();
+    const transferredAccess = await runtimePool.connect();
     try {
       await transferredAccess.query("BEGIN");
       await setContext(transferredAccess, fixtureUsers[partnerIndex], firstCoupleId, { owner: true });
@@ -439,7 +506,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await transferredAccess.query("ROLLBACK");
     } finally { transferredAccess.release(); }
 
-    const soloDelete = await pool.connect();
+    const soloDelete = await runtimePool.connect();
     try {
       await soloDelete.query("BEGIN");
       await setContext(soloDelete, fixtureUsers[3], coupleIds[1], { owner: true });
@@ -451,7 +518,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await soloDelete.query("DELETE FROM couples WHERE id = $1", [coupleIds[1]]);
       await soloDelete.query("COMMIT");
     } finally { soloDelete.release(); }
-    const verifyDeleted = await pool.connect();
+    const verifyDeleted = await runtimePool.connect();
     try {
       await verifyDeleted.query("BEGIN");
       await setContext(verifyDeleted, fixtureUsers[3], coupleIds[1], { owner: true });
@@ -477,6 +544,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [fixtureUsers]);
       }
     } finally {
+      await runtimePool?.end();
       await pool.end();
     }
   }

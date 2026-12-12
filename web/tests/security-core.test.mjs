@@ -444,6 +444,10 @@ test("PWA metadata describes the Russian app and hides private pages from search
   const config = await readFile(new URL("../next.config.ts", import.meta.url), "utf8");
   assert.match(config, /Content-Security-Policy/);
   assert.match(config, /Strict-Transport-Security/);
+  const { shouldUpgradeInsecureRequests } = await import("../src/lib/security-headers-core.mjs");
+  assert.equal(shouldUpgradeInsecureRequests("https://stage.only-two.ru"), true);
+  assert.equal(shouldUpgradeInsecureRequests("http://127.0.0.1:39177"), false);
+  assert.equal(shouldUpgradeInsecureRequests("not a url"), true);
   for (const route of ["../src/app/auth/layout.tsx", "../src/app/setup/layout.tsx", "../src/app/space/layout.tsx", "../src/app/join/[token]/layout.tsx"]) {
     const source = await readFile(new URL(route, import.meta.url), "utf8");
     assert.match(source, /index: false/);

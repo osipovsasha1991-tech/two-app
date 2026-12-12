@@ -10,9 +10,11 @@
     "maintenance": "node scripts/maintenance.mjs",
     "lint": "eslint",
     "test": "node --test tests/*.test.mjs tests/integration/*.test.mjs",
+    "test:unit": "node --test tests/*.test.mjs",
     "test:integration": "node --test tests/integration/*.test.mjs",
     "test:integration:postgres": "node --test tests/integration/postgres.test.mjs",
     "test:integration:s3": "node --test tests/integration/s3.test.mjs",
+    "test:integration:smtp": "node --test tests/integration/smtp.test.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:migrate:production-once": "node scripts/migrate.mjs --production-once",
     "db:migrate:production": "node scripts/migrate.mjs --production-all",
@@ -28,7 +30,10 @@
     "db:staging:rls": "node scripts/staging-db.mjs rls",
     "staging:preflight": "node scripts/staging-preflight.mjs",
     "storage:staging:isolation": "node scripts/staging-s3-preflight.mjs isolation",
-    "storage:staging:preflight": "node scripts/staging-s3-preflight.mjs"
+    "storage:staging:preflight": "node scripts/staging-s3-preflight.mjs",
+    "test:e2e": "playwright test --config playwright.config.ts",
+    "test:e2e:install": "playwright install chromium webkit",
+    "release:gate": "node scripts/release-gate.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1186.0",
@@ -48,6 +53,7 @@
     "web-push": "^4.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/nodemailer": "^8.0.2",

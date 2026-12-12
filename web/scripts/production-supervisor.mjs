@@ -227,13 +227,13 @@ async function waitForHealth(port, childExited, fetchImpl = fetch, shutdownSigna
   return false;
 }
 
-function safeLogWorkerResult(result) {
+function safeLogWorkerResult(result, logger = console) {
   if (result.ok) {
-    console.info("[notification-scheduler] tick result=PASS status=200");
+    logger.info("[notification-scheduler] tick result=PASS status=200");
     return;
   }
   const status = result.status ? ` status=${result.status}` : "";
-  console.warn(`[notification-scheduler] tick result=FAIL category=${result.category}${status}`);
+  logger.warn(`[notification-scheduler] tick result=FAIL category=${result.category}${status}`);
 }
 
 function nextCliPath() {
@@ -241,7 +241,14 @@ function nextCliPath() {
   return path.join(here, "..", "node_modules", "next", "dist", "bin", "next");
 }
 
-async function runProductionSupervisor(config) {
+export async function runProductionSupervisor(config, {
+  spawnImpl = spawn,
+  fetchImpl = fetch,
+  waitForHealthImpl = waitForHealth,
+  delayImpl = delay,
+  signalSource = process,
+  logger = console,
+} = {}) {
   let stopping = false;
   let currentChild = null;
   let currentScheduler = null;
@@ -252,64 +259,64 @@ async function runProductionSupervisor(config) {
     if (shutdownPromise) return shutdownPromise;
     stopping = true;
     shutdownController.abort();
-    console.info(`[notification-supervisor] received ${signal}; stopping scheduler and Next.js.`);
+    logger.info(`[notification-supervisor] received ${signal}; stopping scheduler and Next.js.`);
     const schedulerStopped = currentScheduler?.stop() ?? Promise.resolve();
     shutdownPromise = (async () => {
-      if (currentChild) await stopChildGracefully(currentChild);
-      await Promise.race([schedulerStopped, delay(5000)]);
-      console.info("[notification-supervisor] shutdown complete.");
+      if (currentChild) await stopChildGracefully(currentChild, { wait: delayImpl });
+      await Promise.race([schedulerStopped, delayImpl(5000)]);
+      logger.info("[notification-supervisor] shutdown complete.");
     })();
     return shutdownPromise;
   };
 
   const onSigterm = () => { void requestShutdown("SIGTERM"); };
   const onSigint = () => { void requestShutdown("SIGINT"); };
-  process.once("SIGTERM", onSigterm);
-  process.once("SIGINT", onSigint);
+  signalSource.once("SIGTERM", onSigterm);
+  signalSource.once("SIGINT", onSigint);
 
   let restartDelay = 1000;
   let healthyAt = 0;
   try {
-    console.info("[notification-supervisor] configuration accepted; credentials suppressed.");
+    logger.info("[notification-supervisor] configuration accepted; credentials suppressed.");
     while (!stopping) {
       let child;
       try {
-        child = spawn(process.execPath, [nextCliPath(), "start", "--hostname", "0.0.0.0", "--port", String(config.port)], {
+        child = spawnImpl(process.execPath, [nextCliPath(), "start", "--hostname", "0.0.0.0", "--port", String(config.port)], {
           cwd: process.cwd(),
           env: { ...process.env, NODE_ENV: "production" },
           stdio: "inherit",
         });
       } catch {
-        console.error("[notification-supervisor] Next.js process could not be started.");
-        try { await delay(restartDelay, undefined, { signal: shutdownController.signal }); } catch { /* Shutting down. */ }
+        logger.error("[notification-supervisor] Next.js process could not be started.");
+        try { await delayImpl(restartDelay, undefined, { signal: shutdownController.signal }); } catch { /* Shutting down. */ }
         restartDelay = Math.min(restartDelay * 2, 30_000);
         continue;
       }
       currentChild = child;
       const exited = childExitPromise(child);
       const ready = await Promise.race([
-        waitForHealth(config.port, () => stopping, fetch, shutdownController.signal),
+        waitForHealthImpl(config.port, () => stopping, fetchImpl, shutdownController.signal),
         exited.then(() => false),
       ]);
       if (stopping) break;
       if (ready) {
         healthyAt = Date.now();
-        console.info("[notification-supervisor] Next.js health check passed.");
+        logger.info("[notification-supervisor] Next.js health check passed.");
         currentScheduler = createNonOverlappingScheduler({
-          runOnce: createNotificationWorkerRequest({ port: config.port, secret: config.secret }),
-          onResult: safeLogWorkerResult,
+          runOnce: createNotificationWorkerRequest({ port: config.port, secret: config.secret, fetchImpl }),
+          onResult: (result) => safeLogWorkerResult(result, logger),
         });
         currentScheduler.start();
       } else {
-        console.error("[notification-supervisor] Next.js did not become healthy; restarting it.");
-        await stopChildGracefully(child);
+        logger.error("[notification-supervisor] Next.js did not become healthy; restarting it.");
+        await stopChildGracefully(child, { wait: delayImpl });
       }
 
       const result = await exited;
       if (currentScheduler) {
         const scheduler = currentScheduler;
         currentScheduler = null;
-        await Promise.race([scheduler.stop(), delay(5000)]);
+        await Promise.race([scheduler.stop(), delayImpl(5000)]);
       }
       currentChild = null;
       if (stopping) break;
@@ -317,17 +324,17 @@ async function runProductionSupervisor(config) {
       healthyAt = 0;
       const signal = typeof result.signal === "string" && /^[A-Z0-9]+$/u.test(result.signal) ? result.signal : "none";
       const code = Number.isInteger(result.code) ? result.code : "unknown";
-      console.error(`[notification-supervisor] Next.js exited code=${code} signal=${signal}; restarting.`);
-      try { await delay(restartDelay, undefined, { signal: shutdownController.signal }); } catch { /* Shutting down. */ }
+      logger.error(`[notification-supervisor] Next.js exited code=${code} signal=${signal}; restarting.`);
+      try { await delayImpl(restartDelay, undefined, { signal: shutdownController.signal }); } catch { /* Shutting down. */ }
       restartDelay = Math.min(restartDelay * 2, 30_000);
     }
   } finally {
-    process.removeListener("SIGTERM", onSigterm);
-    process.removeListener("SIGINT", onSigint);
+    signalSource.removeListener("SIGTERM", onSigterm);
+    signalSource.removeListener("SIGINT", onSigint);
     if (shutdownPromise) await shutdownPromise;
     else {
-      if (currentScheduler) await Promise.race([currentScheduler.stop(), delay(5000)]);
-      if (currentChild) await stopChildGracefully(currentChild);
+      if (currentScheduler) await Promise.race([currentScheduler.stop(), delayImpl(5000)]);
+      if (currentChild) await stopChildGracefully(currentChild, { wait: delayImpl });
     }
   }
 }

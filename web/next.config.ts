@@ -1,5 +1,6 @@
 
 import type { NextConfig } from "next";
+import { shouldUpgradeInsecureRequests } from "./src/lib/security-headers-core.mjs";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["libheif-js", "exifr"],
@@ -20,9 +21,10 @@ const nextConfig: NextConfig = {
     ];
     if (process.env.NODE_ENV === "production") {
       securityHeaders.push({ key: "Strict-Transport-Security", value: "max-age=31536000" });
+      const upgradeInsecureRequests = shouldUpgradeInsecureRequests(process.env.APP_URL);
       securityHeaders.push({
         key: "Content-Security-Policy",
-        value: "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' https://s3.twcstorage.ru data: blob:; font-src 'self' data:; connect-src 'self' https://s3.twcstorage.ru; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; upgrade-insecure-requests",
+        value: `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' https://s3.twcstorage.ru data: blob:; font-src 'self' data:; connect-src 'self' https://s3.twcstorage.ru; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'${upgradeInsecureRequests ? "; upgrade-insecure-requests" : ""}`,
       });
     }
     return [
