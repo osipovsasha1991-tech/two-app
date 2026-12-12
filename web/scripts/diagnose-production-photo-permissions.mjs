@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 import pg from "pg";
 
 const { Pool } = pg;
+const LOCAL_DIAGNOSTIC_TARGET = Object.freeze({ host: "postgres", port: 5432, database: "two_local_test" });
+const LOCAL_DIAGNOSTIC_CONFIRMATION = "I_UNDERSTAND_THIS_IS_LOCAL_ONLY";
 const TABLES = [
   "sessions", "users", "couples", "couple_members", "profiles", "relationship_dates", "couple_children",
   "calendar_events", "calendar_event_exceptions", "couple_entries", "couple_trips", "couple_finance_expenses",
@@ -155,8 +157,8 @@ const POLICY_EXPECTATIONS = [
   { table: "couple_entries", commands: ["SELECT"], user: true, couple: true },
   { table: "couple_trips", commands: ["SELECT"], user: true, couple: true },
   { table: "couple_finance_expenses", commands: ["SELECT"], user: true, couple: true },
-  { table: "wishlist_items", commands: ["SELECT"], user: true, couple: true },
-  { table: "user_preferences", commands: ["SELECT"], user: true, couple: true },
+  { table: "wishlist_items", commands: ["SELECT"], user: true, couple: true, ownerField: "owner_user_id" },
+  { table: "user_preferences", commands: ["SELECT"], user: true, couple: true, ownerField: "user_id" },
   { table: "user_notification_settings", commands: ["SELECT", "INSERT", "UPDATE"], user: true },
   { table: "user_notifications", commands: ["SELECT", "INSERT", "UPDATE"], user: true },
 ];
@@ -224,6 +226,32 @@ function assertProductionReadOnlyTarget(env) {
   return actual;
 }
 
+/** Local integration-only mode for exercising the same read-only catalog checks without production access. */
+export function assertLocalReadOnlyTarget(env) {
+  if (env.TWO_LOCAL_READONLY_DIAGNOSTIC !== "1" || env.TWO_LOCAL_DIAGNOSTIC_CONFIRM !== LOCAL_DIAGNOSTIC_CONFIRMATION ||
+      env.TWO_DEPLOYMENT_ENV !== "local-integration" || env.TWO_LOCAL_INTEGRATION_EXECUTION !== "container" ||
+      env.TWO_LOCAL_INTEGRATION_CONFIRM !== LOCAL_DIAGNOSTIC_CONFIRMATION || env.NODE_ENV !== "test" ||
+      env.APP_URL !== "https://two.test:13443" || env.DATABASE_URL ||
+      env.DB_HOST !== LOCAL_DIAGNOSTIC_TARGET.host || String(env.DB_PORT) !== String(LOCAL_DIAGNOSTIC_TARGET.port) ||
+      env.DB_NAME !== LOCAL_DIAGNOSTIC_TARGET.database || env.DB_USER !== "two_test_runtime" ||
+      env.DB_SSL_MODE !== "verify-full" || env.TWO_LOCAL_PG_CA_FILE !== "/run/postgres-public-ca/ca.crt" ||
+      !env.DB_PASSWORD) {
+    throw new Error("local read-only diagnostic guard rejected environment");
+  }
+  const allowed = parseTargets(env.TWO_TEST_DB_ALLOWLIST, "TWO_TEST_DB_ALLOWLIST");
+  if (!allowed.some((candidate) => sameTarget(candidate, LOCAL_DIAGNOSTIC_TARGET))) {
+    throw new Error("local read-only diagnostic target is not in the fixed test allowlist");
+  }
+  const production = parseTargets(env.PRODUCTION_DB_TARGETS, "PRODUCTION_DB_TARGETS");
+  if (production.some((candidate) => sameTarget(candidate, LOCAL_DIAGNOSTIC_TARGET))) {
+    throw new Error("local read-only diagnostic target overlaps the production denylist");
+  }
+  for (const name of ["ALLOW_PRODUCTION_READONLY_PREFLIGHT", "ALLOW_PRODUCTION_MIGRATIONS", "ALLOW_PRODUCTION_MIGRATION_ONCE"]) {
+    if (env[name]) throw new Error("production operation flag is forbidden in local diagnostic mode");
+  }
+  return { ...LOCAL_DIAGNOSTIC_TARGET, caPath: env.TWO_LOCAL_PG_CA_FILE };
+}
+
 export function permissionResult(requirement, relation) {
   if (!relation) return { ok: false, missing: "relation" };
   if (requirement.operation === "FUNCTION") return { ok: relation.execute === true, missing: relation.execute === true ? "" : "EXECUTE" };
@@ -254,7 +282,18 @@ export function unsafePermissivePolicies(policies, expected, command, runtimeRol
     (policy.cmd === "ALL" || policy.cmd === command));
   const restrictiveGuard = policies.some((policy) =>
     policy.permissive === "RESTRICTIVE" && policyMatches(policy, expected, command, runtimeRole));
-  return restrictiveGuard ? [] : applicable.filter((policy) => !policyMatches(policy, expected, command, runtimeRole));
+  return restrictiveGuard ? [] : applicable.filter((policy) =>
+    !policyMatches(policy, expected, command, runtimeRole) && !ownerOnlySelectPolicy(policy, expected, command));
+}
+
+function ownerOnlySelectPolicy(policy, expected, command) {
+  if (command !== "SELECT" || !expected.ownerField || (policy.cmd !== "ALL" && policy.cmd !== "SELECT")) return false;
+  const expression = String(policy.qual ?? "").toLowerCase()
+    .replace(/::text\b/gu, "")
+    .replace(/[()]/gu, " ")
+    .replace(/\s+/gu, " ");
+  return !/\bor\b/u.test(expression) &&
+    new RegExp(`\\b${expected.ownerField}\\s*=\\s*nullif\\s+current_setting\\s+'app\\.user_id'`, "u").test(expression);
 }
 
 function relationReferences(source, fallbackSchema = "public") {
@@ -286,22 +325,24 @@ function diagnosticCode(error) {
 
 async function main() {
   const requestId = randomUUID();
+  const localMode = process.env.TWO_LOCAL_READONLY_DIAGNOSTIC === "1";
   let target;
-  try { target = assertProductionReadOnlyTarget(process.env); }
+  try { target = localMode ? assertLocalReadOnlyTarget(process.env) : assertProductionReadOnlyTarget(process.env); }
   catch (error) {
     const message = error instanceof Error && /^[a-z0-9_ .()-]{1,120}$/u.test(error.message) ? error.message : "guard rejected target";
-    safeLine("Production target guard", `REJECTED (${message})`);
+    safeLine(localMode ? "Local target guard" : "Production target guard", `REJECTED (${message})`);
     process.exitCode = 2;
     return;
   }
-  safeLine("Production target guard", "ACCEPTED; database=default_db; host and connection details suppressed");
+  safeLine(localMode ? "Local target guard" : "Production target guard", `ACCEPTED; database=${target.database}; host and connection details suppressed`);
   if (!process.env.DB_USER || !process.env.DB_PASSWORD) {
     safeLine("Configuration", "FAIL runtime credentials are unavailable"); process.exitCode = 2; return;
   }
 
   let ca;
-  try { ca = readFileSync(path.join(process.cwd(), "certs", "root.crt"), "utf8"); }
-  catch { safeLine("TLS CA", "FAIL certs/root.crt is not readable"); process.exitCode = 2; return; }
+  const caPath = target.caPath ?? path.join(process.cwd(), "certs", "root.crt");
+  try { ca = readFileSync(caPath, "utf8"); }
+  catch { safeLine("TLS CA", `FAIL ${localMode ? "local PostgreSQL CA" : "certs/root.crt"} is not readable`); process.exitCode = 2; return; }
 
   const pool = new Pool({
     host: target.host, port: target.port, database: target.database,
@@ -329,8 +370,8 @@ async function main() {
 
     const identity = await run("target_identity", "SELECT current_database() AS database, current_user AS role, current_setting('search_path') AS search_path");
     const current = identity.rows[0];
-    if (current?.database !== "default_db") throw new Error("connected database identity mismatch");
-    safeLine("Connection", `PASS database=default_db role=${current.role}; SQL statement timeout=5000ms`);
+    if (current?.database !== target.database) throw new Error("connected database identity mismatch");
+    safeLine("Connection", `PASS database=${target.database} role=${current.role}; SQL statement timeout=5000ms`);
     const searchPath = String(current.search_path ?? "");
     if (!/(^|,\s*)public(\s*,|$)/u.test(searchPath.replaceAll('"', ""))) fail("application search_path", "public schema is not present; unqualified application SQL may resolve differently");
     else safeLine("Application schema", "PASS public is present in effective search_path");
@@ -402,7 +443,7 @@ async function main() {
       }
     }
 
-    const advisory = await run("advisory_lock_execute", `SELECT has_function_privilege(current_user, 'pg_catalog.pg_advisory_xact_lock(integer)', 'EXECUTE') AS can_execute`);
+    const advisory = await run("advisory_lock_execute", `SELECT has_function_privilege(current_user, 'pg_catalog.pg_advisory_xact_lock(bigint)', 'EXECUTE') AS can_execute`);
     if (advisory.rows[0]?.can_execute !== true) fail("query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(integer) operation=EXECUTE");
     else safeLine("PASS query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(integer) operation=EXECUTE");
     const hashtext = await run("advisory_hashtext_execute", `SELECT has_function_privilege(current_user, 'pg_catalog.hashtext(text)', 'EXECUTE') AS can_execute`);
@@ -419,7 +460,7 @@ async function main() {
       else fail("query=rate_limit.atomic_hit", "object=digest(text,text) operation=EXECUTE or function is missing");
     } else safeLine("PASS query=rate_limit.atomic_hit", `object=${digest.rows.filter((row) => row.schema_usage && row.can_execute).map((row) => `${row.nspname}.digest(text,text)`).join(",")}; operation=USAGE+EXECUTE`);
 
-    const policiesResult = await run("rls_policies", `SELECT tablename, policyname, permissive, roles, cmd, qual, with_check
+    const policiesResult = await run("rls_policies", `SELECT tablename, policyname, permissive, roles::text[] AS roles, cmd, qual, with_check
       FROM pg_policies WHERE schemaname='public' AND tablename=ANY($1::text[]) ORDER BY tablename,policyname`, [POLICY_EXPECTATIONS.map((item) => item.table)]);
     const policies = policiesResult.rows;
     for (const expected of POLICY_EXPECTATIONS) {

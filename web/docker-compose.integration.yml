@@ -73,7 +73,7 @@ services:
       - mailpit-data:/data
     ports:
       - "127.0.0.1:18025:8025"
-    networks: [two-integration]
+    networks: [two-integration, two-host-access]
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8025/api/v1/info"]
       interval: 5s
@@ -112,6 +112,7 @@ services:
         aliases:
           - two.test
           - s3.two.test
+      two-host-access: {}
     healthcheck:
       test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
       interval: 10s
@@ -177,7 +178,7 @@ services:
       - caddy-public-ca:/run/caddy-ca:ro
     ports:
       - "127.0.0.1:13000:3000"
-    networks: [two-integration]
+    networks: [two-integration, two-host-access]
     depends_on:
       postgres:
         condition: service_healthy
@@ -308,6 +309,9 @@ networks:
   two-integration:
     name: two332-integration-network
     internal: true
+  two-host-access:
+    name: two332-host-access-network
+    driver: bridge
 
 volumes:
   postgres-data:

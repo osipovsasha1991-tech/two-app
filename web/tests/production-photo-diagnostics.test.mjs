@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { permissionResult, policyMatches, unsafePermissivePolicies } from "../scripts/diagnose-production-photo-permissions.mjs";
+import { assertLocalReadOnlyTarget, permissionResult, policyMatches, unsafePermissivePolicies } from "../scripts/diagnose-production-photo-permissions.mjs";
 
 const script = await readFile(new URL("../scripts/diagnose-production-photo-permissions.mjs", import.meta.url), "utf8");
 const notifications = await readFile(new URL("../src/app/api/notifications/route.ts", import.meta.url), "utf8");
@@ -25,10 +25,41 @@ test("production permission diagnostic is self-contained and guards the exact ta
   assert.match(script, /connectionTimeoutMillis: 10000/u);
 });
 
+test("local diagnostic admits only the confirmed disposable container database and rejects production overlap", () => {
+  const env = {
+    TWO_LOCAL_READONLY_DIAGNOSTIC: "1",
+    TWO_LOCAL_DIAGNOSTIC_CONFIRM: "I_UNDERSTAND_THIS_IS_LOCAL_ONLY",
+    TWO_DEPLOYMENT_ENV: "local-integration",
+    TWO_LOCAL_INTEGRATION_EXECUTION: "container",
+    TWO_LOCAL_INTEGRATION_CONFIRM: "I_UNDERSTAND_THIS_IS_LOCAL_ONLY",
+    NODE_ENV: "test",
+    APP_URL: "https://two.test:13443",
+    DB_HOST: "postgres",
+    DB_PORT: "5432",
+    DB_NAME: "two_local_test",
+    DB_USER: "two_test_runtime",
+    DB_PASSWORD: "synthetic-local-only-password",
+    DB_SSL_MODE: "verify-full",
+    TWO_LOCAL_PG_CA_FILE: "/run/postgres-public-ca/ca.crt",
+    TWO_TEST_DB_ALLOWLIST: '[{"host":"postgres","port":5432,"database":"two_local_test"}]',
+    PRODUCTION_DB_TARGETS: '[{"host":"production.example.invalid","port":5432,"database":"default_db"}]',
+  };
+  assert.deepEqual(assertLocalReadOnlyTarget(env), {
+    host: "postgres", port: 5432, database: "two_local_test", caPath: "/run/postgres-public-ca/ca.crt",
+  });
+  assert.throws(() => assertLocalReadOnlyTarget({ ...env, DB_NAME: "default_db" }), /guard rejected/u);
+  assert.throws(() => assertLocalReadOnlyTarget({ ...env, DB_HOST: "production.example.invalid" }), /guard rejected/u);
+  assert.throws(() => assertLocalReadOnlyTarget({ ...env, TWO_LOCAL_DIAGNOSTIC_CONFIRM: "" }), /guard rejected/u);
+  assert.throws(() => assertLocalReadOnlyTarget({ ...env, PRODUCTION_DB_TARGETS: env.TWO_TEST_DB_ALLOWLIST }), /overlaps/u);
+  assert.throws(() => assertLocalReadOnlyTarget({ ...env, ALLOW_PRODUCTION_MIGRATIONS: "1" }), /production operation flag/u);
+});
+
 test("production diagnostic only queries catalogs and fixed read-only metadata", () => {
   assert.doesNotMatch(script, /client\.query\(\s*[`"']\s*(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\b/iu);
-  assert.doesNotMatch(script, /\.env\.local|DATABASE_URL|console\.log\(process\.env|console\.error\([^)]*error\)/iu);
+  assert.doesNotMatch(script, /\.env\.local|console\.log\(process\.env|console\.error\([^)]*error\)/iu);
+  assert.match(script, /env\.DATABASE_URL/u, "local mode rejects DATABASE_URL without reading or printing it");
   assert.match(script, /pg_policies/u);
+  assert.match(script, /roles::text\[\] AS roles/u, "policy role names are normalized as a node-postgres string array");
   assert.match(script, /pg_trigger/u);
   assert.match(script, /schema_migrations/u);
   assert.match(script, /has_table_privilege/u);
@@ -40,6 +71,7 @@ test("production diagnostic only queries catalogs and fixed read-only metadata",
   assert.match(script, /pg_depend/u);
   assert.match(script, /relationReferences\(functionRow\.source/u);
   assert.match(script, /required_sequence_privileges/u);
+  assert.match(script, /pg_advisory_xact_lock\(bigint\)/u);
   assert.match(script, /API RLS context/u);
   assert.match(script, /schema_migrations_select_precheck/u);
   assert.match(script, /SKIP schema_migrations/u);
@@ -89,6 +121,21 @@ test("RLS policy checks correlate API user/couple context and reject another rol
     { ...policy, permissive: "PERMISSIVE" },
     { ...policy, policyname: "guard", permissive: "RESTRICTIVE" },
   ], expected, "SELECT", "two_runtime"), []);
+});
+
+test("RLS diagnostics accept owner-only SELECT policies alongside partner-visible policies", () => {
+  const expected = { user: true, couple: true, ownerField: "owner_user_id" };
+  const partnerPolicy = {
+    permissive: "PERMISSIVE", cmd: "SELECT", roles: ["public"],
+    qual: "owner_user_id::text = NULLIF(current_setting('app.user_id', true), '') OR (visibility='partner' AND current_setting('app.couple_id', true) IS NOT NULL)",
+  };
+  const ownerPolicy = {
+    permissive: "PERMISSIVE", cmd: "ALL", roles: ["public"],
+    qual: "((owner_user_id)::text = NULLIF(current_setting('app.user_id'::text, true), ''::text))",
+    with_check: "((owner_user_id)::text = NULLIF(current_setting('app.user_id'::text, true), ''::text))",
+  };
+  assert.deepEqual(unsafePermissivePolicies([partnerPolicy, ownerPolicy], expected, "SELECT", "two_runtime"), []);
+  assert.equal(unsafePermissivePolicies([{ ...partnerPolicy, qual: "true" }, ownerPolicy], expected, "SELECT", "two_runtime").length, 1);
 });
 
 test("notification API logs safe stages and nested PostgreSQL diagnostics", () => {
