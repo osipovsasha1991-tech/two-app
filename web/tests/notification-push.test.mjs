@@ -66,6 +66,43 @@ test("scheduled push uses every reminder offset for every expanded recurrence in
   assert.deepEqual(deliveries.map((item) => item.kind), ["event", "event", "event", "event"]);
 });
 
+test("task reminders honor day offsets, user timezone, task settings, and New Year boundaries", () => {
+  const cases = [
+    [0, "2027-01-10"],
+    [1, "2027-01-09"],
+    [3, "2027-01-07"],
+    [7, "2027-01-03"],
+  ];
+  for (const [reminderDaysBefore, expectedDate] of cases) {
+    const now = localDateTimeToInstant(expectedDate, "08:30", quietHours.timeZone);
+    const deliveries = buildNotificationDeliveryCandidates({
+      now,
+      settings: { ...quietHours, tasksEnabled: true },
+      entries: [{
+        id: `task-${reminderDaysBefore}`,
+        collection_category: "task",
+        completed_at: null,
+        details: { dueDate: "2027-01-10", reminderDaysBefore },
+      }],
+    });
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].kind, "task");
+    assert.equal(deliveries[0].scheduledAt, `${expectedDate}T14:00:00.000Z`);
+    assert.match(deliveries[0].deliveryKey, new RegExp(`2027-01-10:${reminderDaysBefore}$`, "u"));
+  }
+  const task = { id: "task-disabled", collection_category: "task", details: { dueDate: "2027-01-10", reminderDaysBefore: 3 } };
+  assert.deepEqual(buildNotificationDeliveryCandidates({
+    now: new Date("2027-01-07T13:30:00.000Z"),
+    settings: { ...quietHours, tasksEnabled: false },
+    entries: [task],
+  }), []);
+  assert.deepEqual(buildNotificationDeliveryCandidates({
+    now: new Date("2027-01-07T13:30:00.000Z"),
+    settings: { ...quietHours, tasksEnabled: true },
+    entries: [{ ...task, completed_at: "2026-12-30T12:00:00.000Z" }],
+  }), []);
+});
+
 test("automatic birthdays and relationship dates respect each user's notification toggles and IANA zone", () => {
   const input = {
     now: new Date("2026-12-10T12:00:00.000Z"),

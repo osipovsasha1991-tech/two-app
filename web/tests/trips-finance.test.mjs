@@ -81,5 +81,5 @@ test("trip and finance API routes enforce same-origin writes and pair-scoped que
   assert.match(financeRoute, /BEGIN/u);
   assert.match(financeRoute, /COMMIT/u);
   assert.match(tripRoute, /ON CONFLICT \(couple_id, trip_id\)/u);
-  assert.doesNotMatch(tripRoute, /DELETE FROM couple_trips/u);
+  assert.match(tripRoute, /DELETE FROM couple_trips WHERE id=\$1 AND couple_id=\$2/u);
 });

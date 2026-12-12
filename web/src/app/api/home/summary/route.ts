@@ -18,7 +18,7 @@ export async function GET() {
     const couple = membership.rows[0] ?? null;
     const now = new Date();
     const rangeEnd = new Date(now.getTime() + 120 * 86400000);
-    const personalEvents = await db.query(`SELECT id, owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day,
+    const personalEvents = await db.query(`SELECT id, trip_id, owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day,
         location, url, recurrence, reminders, time_zone, visibility
       FROM calendar_events
       WHERE starts_at < $2::timestamptz AND ((all_day AND COALESCE(ends_at, starts_at) >= date_trunc('day', $1::timestamptz))
@@ -34,7 +34,7 @@ export async function GET() {
       exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), new Date(row.occurrence_start).toISOString()]);
     }
     const events = personalEvents.rows.map((row) => ({
-      id: row.id, title: row.title, description: row.description, category: row.category,
+      id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
       recurrence: row.recurrence, reminders: row.reminders, timeZone: row.time_zone, scope: row.couple_id ? "couple" : "personal",
       exceptions: exceptionsByEvent.get(String(row.id)) ?? [],
@@ -83,7 +83,7 @@ export async function GET() {
       daysTogether,
       daysFromRelationshipStart: Boolean(relationshipStart),
       nextEvents: recurringEvents.slice(0, 3).map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category })),
-      nextTrip: trip ? { id: trip.id, title: trip.title, startsAt: trip.occurrenceStart, allDay: trip.allDay, category: trip.category, daysUntil: Math.max(0, Math.ceil((new Date(trip.occurrenceStart).getTime() - now.getTime()) / 86400000)) } : null,
+      nextTrip: trip?.tripId ? { id: trip.id, tripId: trip.tripId, title: trip.title, startsAt: trip.occurrenceStart, allDay: trip.allDay, category: trip.category, daysUntil: Math.max(0, Math.ceil((new Date(trip.occurrenceStart).getTime() - now.getTime()) / 86400000)) } : null,
       nextTasks: nextTasks.rows,
       partnerWishlist: partnerWishlist.rows,
       suggestions: suggestionIndex >= 0 ? [{ category: partnerPreferences.rows[suggestionIndex].category_label, answer: partnerPreferences.rows[suggestionIndex].answer }] : [],

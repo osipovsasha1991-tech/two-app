@@ -193,6 +193,11 @@ export function normalizeCollectionDetails(category, value = {}) {
     if (!copyDate("dueDate") || !copyText("priority", 16, "normal") || !["low", "normal", "high"].includes(details.priority) ||
         !copyText("assignee", 36, "both") || (details.assignee !== "both" && !UUID.test(details.assignee)) ||
         !["open", "in_progress", "done"].includes(input.status ?? "open") || (category === "task" && (!copyText("listName", 80, "Задачи") || (input.taskListId !== undefined && input.taskListId !== null && input.taskListId !== "" && !UUID.test(input.taskListId))))) return { error: "Проверьте срок, приоритет, ответственного и статус." };
+    if (category === "task") {
+      const reminderDaysBefore = integerValue(input.reminderDaysBefore, 0, 7, 0);
+      if (reminderDaysBefore === undefined || ![0, 1, 3, 7].includes(reminderDaysBefore)) return { error: "Выберите напоминание: в день срока, за 1, 3 или 7 дней." };
+      if (reminderDaysBefore) details.reminderDaysBefore = reminderDaysBefore;
+    }
     if (category === "task" && typeof input.taskListId === "string" && UUID.test(input.taskListId)) details.taskListId = input.taskListId;
     details.status = input.status ?? "open";
     const checklist = input.checklist ?? [];

@@ -95,9 +95,9 @@ export async function GET() {
       for (const trip of trips.rows) await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: trip.id, title: trip.title, description: trip.description, starts_on: trip.startsOn, ends_on: trip.endsOn, cities: trip.cities });
       const lists = await Promise.all([
         client.query(`SELECT id,trip_id AS "tripId",trip_date AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",completed,place_entry_id AS "placeEntryId",calendar_event_id AS "calendarEventId" FROM trip_itinerary_items WHERE couple_id=$1 ORDER BY trip_date,sort_order,starts_at NULLS FIRST`, [auth.coupleId]),
-        client.query(`SELECT id,trip_id AS "tripId",booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment FROM trip_bookings WHERE couple_id=$1 ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
+        client.query(`SELECT id,trip_id AS "tripId",booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status FROM trip_bookings WHERE couple_id=$1 ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
         client.query(`SELECT id,trip_id AS "tripId",category,title,quantity::text,assignee_id AS "assigneeId",ready,sort_order AS "sortOrder" FROM trip_packing_items WHERE couple_id=$1 ORDER BY trip_id,ready,sort_order,created_at`, [auth.coupleId]),
-        client.query(`SELECT id,title,details->>'dueDate' AS "dueDate",completed_at AS "completedAt",trip_id AS "tripId" FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='task' ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
+        client.query(`SELECT id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,COALESCE(details->>'reminderDaysBefore','0') AS "reminderDaysBefore",completed_at AS "completedAt",trip_id AS "tripId" FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='task' ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
       ]);
       await client.query("COMMIT");
       return NextResponse.json({ trips: trips.rows, itinerary: lists[0].rows, bookings: lists[1].rows, packing: lists[2].rows, tasks: lists[3].rows }, { headers: noStore });
@@ -156,7 +156,9 @@ export async function PATCH(request: Request) {
       await client.query("BEGIN");
       const existing = await client.query("SELECT id,title,country,cities,starts_on AS \"startsOn\",ends_on AS \"endsOn\",description,status FROM couple_trips WHERE couple_id=$1 AND id=$2 FOR UPDATE", [auth.coupleId,input.id]);
       if (!existing.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Путешествие не найдено." }, { status: 404, headers: noStore }); }
-      const merged = input.action === "archive" ? { ...existing.rows[0], status: "archived" } : { ...existing.rows[0], ...input };
+      const merged = input.action === "archive" ? { ...existing.rows[0], status: "archived" }
+        : input.action === "restore" ? { ...existing.rows[0], status: "planned" }
+          : { ...existing.rows[0], ...input };
       const trip = parseTrip(merged);
       if (!trip) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Проверьте название и даты путешествия." }, { status: 400, headers: noStore }); }
       const saved = await client.query(`UPDATE couple_trips SET title=$3,country=$4,cities=$5::text[],starts_on=$6::date,ends_on=$7::date,description=$8,status=$9,updated_at=NOW()
@@ -172,5 +174,40 @@ export async function PATCH(request: Request) {
   } catch {
     console.error("Trip could not be updated.");
     return NextResponse.json({ error: "Не удалось сохранить путешествие." }, { status: 500, headers: noStore });
+  }
+}
+
+export async function DELETE(request: Request) {
+  if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers: noStore });
+  try {
+    const auth = await context();
+    if ("response" in auth) return auth.response;
+    const tripId = new URL(request.url).searchParams.get("id") || "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(tripId)) {
+      return NextResponse.json({ error: "Путешествие не найдено." }, { status: 404, headers: noStore });
+    }
+    const client = await db.connect();
+    let destroy = false;
+    try {
+      await client.query("BEGIN");
+      const trip = await client.query(`SELECT source_entry_id FROM couple_trips WHERE id=$1 AND couple_id=$2 FOR UPDATE`, [tripId,auth.coupleId]);
+      if (!trip.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Путешествие не найдено." }, { status: 404, headers: noStore }); }
+      const itineraryEvents = await client.query(`SELECT calendar_event_id FROM trip_itinerary_items
+        WHERE couple_id=$1 AND trip_id=$2 AND calendar_event_id IS NOT NULL`, [auth.coupleId,tripId]);
+      const eventIds = itineraryEvents.rows.map((row) => String(row.calendar_event_id));
+      if (eventIds.length) await client.query(`DELETE FROM calendar_events WHERE couple_id=$1 AND category='trip-itinerary' AND id=ANY($2::uuid[])`, [auth.coupleId,eventIds]);
+      await client.query("DELETE FROM calendar_events WHERE couple_id=$1 AND trip_id=$2 AND category='trip'", [auth.coupleId,tripId]);
+      const sourceEntryId = trip.rows[0].source_entry_id;
+      if (sourceEntryId) await client.query(`DELETE FROM couple_entries WHERE id=$1 AND couple_id=$2 AND kind='collection' AND collection_category='travel'`, [sourceEntryId,auth.coupleId]);
+      await client.query("DELETE FROM couple_trips WHERE id=$1 AND couple_id=$2", [tripId,auth.coupleId]);
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true }, { headers: noStore });
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch { destroy = true; }
+      throw error;
+    } finally { client.release(destroy); }
+  } catch {
+    console.error("Trip could not be deleted.");
+    return NextResponse.json({ error: "Не удалось удалить путешествие." }, { status: 500, headers: noStore });
   }
 }

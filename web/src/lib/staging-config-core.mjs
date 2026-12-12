@@ -147,7 +147,7 @@ export function assertStagingApplicationConfig(env) {
 export function assertAllowedStagingObjectKey(key) {
   if (typeof key !== "string" || key.length > 256 || key.includes("..") || key.includes("\\") || key.startsWith("/")) return false;
   const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-  return new RegExp(`^(?:(?:pending/)?avatars/${uuid}/${uuid}|(?:pending/)?wishlists/${uuid}/${uuid}|couples/${uuid}/${uuid}|couples/${uuid}/thumbnails/${uuid}\\.webp|pending/couples/${uuid}/${uuid})$`, "iu").test(key);
+    return new RegExp(`^(?:(?:pending/)?avatars/${uuid}/${uuid}|(?:pending/)?wishlists/${uuid}/${uuid}|couples/${uuid}/${uuid}|couples/${uuid}/thumbnails/${uuid}\\.webp|pending/couples/${uuid}/${uuid}|trips/${uuid}/bookings/${uuid}/${uuid})$`, "iu").test(key);
 }
 
 export function isStagingBasicAuthorizationAllowed(header, username, password) {

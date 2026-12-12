@@ -5,6 +5,7 @@ import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/li
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { isValidDateOnly } from "@/lib/calendar-core.mjs";
 import { normalizeCurrency, parseMoneyUnits } from "@/lib/finance-core.mjs";
+import { normalizeCollectionDetails } from "@/lib/collection-core.mjs";
 import { isUuid } from "@/lib/image-upload";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,8 @@ const kinds = new Set(["itinerary", "booking", "packing", "task"]);
 const amountPattern = /^\d{1,14}(?:[.,]\d{1,4})?$/u;
 const quantityPattern = /^\d{1,8}(?:[.,]\d{1,2})?$/u;
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+const bookingTypes = new Set(["flight", "train", "bus", "lodging", "apartment", "car", "transfer", "restaurant", "tour", "other"]);
+const bookingStatuses = new Set(["planned", "confirmed", "cancelled", "completed"]);
 
 async function getContext() {
   const user = await getCurrentUser();
@@ -81,22 +84,24 @@ export async function POST(request: Request) {
       if (type === "booking") {
         const title = typeof input.title === "string" ? input.title.trim() : "";
         const bookingType = typeof input.bookingType === "string" ? input.bookingType : "";
-        const types = ["flight", "train", "lodging", "car", "transfer", "tour", "other"];
+        const departure = typeof input.departure === "string" ? input.departure.trim() : "";
+        const arrival = typeof input.arrival === "string" ? input.arrival.trim() : "";
+        const status = input.status ?? "planned";
         const start = input.startsAt == null || input.startsAt === "" ? null : input.startsAt;
         const end = input.endsAt == null || input.endsAt === "" ? null : input.endsAt;
         const amount = input.amount == null || input.amount === "" ? null : input.amount;
         const currency = normalizeCurrency(input.currency ?? "RUB");
         const url = safeUrl(input.url);
-        if (!title || title.length > 180 || !types.includes(bookingType) || start !== null && (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
+        if (!title || title.length > 180 || !bookingTypes.has(bookingType) || !bookingStatuses.has(String(status)) || departure.length > 240 || arrival.length > 240 || start !== null && (typeof start !== "string" || !Number.isFinite(Date.parse(start)))
           || end !== null && (typeof end !== "string" || !Number.isFinite(Date.parse(end)) || start !== null && Date.parse(end) < Date.parse(start))
           || amount !== null && (typeof amount !== "string" || !amountPattern.test(amount)) || !currency || url === undefined
           || typeof input.address === "string" && input.address.length > 500 || typeof input.reference === "string" && input.reference.length > 120 || typeof input.comment === "string" && input.comment.length > 3000) {
           await client.query("ROLLBACK"); return NextResponse.json({ error: "Проверьте данные бронирования." }, { status: 400, headers: noStore });
         }
-        const saved = await client.query(`INSERT INTO trip_bookings (couple_id,trip_id,booking_type,title,starts_at,ends_at,address,reference,amount,currency,url,comment,created_by)
-          VALUES ($1,$2,$3,$4,$5::timestamptz,$6::timestamptz,$7,$8,$9::numeric,$10,$11,$12,$13)
-          RETURNING id,booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment`,
-        [auth.coupleId,tripId,bookingType,title,start,end,typeof input.address === "string" ? input.address.trim() : "",typeof input.reference === "string" ? input.reference.trim() : "",amount,currency,url,typeof input.comment === "string" ? input.comment.trim() : "",auth.user.id]);
+        const saved = await client.query(`INSERT INTO trip_bookings (couple_id,trip_id,booking_type,title,starts_at,ends_at,address,reference,amount,currency,url,comment,departure,arrival,status,created_by)
+          VALUES ($1,$2,$3,$4,$5::timestamptz,$6::timestamptz,$7,$8,$9::numeric,$10,$11,$12,$13,$14,$15,$16)
+          RETURNING id,booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status`,
+        [auth.coupleId,tripId,bookingType,title,start,end,typeof input.address === "string" ? input.address.trim() : "",typeof input.reference === "string" ? input.reference.trim() : "",amount,currency,url,typeof input.comment === "string" ? input.comment.trim() : "",departure,arrival,status,auth.user.id]);
         await client.query("COMMIT"); return NextResponse.json({ item: saved.rows[0] }, { status: 201, headers: noStore });
       }
 
@@ -118,11 +123,48 @@ export async function POST(request: Request) {
         await client.query("COMMIT"); return NextResponse.json({ item: saved.rows[0] }, { status: 201, headers: noStore });
       }
 
+      if (type === "task" && input.mode === "create") {
+        const title = typeof input.title === "string" ? input.title.trim() : "";
+        const description = typeof input.description === "string" ? input.description.trim() : "";
+        const dueDate = input.dueDate == null || input.dueDate === "" ? null : input.dueDate;
+        const priority = input.priority ?? "normal";
+        const assignee = input.assignee ?? "both";
+        const reminderDaysBefore = input.reminderDaysBefore ?? 0;
+        if (!title || title.length > 180 || description.length > 3000
+            || dueDate !== null && (typeof dueDate !== "string" || !isValidDateOnly(dueDate))
+            || !["low", "normal", "high"].includes(String(priority))
+            || typeof reminderDaysBefore !== "number" || !Number.isInteger(reminderDaysBefore) || ![0,1,3,7].includes(reminderDaysBefore)
+            || typeof assignee !== "string" || assignee !== "both" && !isUuid(assignee)) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({ error: "Проверьте название, срок и ответственного задачи." }, { status: 400, headers: noStore });
+        }
+        if (assignee !== "both") {
+          const member = await client.query("SELECT 1 FROM couple_members WHERE couple_id=$1 AND user_id=$2", [auth.coupleId, assignee]);
+          if (!member.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Выберите участника этой пары." }, { status: 400, headers: noStore }); }
+        }
+        await client.query("INSERT INTO couple_task_lists (couple_id,name,created_by) VALUES ($1,'Задачи поездки',$2) ON CONFLICT DO NOTHING", [auth.coupleId, auth.user.id]);
+        const taskList = await client.query("SELECT id FROM couple_task_lists WHERE couple_id=$1 AND lower(name)=lower('Задачи поездки') LIMIT 1", [auth.coupleId]);
+        if (!taskList.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Не удалось подготовить список задач." }, { status: 500, headers: noStore }); }
+        const normalized = normalizeCollectionDetails("task", { listName: "Задачи поездки", taskListId: taskList.rows[0].id, dueDate, priority, assignee, reminderDaysBefore, status: "open" });
+        if (normalized.error || !normalized.details) { await client.query("ROLLBACK"); return NextResponse.json({ error: normalized.error || "Проверьте задачу." }, { status: 400, headers: noStore }); }
+        const created = await client.query(`INSERT INTO couple_entries
+          (couple_id,kind,title,body,collection_category,details,task_list_id,trip_id,created_by)
+          VALUES ($1,'collection',$2,$3,'task',$4::jsonb,$5,$6,$7)
+          RETURNING id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,trip_id AS "tripId",completed_at AS "completedAt"`,
+        [auth.coupleId,title,description,JSON.stringify(normalized.details),taskList.rows[0].id,tripId,auth.user.id]);
+        await client.query("COMMIT");
+        return NextResponse.json({ task: created.rows[0] }, { status: 201, headers: noStore });
+      }
       const taskId = typeof input.taskId === "string" ? input.taskId : "";
       if (!isUuid(taskId)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Задача не найдена." }, { status: 400, headers: noStore }); }
-      const linked = await client.query(`UPDATE couple_entries SET trip_id=$3,updated_at=NOW()
-        WHERE id=$1 AND couple_id=$2 AND kind='collection' AND collection_category='task'
-        RETURNING id,title,trip_id AS "tripId"`, [taskId,auth.coupleId, input.unlink === true ? null : tripId]);
+      const linked = input.unlink === true
+        ? await client.query(`UPDATE couple_entries SET trip_id=NULL,updated_at=NOW()
+            WHERE id=$1 AND couple_id=$2 AND trip_id=$3 AND kind='collection' AND collection_category='task'
+            RETURNING id,title,trip_id AS "tripId"`, [taskId,auth.coupleId,tripId])
+        : await client.query(`UPDATE couple_entries SET trip_id=$3,updated_at=NOW()
+            WHERE id=$1 AND couple_id=$2 AND kind='collection' AND collection_category='task'
+              AND (trip_id IS NULL OR trip_id=$3)
+            RETURNING id,title,trip_id AS "tripId"`, [taskId,auth.coupleId,tripId]);
       if (!linked.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Задача не найдена или уже связана." }, { status: 404, headers: noStore }); }
       await client.query("COMMIT"); return NextResponse.json({ task: linked.rows[0] }, { headers: noStore });
     } catch (error) {
@@ -148,11 +190,49 @@ export async function PATCH(request: Request) {
     const id = typeof input.id === "string" ? input.id : "";
     if (!kinds.has(type) || !isUuid(tripId) || !isUuid(id)) return NextResponse.json({ error: "Запись не найдена." }, { status: 404, headers: noStore });
     if (type === "task") {
-      if (typeof input.completed !== "boolean") return NextResponse.json({ error: "Проверьте состояние задачи." }, { status: 400, headers: noStore });
-      const result = await db.query(`UPDATE couple_entries SET completed_at=CASE WHEN $4 THEN COALESCE(completed_at,NOW()) ELSE NULL END,updated_at=NOW()
-        WHERE id=$1 AND couple_id=$2 AND trip_id=$3 AND kind='collection' AND collection_category='task' RETURNING id,completed_at AS "completedAt"`, [id,auth.coupleId,tripId,input.completed]);
-      if (!result.rowCount) return NextResponse.json({ error: "Задача не найдена." }, { status: 404, headers: noStore });
-      return NextResponse.json({ item: result.rows[0] }, { headers: noStore });
+      const editable = ["title", "description", "dueDate", "priority", "assignee"].some((key) => Object.hasOwn(input, key));
+      if (!editable && typeof input.completed !== "boolean") return NextResponse.json({ error: "Проверьте состояние задачи." }, { status: 400, headers: noStore });
+      const client = await db.connect(); let destroy = false;
+      try {
+        await client.query("BEGIN");
+        const current = await client.query(`SELECT title,body AS description,details,completed_at AS "completedAt"
+          FROM couple_entries WHERE id=$1 AND couple_id=$2 AND trip_id=$3 AND kind='collection' AND collection_category='task' FOR UPDATE`, [id,auth.coupleId,tripId]);
+        if (!current.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Задача не найдена." }, { status: 404, headers: noStore }); }
+        const row = current.rows[0];
+        if (!editable) {
+          const completed = input.completed as boolean;
+          const result = await client.query(`UPDATE couple_entries SET completed_at=CASE WHEN $4 THEN COALESCE(completed_at,NOW()) ELSE NULL END,
+            details=jsonb_set(details,'{status}',to_jsonb(CASE WHEN $4 THEN 'done' ELSE 'open' END),true),updated_at=NOW()
+            WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,completed_at AS "completedAt"`, [id,auth.coupleId,tripId,completed]);
+          await client.query("COMMIT");
+          return NextResponse.json({ item: result.rows[0] }, { headers: noStore });
+        }
+        const details = row.details && typeof row.details === "object" ? row.details as Record<string, unknown> : {};
+        const title = Object.hasOwn(input, "title") ? typeof input.title === "string" ? input.title.trim() : "" : row.title;
+        const description = Object.hasOwn(input, "description") ? typeof input.description === "string" ? input.description.trim() : "" : row.description;
+        const dueDate = Object.hasOwn(input, "dueDate") ? input.dueDate : details.dueDate ?? null;
+        const priority = Object.hasOwn(input, "priority") ? input.priority : details.priority ?? "normal";
+        const assignee = Object.hasOwn(input, "assignee") ? input.assignee : details.assignee ?? "both";
+        const reminderDaysBefore = Object.hasOwn(input, "reminderDaysBefore") ? input.reminderDaysBefore : details.reminderDaysBefore ?? 0;
+        if (!title || title.length > 180 || typeof description !== "string" || description.length > 3000
+            || dueDate !== null && (typeof dueDate !== "string" || !isValidDateOnly(dueDate))
+            || !["low", "normal", "high"].includes(String(priority)) || typeof reminderDaysBefore !== "number" || !Number.isInteger(reminderDaysBefore) || ![0,1,3,7].includes(reminderDaysBefore) || typeof assignee !== "string"
+            || assignee !== "both" && !isUuid(assignee)) {
+          await client.query("ROLLBACK"); return NextResponse.json({ error: "Проверьте название, срок и ответственного задачи." }, { status: 400, headers: noStore });
+        }
+        if (assignee !== "both") {
+          const member = await client.query("SELECT 1 FROM couple_members WHERE couple_id=$1 AND user_id=$2", [auth.coupleId,assignee]);
+          if (!member.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Выберите участника этой пары." }, { status: 400, headers: noStore }); }
+        }
+        const normalized = normalizeCollectionDetails("task", { ...details, dueDate, priority, assignee, reminderDaysBefore, status: row.completedAt ? "done" : details.status ?? "open" });
+        if (normalized.error || !normalized.details) { await client.query("ROLLBACK"); return NextResponse.json({ error: normalized.error || "Проверьте задачу." }, { status: 400, headers: noStore }); }
+        const saved = await client.query(`UPDATE couple_entries SET title=$4,body=$5,details=$6::jsonb,updated_at=NOW()
+          WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,completed_at AS "completedAt"`,
+        [id,auth.coupleId,tripId,title,description,JSON.stringify(normalized.details)]);
+        await client.query("COMMIT");
+        return NextResponse.json({ item: saved.rows[0] }, { headers: noStore });
+      } catch (error) { try { await client.query("ROLLBACK"); } catch { destroy=true; } throw error; }
+      finally { client.release(destroy); }
     }
     if (type === "packing") {
       const current = await db.query(`SELECT title,category,quantity::text,assignee_id AS "assigneeId",ready FROM trip_packing_items WHERE id=$1 AND couple_id=$2 AND trip_id=$3`, [id,auth.coupleId,tripId]);
@@ -173,9 +253,28 @@ export async function PATCH(request: Request) {
       try{
         await client.query("BEGIN");
         const trip=(await client.query("SELECT starts_on::text,ends_on::text FROM couple_trips WHERE id=$1 AND couple_id=$2 FOR UPDATE",[tripId,auth.coupleId])).rows[0];
-        const current=await client.query(`SELECT trip_date::text AS "tripDate",title,starts_at::text AS "startsAt",location,description,url,place_entry_id AS "placeEntryId",completed,calendar_event_id AS "calendarEventId"
+        const current=await client.query(`SELECT trip_date::text AS "tripDate",title,starts_at::text AS "startsAt",location,description,url,place_entry_id AS "placeEntryId",completed,calendar_event_id AS "calendarEventId",sort_order AS "sortOrder"
           FROM trip_itinerary_items WHERE id=$1 AND couple_id=$2 AND trip_id=$3 FOR UPDATE`,[id,auth.coupleId,tripId]);
         if(!trip||!current.rowCount){await client.query("ROLLBACK");return NextResponse.json({error:"Пункт маршрута не найден."},{status:404,headers:noStore});}
+        if (Object.hasOwn(input,"move")) {
+          if (input.move !== "up" && input.move !== "down") { await client.query("ROLLBACK"); return NextResponse.json({error:"Проверьте порядок маршрута."},{status:400,headers:noStore}); }
+          const date = String(current.rows[0].tripDate);
+          const siblings = await client.query(`SELECT id FROM trip_itinerary_items WHERE couple_id=$1 AND trip_id=$2 AND trip_date=$3::date
+            ORDER BY sort_order,starts_at NULLS FIRST,id FOR UPDATE`,[auth.coupleId,tripId,date]);
+          const orderedIds = siblings.rows.map((row) => String(row.id));
+          const index = orderedIds.indexOf(id);
+          const targetIndex = input.move === "up" ? index - 1 : index + 1;
+          if (index >= 0 && targetIndex >= 0 && targetIndex < orderedIds.length) {
+            [orderedIds[index],orderedIds[targetIndex]] = [orderedIds[targetIndex],orderedIds[index]];
+            for (const [sortOrder, itemId] of orderedIds.entries()) {
+              await client.query("UPDATE trip_itinerary_items SET sort_order=$4,updated_at=NOW() WHERE id=$1 AND couple_id=$2 AND trip_id=$3",[itemId,auth.coupleId,tripId,sortOrder]);
+            }
+          }
+          const moved = await client.query(`SELECT id,trip_date::text AS "tripDate",title,sort_order AS "sortOrder"
+            FROM trip_itinerary_items WHERE id=$1 AND couple_id=$2 AND trip_id=$3`,[id,auth.coupleId,tripId]);
+          await client.query("COMMIT");
+          return NextResponse.json({item:moved.rows[0]},{headers:noStore});
+        }
         if(typeof input.completed==="boolean"&&!Object.keys(input).some((key)=>["title","tripDate","startsAt","location","description","url","placeEntryId"].includes(key))){
           const result=await client.query("UPDATE trip_itinerary_items SET completed=$4,updated_at=NOW() WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,completed",[id,auth.coupleId,tripId,input.completed]);
           await client.query("COMMIT");return NextResponse.json({item:result.rows[0]},{headers:noStore});
@@ -204,7 +303,7 @@ export async function PATCH(request: Request) {
         await client.query("COMMIT");return NextResponse.json({item:result.rows[0]},{headers:noStore});
       }catch(error){try{await client.query("ROLLBACK");}catch{destroy=true;}throw error;}finally{client.release(destroy);}
     }
-    const current=await db.query(`SELECT booking_type AS "bookingType",title,starts_at::text AS "startsAt",ends_at::text AS "endsAt",address,reference,amount::text,currency,url,comment FROM trip_bookings WHERE id=$1 AND couple_id=$2 AND trip_id=$3`,[id,auth.coupleId,tripId]);
+    const current=await db.query(`SELECT booking_type AS "bookingType",title,starts_at::text AS "startsAt",ends_at::text AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status FROM trip_bookings WHERE id=$1 AND couple_id=$2 AND trip_id=$3`,[id,auth.coupleId,tripId]);
     if(!current.rowCount)return NextResponse.json({error:"Бронирование не найдено."},{status:404,headers:noStore});
     const saved=current.rows[0];const title=Object.hasOwn(input,"title")?typeof input.title==="string"?input.title.trim():"":saved.title;
     const bookingType=Object.hasOwn(input,"bookingType")?String(input.bookingType):saved.bookingType;
@@ -216,9 +315,12 @@ export async function PATCH(request: Request) {
     const currency=Object.hasOwn(input,"currency")?normalizeCurrency(input.currency):normalizeCurrency(saved.currency);
     const url=Object.hasOwn(input,"url")?safeUrl(input.url):saved.url;
     const note=Object.hasOwn(input,"comment")?typeof input.comment==="string"?input.comment.trim():"":saved.comment;
-    if(!title||title.length>180||!["flight","train","lodging","car","transfer","tour","other"].includes(bookingType)||start!==null&&(typeof start!=="string"||!Number.isFinite(Date.parse(start)))||end!==null&&(typeof end!=="string"||!Number.isFinite(Date.parse(end))||start!==null&&Date.parse(end)<Date.parse(start))||address.length>500||reference.length>120||amount!==null&&(typeof amount!=="string"||!amountPattern.test(amount))||!currency||url===undefined||note.length>3000)return NextResponse.json({error:"Проверьте данные бронирования."},{status:400,headers:noStore});
-    const result = await db.query(`UPDATE trip_bookings SET booking_type=$4,title=$5,starts_at=$6::timestamptz,ends_at=$7::timestamptz,address=$8,reference=$9,amount=$10::numeric,currency=$11,url=$12,comment=$13,updated_at=NOW()
-      WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment`, [id,auth.coupleId,tripId,bookingType,title,start,end,address,reference,amount,currency,url,note]);
+    const departure=Object.hasOwn(input,"departure")?typeof input.departure==="string"?input.departure.trim():"":saved.departure;
+    const arrival=Object.hasOwn(input,"arrival")?typeof input.arrival==="string"?input.arrival.trim():"":saved.arrival;
+    const status=Object.hasOwn(input,"status")?String(input.status):saved.status;
+    if(!title||title.length>180||!bookingTypes.has(bookingType)||!bookingStatuses.has(status)||departure.length>240||arrival.length>240||start!==null&&(typeof start!=="string"||!Number.isFinite(Date.parse(start)))||end!==null&&(typeof end!=="string"||!Number.isFinite(Date.parse(end))||start!==null&&Date.parse(end)<Date.parse(start))||address.length>500||reference.length>120||amount!==null&&(typeof amount!=="string"||!amountPattern.test(amount))||!currency||url===undefined||note.length>3000)return NextResponse.json({error:"Проверьте данные бронирования."},{status:400,headers:noStore});
+    const result = await db.query(`UPDATE trip_bookings SET booking_type=$4,title=$5,starts_at=$6::timestamptz,ends_at=$7::timestamptz,address=$8,reference=$9,amount=$10::numeric,currency=$11,url=$12,comment=$13,departure=$14,arrival=$15,status=$16,updated_at=NOW()
+      WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status`, [id,auth.coupleId,tripId,bookingType,title,start,end,address,reference,amount,currency,url,note,departure,arrival,status]);
     if (!result.rowCount) return NextResponse.json({ error: "Бронирование не найдено." }, { status: 404, headers: noStore });
     return NextResponse.json({ item: result.rows[0] }, { headers: noStore });
   } catch {

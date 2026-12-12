@@ -42,7 +42,7 @@ type HomeSummary = {
   daysTogether: number | null;
   daysFromRelationshipStart: boolean;
   nextEvents: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
-  nextTrip: { id: string; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
+  nextTrip: { id: string; tripId: string; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
   nextTasks: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
   partnerWishlist: Array<{ id: string; title: string; category: string; priority: number }>;
   suggestions: Array<{ category: string; answer: string }>;
@@ -92,6 +92,7 @@ export default function Home() {
   const [tripAlbumBusy, setTripAlbumBusy] = useState(false);
   const [tripAlbumMessage, setTripAlbumMessage] = useState("");
   const [focusCollectionEntryId, setFocusCollectionEntryId] = useState<string | null>(null);
+  const [focusTripId, setFocusTripId] = useState<string | null>(null);
   const [focusWishlistItemId, setFocusWishlistItemId] = useState<string | null>(null);
   const [focusPhotoId, setFocusPhotoId] = useState<string | null>(null);
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
@@ -401,6 +402,7 @@ export default function Home() {
       const tab = params.get("tab") || "home";
       if (tabs.some((item) => item.id === tab)) setActiveTab(tab);
       setFocusCollectionEntryId(params.get("entry"));
+      setFocusTripId(params.get("trip"));
       setFocusCalendarEventId(params.get("event"));
       setFocusCalendarEventDate(params.get("eventDate"));
     };
@@ -417,17 +419,20 @@ export default function Home() {
       const tab = data.tab;
       if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
       const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
+      const tripId = typeof data.tripId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.tripId) ? data.tripId : null;
       const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
       const photoId = typeof data.photoId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.photoId) ? data.photoId : null;
       const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
       setActiveTab(tab);
       setFocusPhotoId(tab === "memories" ? photoId : null);
       setFocusCollectionEntryId(entryId);
+      setFocusTripId(tab === "collection" ? tripId : null);
       setFocusCalendarEventId(eventId);
       setFocusCalendarEventDate(eventDate);
       setCalendarCreateEventRequested(data.createEvent === true);
       const params = new URLSearchParams({ tab });
       if (entryId) params.set("entry", entryId);
+      if (tripId && tab === "collection") params.set("trip", tripId);
       if (eventId) params.set("event", eventId);
       if (eventDate) params.set("eventDate", eventDate);
       window.history.pushState({ twoTab: tab }, "", `/space?${params.toString()}`);
@@ -563,7 +568,7 @@ export default function Home() {
             <div className="home-content-grid">
             {couple && <CoupleEntries kind="plan" title="В планах" compact />}
             {!!homeSummary?.nextTasks.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
-            {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: homeSummary.nextTrip?.id, eventDate: homeSummary.nextTrip?.startsAt } }))} className="rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть в календаре</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="rounded-full bg-white px-4 py-2 text-sm font-medium text-[var(--color-primary)] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+            {homeSummary?.nextTrip && <section className="mt-7 rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button><button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="min-h-11 rounded-full bg-white px-4 py-2 text-sm font-medium text-[var(--color-primary)] disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button></div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
             {!!homeSummary?.financeOverview?.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary)=> <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{summary.amount} {summary.currency}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={()=>activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
             {!!homeSummary?.partnerWishlist.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{item.category} · желание партнёра</span></button>)}</div></section>}
             {!!homeSummary?.suggestions.length && <section className="mt-7 rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
@@ -575,7 +580,7 @@ export default function Home() {
           <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         ) : activeTab === "collection" ? (
           <>
-            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
           </>
         ) : activeTab === "memories" ? (
           couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>

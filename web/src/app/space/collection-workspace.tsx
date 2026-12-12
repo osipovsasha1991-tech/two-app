@@ -35,11 +35,13 @@ const kindPlural = (count: number) => count === 1 ? "запись" : count > 1 &
 
 export default function CollectionWorkspace({
   focusEntryId,
+  focusTripId,
   onFocused,
   currentUserId,
   members,
 }: {
   focusEntryId?: string | null;
+  focusTripId?: string | null;
   onFocused?: () => void;
   currentUserId?: string;
   members: Array<{ user_id: string; display_name: string | null }>;
@@ -79,14 +81,14 @@ export default function CollectionWorkspace({
     ? focusedEntry.kind === "collection" && focusedEntry.collectionCategory === "travel"
       ? modules.find((item) => item.id === "trips")
       : modules.find((item) => item.kind === focusedEntry.kind && (item.kind !== "collection" || item.category === (focusedEntry.collectionCategory ?? "date_idea")))
-    : undefined;
+    : focusTripId ? modules.find((item) => item.id === "trips") : undefined;
   const selected = modules.find((item) => item.id === (focusedModule?.id ?? activeModule)) ?? null;
   const handleFocused = () => {
     if (focusedModule) setActiveModule(focusedModule.id);
     onFocused?.();
   };
   if (selected) {
-    if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} currentUserId={currentUserId} members={members} />;
+    if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} />;
     if (selected.kind === "finance") return <FinanceWorkspace currentUserId={currentUserId} />;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;
     return <section className="collection-workspace mt-8 grid gap-5">

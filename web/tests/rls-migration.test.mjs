@@ -104,7 +104,9 @@ test("0919 keeps legacy photo album writes synchronized without deleting photo r
   const marker = "-- 2026120919_photo_album_legacy_write_compat.sql — cumulative schema reference.";
   const schemaSectionStart = schema.lastIndexOf(marker);
   assert.notEqual(schemaSectionStart, -1);
-  assert.equal(schema.slice(schemaSectionStart + marker.length).replace(/\r\n/gu, "\n").trim(), photoAlbumCompatMigration.replace(/\r\n/gu, "\n").trim());
+  const nextBlock = schema.indexOf("-- 2026121201_trip_booking_attachments.sql — cumulative schema reference.", schemaSectionStart + marker.length);
+  assert.notEqual(nextBlock, -1);
+  assert.equal(schema.slice(schemaSectionStart + marker.length, nextBlock).replace(/\r\n/gu, "\n").trim(), photoAlbumCompatMigration.replace(/\r\n/gu, "\n").trim());
   assert.match(schemaChecker, /couple_photos:two_sync_photo_album_from_legacy:two_sync_photo_album_from_legacy/u);
 });
 

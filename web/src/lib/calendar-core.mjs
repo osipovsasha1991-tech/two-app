@@ -116,6 +116,25 @@ export function getCalendarFieldsAtInstant(value, timeZone) {
   };
 }
 
+/** Resolve the inclusive date range shown by the grid. Trip-event end timestamps are exclusive. */
+export function getCalendarEventDayRange(event) {
+  const start = typeof event?.occurrenceStart === "string" ? event.occurrenceStart : typeof event?.startsAt === "string" ? event.startsAt : "";
+  const end = typeof event?.occurrenceEnd === "string" ? event.occurrenceEnd : typeof event?.endsAt === "string" ? event.endsAt : "";
+  const startDate = event?.allDay ? start.slice(0, 10) : getCalendarFieldsAtInstant(start, event?.timeZone || "UTC")?.date;
+  if (!startDate || !isValidDateOnly(startDate)) return null;
+  if (!end) return { startDate, endDate: startDate };
+  const endInstant = new Date(end);
+  if (!Number.isFinite(endInstant.getTime())) return { startDate, endDate: startDate };
+  // Travel events store an exclusive midnight after the last date. User-created all-day
+  // events retain their explicit inclusive end at 23:59:59.999.
+  if (event?.allDay && endInstant.getUTCHours() === 0 && endInstant.getUTCMinutes() === 0
+      && endInstant.getUTCSeconds() === 0 && endInstant.getUTCMilliseconds() === 0) {
+    endInstant.setTime(endInstant.getTime() - 1);
+  }
+  const endDate = event?.allDay ? endInstant.toISOString().slice(0, 10) : getCalendarFieldsAtInstant(endInstant.toISOString(), event?.timeZone || "UTC")?.date;
+  return endDate && isValidDateOnly(endDate) && endDate >= startDate ? { startDate, endDate } : { startDate, endDate: startDate };
+}
+
 function addRecurrenceInTimeZone(baseParts, occurrenceIndex, frequency, interval, timeZone) {
   const date = new Date(Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day));
   if (["daily", "custom"].includes(frequency)) date.setUTCDate(date.getUTCDate() + occurrenceIndex * interval);

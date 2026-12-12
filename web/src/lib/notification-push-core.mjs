@@ -116,6 +116,14 @@ function isoInstant(value) {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
+function subtractDateOnlyDays(value, days) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isInteger(days) || days < 0 || days > 7) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
 function addSchedule(output, key, kind, instant, now, settings) {
   if (!key || key.length > 240 || !isValidTimeZone(settings.timeZone)) return;
   const scheduledAt = deferDuringQuietHours(instant, settings);
@@ -171,9 +179,11 @@ export function buildNotificationDeliveryCandidates({ events = [], automaticEven
     if ((!isTask && !isTrip) || (entry.completed_at || details.status === "done")) continue;
     const kind = isTrip ? "trip" : "task";
     if (!categoryEnabled(kind, settings)) continue;
-    const date = String(isTrip ? details.startsOn ?? "" : details.dueDate ?? "").slice(0, 10);
-    const scheduledAt = localDateTimeToInstant(date, "09:00", settings.timeZone);
-    if (scheduledAt) addSchedule(output, `entry:${entry.id}:${kind}:${date}`, kind, scheduledAt, instant, settings);
+    const dueDate = String(isTrip ? details.startsOn ?? "" : details.dueDate ?? "").slice(0, 10);
+    const reminderDaysBefore = isTask && [0, 1, 3, 7].includes(details.reminderDaysBefore) ? details.reminderDaysBefore : 0;
+    const date = subtractDateOnlyDays(dueDate, reminderDaysBefore);
+    const scheduledAt = date ? localDateTimeToInstant(date, "09:00", settings.timeZone) : null;
+    if (scheduledAt) addSchedule(output, `entry:${entry.id}:${kind}:${dueDate}:${reminderDaysBefore}`, kind, scheduledAt, instant, settings);
   }
 
   return [...output.values()].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt) || a.deliveryKey.localeCompare(b.deliveryKey)).slice(0, 4000);

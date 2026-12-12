@@ -30,7 +30,7 @@ export async function GET(request: Request) {
     if (!from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(to) <= Date.parse(from) || Date.parse(to) - Date.parse(from) > 400 * 86400000) {
       return NextResponse.json({ error: "Выберите период календаря не длиннее 13 месяцев." }, { status: 400 });
     }
-    const result = await db.query(`SELECT event.id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
+    const result = await db.query(`SELECT event.id, event.trip_id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
         source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title,
         event_photos.photo_links AS linked_photo_links
       FROM calendar_events event
@@ -87,7 +87,7 @@ export async function GET(request: Request) {
       children: children.rows,
     }, from, to);
     const userEvents = result.rows.map((row) => ({
-      id: row.id, title: row.title, description: row.description, category: row.category,
+      id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
       timeZone: row.time_zone, recurrence: row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
       visibility: row.visibility, canEdit: row.owner_user_id === user.id || Boolean(row.couple_id), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], overrides: overridesByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,

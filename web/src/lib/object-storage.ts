@@ -12,6 +12,7 @@ import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
 import { assertAllowedStagingObjectKey, assertStagingS3Config } from "@/lib/staging-config-core.mjs";
 
 export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+export const MAX_TRIP_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 const MAX_UPLOAD_SECONDS = 300;
 
@@ -164,6 +165,40 @@ export async function deleteStoredImage(key: string): Promise<void> {
   if (!config || !s3) throw new Error("Object storage is not configured.");
   if (!assertAllowedStagingObjectKey(key)) throw new Error("Object key is outside an allowed private storage prefix.");
   await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+}
+
+export async function putPrivateTripAttachment(key: string, body: Buffer, contentType: string): Promise<void> {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  const allowedTypes = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+  if (!config || !s3 || !assertAllowedStagingObjectKey(key) || !allowedTypes.has(contentType)
+      || !Buffer.isBuffer(body) || body.length < 1 || body.length > MAX_TRIP_ATTACHMENT_BYTES) {
+    throw new Error("Trip attachment is not valid for private storage.");
+  }
+  await imageStage("store_trip_attachment", () => s3.send(new PutObjectCommand({
+    Bucket: config.bucket, Key: key, Body: body, ContentLength: body.length,
+    ContentType: contentType, CacheControl: "private, no-store", ContentDisposition: "attachment",
+  })));
+  const stored = await imageStage("verify_trip_attachment", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key })));
+  if (Number(stored.ContentLength) !== body.length || stored.ContentType !== contentType) {
+    throw new Error("Trip attachment storage verification failed.");
+  }
+}
+
+export async function getPrivateTripAttachment(key: string): Promise<{ body: Buffer; contentType: string; size: number } | null> {
+  const config = getObjectStorageConfig();
+  const s3 = getClient();
+  if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
+  const head = await imageStage("read_trip_attachment_head", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key })));
+  const size = Number(head.ContentLength ?? 0);
+  const contentType = head.ContentType ?? "";
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_TRIP_ATTACHMENT_BYTES
+      || !["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"].includes(contentType)) return null;
+  const object = await imageStage("read_trip_attachment", () => s3.send(new GetObjectCommand({ Bucket: config.bucket, Key: key })));
+  if (!object.Body) return null;
+  const body = await imageStage("read_trip_attachment", () => readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_TRIP_ATTACHMENT_BYTES));
+  if (!body || body.length !== size) return null;
+  return { body, contentType, size };
 }
 
 export async function createPrivateImageUrl(key: string, expiresIn = 60, download = false): Promise<string | null> {

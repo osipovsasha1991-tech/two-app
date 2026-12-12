@@ -42,7 +42,8 @@ const required = {
   calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "time_zone", "visibility", "trip_id", "created_by"],
   couple_trips: ["id", "couple_id", "source_entry_id", "title", "country", "cities", "starts_on", "ends_on", "description", "status", "cover_photo_id", "created_by", "created_at", "updated_at"],
   trip_itinerary_items: ["id", "couple_id", "trip_id", "place_entry_id", "trip_date", "title", "starts_at", "location", "description", "url", "sort_order", "completed", "calendar_event_id", "created_by"],
-  trip_bookings: ["id", "couple_id", "trip_id", "booking_type", "title", "starts_at", "ends_at", "address", "reference", "amount", "currency", "url", "comment", "created_by"],
+  trip_bookings: ["id", "couple_id", "trip_id", "booking_type", "title", "starts_at", "ends_at", "address", "reference", "amount", "currency", "url", "comment", "departure", "arrival", "status", "created_by"],
+  trip_booking_attachments: ["id", "couple_id", "trip_id", "booking_id", "file_name", "content_type", "byte_size", "object_key", "created_by", "created_at"],
   trip_packing_items: ["id", "couple_id", "trip_id", "category", "title", "quantity", "assignee_id", "ready", "sort_order", "created_by"],
   couple_finance_categories: ["id", "couple_id", "name", "created_by", "created_at"],
   couple_finance_expenses: ["id", "couple_id", "trip_id", "title", "amount", "currency", "category", "paid_on", "paid_by", "split_method", "comment", "created_by"],
@@ -121,6 +122,7 @@ try {
     [/create index.*couple_trips_dates_idx.*on public\.couple_trips.*\(couple_id, starts_on, ends_on, status\)/, "trip date and status index"],
     [/create index.*trip_itinerary_order_idx.*on public\.trip_itinerary_items.*\(couple_id, trip_id, trip_date, sort_order, starts_at\)/, "trip itinerary ordering index"],
     [/create index.*trip_bookings_trip_dates_idx.*on public\.trip_bookings.*\(couple_id, trip_id, starts_at\)/, "trip booking date index"],
+    [/create index.*trip_booking_attachments_booking_idx.*on public\.trip_booking_attachments.*\(couple_id, booking_id, created_at, id\)/, "booking attachment lookup index"],
     [/create index.*trip_packing_order_idx.*on public\.trip_packing_items.*\(couple_id, trip_id, ready, sort_order, created_at\)/, "trip packing ordering index"],
     [/create index.*couple_finance_expenses_period_idx.*on public\.couple_finance_expenses.*\(couple_id, paid_on desc, currency, category\)/, "finance period index"],
     [/create index.*couple_finance_expenses_trip_idx.*on public\.couple_finance_expenses.*\(couple_id, trip_id, paid_on\).*where \(trip_id is not null\)/, "trip finance expense index"],
@@ -251,6 +253,14 @@ try {
     [/couple_trips:f:foreign key \(couple_id, source_entry_id\) references couple_entries\(couple_id, id\) on delete set null \(source_entry_id\)/, "legacy trip source is pair-scoped"],
     [/trip_itinerary_items:f:foreign key \(couple_id, trip_id\) references couple_trips\(couple_id, id\) on delete cascade/, "itinerary is pair-scoped"],
     [/trip_bookings:f:foreign key \(couple_id, trip_id\) references couple_trips\(couple_id, id\) on delete cascade/, "booking is pair-scoped"],
+    [/trip_bookings:c:check .*booking_type.*flight.*train.*bus.*lodging.*apartment.*restaurant/, "booking type allowlist"],
+    [/trip_bookings:c:check .*status.*planned.*confirmed.*cancelled.*completed/, "booking status allowlist"],
+    [/trip_booking_attachments:u:unique \(object_key\)/, "private booking object key uniqueness"],
+    [/trip_booking_attachments:c:check .*content_type.*application\/pdf.*image\/jpeg.*image\/heif/, "booking attachment MIME allowlist"],
+    [/trip_booking_attachments:c:check .*byte_size.*20971520/, "booking attachment 20 MiB limit"],
+    [/trip_booking_attachments:c:check .*object_key.*bookings.*id/, "booking attachment object key scope"],
+    [/trip_booking_attachments:f:foreign key \(couple_id, booking_id\) references trip_bookings\(couple_id, id\) on delete cascade/, "booking attachment is pair-scoped"],
+    [/trip_booking_attachments:f:foreign key \(couple_id, trip_id\) references couple_trips\(couple_id, id\) on delete cascade/, "booking attachment trip scope"],
     [/trip_packing_items:f:foreign key \(couple_id, trip_id\) references couple_trips\(couple_id, id\) on delete cascade/, "packing item is pair-scoped"],
     [/couple_finance_expenses:f:foreign key \(couple_id, trip_id\) references couple_trips\(couple_id, id\) on delete set null \(trip_id\)/, "trip expense is pair-scoped"],
     [/couple_finance_expense_splits:f:foreign key \(couple_id, expense_id\) references couple_finance_expenses\(couple_id, id\) on delete cascade/, "expense split is pair-scoped"],
@@ -279,6 +289,20 @@ try {
     /new\.couple_id/i.test(function_body)
   );
   if (!validTrigger) missing.push("BEFORE INSERT OR UPDATE OF couple_id couple_members_limit trigger and capacity-check function");
+
+  const tripAttachmentTrigger = await pool.query(`
+    SELECT pg_get_triggerdef(t.oid) AS definition,p.proname AS function_name,p.prosrc AS function_body
+    FROM pg_trigger t JOIN pg_class tbl ON tbl.oid=t.tgrelid JOIN pg_namespace ns ON ns.oid=tbl.relnamespace
+    JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE ns.nspname='public' AND tbl.relname='trip_booking_attachments'
+      AND t.tgname='two_trip_booking_attachment_deletion' AND NOT t.tgisinternal AND t.tgenabled <> 'D'
+  `);
+  const validTripAttachmentTrigger = tripAttachmentTrigger.rows.some(({ definition,function_name,function_body }) =>
+    function_name === "two_enqueue_trip_booking_attachment_deletion" &&
+    /before delete on (?:public\.)?trip_booking_attachments/i.test(definition) &&
+    /insert into object_storage_deletions/i.test(function_body) && /old\.object_key/i.test(function_body)
+  );
+  if (!validTripAttachmentTrigger) missing.push("booking attachment deletion trigger queues private object cleanup");
 
   const financeTriggers = await pool.query(`
     SELECT tbl.relname AS table_name,t.tgname,p.proname,c.condeferrable,c.condeferred
@@ -319,7 +343,7 @@ try {
   const expiredPhotoUploadFunction = await pool.query("SELECT to_regprocedure('public.two_enqueue_expired_photo_uploads()') IS NOT NULL AS exists");
   if (!expiredPhotoUploadFunction.rows[0]?.exists) missing.push("expired photo upload cleanup function");
 
-  const rlsTables = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
+  const rlsTables = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_booking_attachments", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
   const rlsState = await pool.query(`
     SELECT c.relname AS table_name, c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -373,6 +397,7 @@ try {
     ["couple_trips", "two_couple_trips_access", "ALL"],
     ["trip_itinerary_items", "two_trip_itinerary_access", "ALL"],
     ["trip_bookings", "two_trip_bookings_access", "ALL"],
+    ["trip_booking_attachments", "two_trip_booking_attachments_access", "ALL"],
     ["trip_packing_items", "two_trip_packing_access", "ALL"],
     ["couple_finance_categories", "two_finance_categories_access", "ALL"],
     ["couple_finance_expenses", "two_finance_expenses_access", "ALL"],
