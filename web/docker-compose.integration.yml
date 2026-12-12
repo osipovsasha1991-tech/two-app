@@ -106,12 +106,10 @@ services:
       - caddy-config:/config
     ports:
       - "127.0.0.1:13443:13443"
-      - "127.0.0.1:13444:13444"
     networks:
       two-integration:
         aliases:
           - two.test
-          - s3.two.test
       two-host-access: {}
     healthcheck:
       test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
@@ -160,7 +158,7 @@ services:
       SMTP_USER: two-local-integration@example.invalid
       SMTP_PASSWORD: ${TWO_LOCAL_SMTP_PASSWORD:?Run npm run local:env first}
       SMTP_SECURE: "0"
-      S3_ENDPOINT: https://s3.two.test:13444
+      S3_ENDPOINT: https://two.test:13443
       S3_REGION: us-east-1
       S3_BUCKET: two-local-integration
       S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
@@ -226,13 +224,13 @@ services:
       TWO_TEST_DB_ALLOWLIST: '[{"host":"postgres","port":5432,"database":"two_local_test"}]'
       PRODUCTION_DB_TARGETS: ${PRODUCTION_DB_TARGETS:?Run npm run local:env first}
       TWO_ENABLE_LOCAL_S3_INTEGRATION_TESTS: "1"
-      TWO_TEST_S3_ENDPOINT: https://s3.two.test:13444
+      TWO_TEST_S3_ENDPOINT: https://two.test:13443
       TWO_TEST_S3_REGION: us-east-1
       TWO_TEST_S3_BUCKET: two-local-integration
       TWO_TEST_S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}
       TWO_TEST_S3_SECRET_ACCESS_KEY: ${TWO_LOCAL_S3_SECRET_ACCESS_KEY:?Run npm run local:env first}
-      TWO_TEST_S3_ALLOWLIST: '[{"endpoint":"https://s3.two.test:13444","region":"us-east-1","bucket":"two-local-integration"}]'
-      S3_ENDPOINT: https://s3.two.test:13444
+      TWO_TEST_S3_ALLOWLIST: '[{"endpoint":"https://two.test:13443","region":"us-east-1","bucket":"two-local-integration"}]'
+      S3_ENDPOINT: https://two.test:13443
       S3_REGION: us-east-1
       S3_BUCKET: two-local-integration
       S3_ACCESS_KEY_ID: ${TWO_LOCAL_S3_ACCESS_KEY_ID:?Run npm run local:env first}

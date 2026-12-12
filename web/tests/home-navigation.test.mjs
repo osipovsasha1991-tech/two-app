@@ -8,6 +8,7 @@ const profilePanels = await readFile(new URL("../src/app/space/profile-panels.ts
 const summaryApi = await readFile(new URL("../src/app/api/home/summary/route.ts", import.meta.url), "utf8");
 const globals = await readFile(new URL("../src/app/globals.css", import.meta.url), "utf8");
 const photos = await readFile(new URL("../src/app/space/couple-photos.tsx", import.meta.url), "utf8");
+const retryablePhoto = await readFile(new URL("../src/components/retryable-photo-image.tsx", import.meta.url), "utf8");
 const coupleApi = await readFile(new URL("../src/app/api/couples/mine/route.ts", import.meta.url), "utf8");
 
 test("home partner-wishlist cards open the wishlist profile and prioritize the selected item", () => {
@@ -26,13 +27,16 @@ test("home summary uses authenticated couple data and private no-store responses
 });
 
 test("recent memory cards open the selected private photo in the memories viewer", () => {
-  assert.match(home, /onClick=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
+  assert.match(home, /onOpen=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
   assert.match(home, /function openRecentMemory\(photoId: string\)[\s\S]*setFocusPhotoId\(photoId\)[\s\S]*activateTab\("memories"\)/u);
   assert.match(home, /<CouplePhotos focusPhotoId=\{focusPhotoId\}/u);
   assert.match(photos, /photos\.find\(\(item\) => item\.id === focusPhotoId\)/u);
   assert.match(photos, /handledFocusPhotoId\.current = focusPhotoId;[\s\S]*openPhoto\(photo\)/u);
   assert.match(photos, /requestAnimationFrame\([\s\S]*openPhoto\(photo\)[\s\S]*cancelAnimationFrame\(frame\)/u);
-  assert.match(home, /homeSummary\.onThisDay\.map\(\(photo\) => <button[\s\S]*onClick=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
+  assert.match(home, /homeSummary\.onThisDay\.map\(\(photo\) => <RetryablePhotoImage[\s\S]*onOpen=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
+  assert.match(retryablePhoto, /Фото временно недоступно/u);
+  assert.match(retryablePhoto, /Повторить загрузку/u);
+  assert.match(retryablePhoto, /setAttempt\(\(current\) => current \+ 1\)/u);
 });
 
 test("shared couple cover can only be set by the owner from a photo in the same couple", () => {

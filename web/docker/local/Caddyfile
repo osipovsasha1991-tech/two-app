@@ -4,10 +4,14 @@
 
 https://two.test:13443 {
 	tls internal
-	reverse_proxy app:3000
-}
-
-https://s3.two.test:13444 {
-	tls internal
-	reverse_proxy rustfs:9000
+	@local_s3 path /two-local-integration /two-local-integration/*
+	handle @local_s3 {
+		reverse_proxy rustfs:9000 {
+			# Preserve the original authority including :13443; SigV4 signs Host verbatim.
+			header_up Host {http.request.hostport}
+		}
+	}
+	handle {
+		reverse_proxy app:3000
+	}
 }

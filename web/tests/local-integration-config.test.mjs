@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { isLocalIntegrationMode } from "../scripts/local-integration.mjs";
 import {
   assertLocalIntegrationAppConfig,
@@ -100,6 +101,7 @@ test("local integration rejects production, staging, missing confirmation and in
     { DB_SSL_MODE: "disable" },
     { TWO_LOCAL_PG_CA_FILE: "certs/root.crt" },
     { S3_ENDPOINT: "https://s3.twcstorage.ru" },
+    { S3_ENDPOINT: "https://s3.two.test:13444" },
     { S3_BUCKET: "two-photos" },
     { SMTP_HOST: "sandbox.smtp.mailtrap.io" },
     { SMTP_SECURE: "1" },
@@ -124,4 +126,11 @@ test("local test target requires one exact isolated database, protected producti
     { TWO_TEST_DB_USER: "two_test_runtime" },
     { TWO_TEST_DB_RUNTIME_USER: "two_test_migrator" },
   ]) assert.throws(() => assertLocalIntegrationTestTarget(testConfig(overrides)));
+});
+
+test("local Caddy S3 proxy preserves the signed Host authority including the published HTTPS port", async () => {
+  const caddy = await readFile(new URL("../docker/local/Caddyfile", import.meta.url), "utf8");
+  assert.match(caddy, /reverse_proxy rustfs:9000\s*\{[\s\S]*?header_up Host \{http\.request\.hostport\}/u);
+  assert.doesNotMatch(caddy, /header_up Host \{http\.request\.host\}/u);
+  assert.match(caddy, /@local_s3 path \/two-local-integration \/two-local-integration\//u);
 });

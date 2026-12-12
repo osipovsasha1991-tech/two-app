@@ -1,7 +1,10 @@
 export const LOCAL_INTEGRATION_CONFIRMATION = "I_UNDERSTAND_THIS_IS_LOCAL_ONLY";
 export const LOCAL_INTEGRATION_APP_URL = "https://two.test:13443";
 export const LOCAL_INTEGRATION_DB = Object.freeze({ host: "postgres", port: 5432, database: "two_local_test", runtimeRole: "two_test_runtime", migratorRole: "two_test_migrator" });
-export const LOCAL_INTEGRATION_S3 = Object.freeze({ endpoint: "https://s3.two.test:13444", region: "us-east-1", bucket: "two-local-integration" });
+// Presigned URLs are consumed by the browser, so local uploads and private reads
+// must use the same host-visible origin as the app. Caddy routes this bucket path
+// to RustFS while preserving the signed path and Host header.
+export const LOCAL_INTEGRATION_S3 = Object.freeze({ endpoint: LOCAL_INTEGRATION_APP_URL, region: "us-east-1", bucket: "two-local-integration" });
 export const LOCAL_INTEGRATION_SMTP = Object.freeze({ host: "mailpit", port: 1025, user: "two-local-integration@example.invalid" });
 export const LOCAL_INTEGRATION_PG_CA_FILE = "/run/postgres-public-ca/ca.crt";
 export const LOCAL_INTEGRATION_HOST_PG_CA_FILE = ".local-integration/postgres-ca.crt";
