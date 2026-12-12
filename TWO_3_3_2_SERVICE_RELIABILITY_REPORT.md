@@ -189,4 +189,4 @@ git diff --check
 - tests: `web/tests/db-diagnostics.test.mjs`, `web/tests/e2e/{app-shell.spec.ts,two-user-flow.spec.ts}`, `web/tests/image-diagnostics.test.mjs`, `web/tests/integration/{api-smoke.test.mjs,local-s3.test.mjs,mailpit.test.mjs,postgres.test.mjs}`, `web/tests/{local-baseline-core.test.mjs,local-integration-config.test.mjs,memories.test.mjs,notification-push.test.mjs,object-storage.test.mjs,photo-upload-privacy.test.mjs,production-supervisor.test.mjs,profile-calendar-core.test.mjs,security-core.test.mjs,service-diagnostics.test.mjs,travel-workflow.test.mjs}`;
 - package/test setup: `web/package.json`, `web/playwright.config.ts`.
 
-Секретные локальные env-файлы, резервные копии, приватные ключи, `.env.local`, `Pass/` и `test-results/` не добавлялись в Git. Изменения будут зафиксированы только локально; push, merge и deployment не выполнялись.
+Секретные локальные env-файлы, резервные копии, приватные ключи, `.env.local`, `Pass/` и `test-results/` не добавлялись в Git. Change set зафиксирован локальным коммитом `cb61574` на ветке `codex/two-3-3-2-travel`; рабочая копия после коммита чистая. Push, merge и deployment не выполнялись.
