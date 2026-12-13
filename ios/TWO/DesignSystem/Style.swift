@@ -13,6 +13,9 @@ enum Ink {
     static let surface = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 0.105, green: 0.16, blue: 0.135, alpha: 1)
         : UIColor(red: 1, green: 0.996, blue: 0.98, alpha: 1) })
+    static let detail = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 0.75, green: 0.80, blue: 0.77, alpha: 1)
+        : UIColor(red: 0.34, green: 0.37, blue: 0.35, alpha: 1) })
     static let gutter: CGFloat = 18
     static let radius: CGFloat = 22
     static let gap: CGFloat = 16
@@ -76,7 +79,9 @@ struct Skeleton: View {
                     .frame(height: CGFloat(height))
             }
         }
-        .padding(Ink.gutter).accessibilityElement(children: .ignore).accessibilityLabel("Загрузка").accessibilityIdentifier("loading")
+        .padding(Ink.gutter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Ink.paper.ignoresSafeArea())
+        .accessibilityElement(children: .ignore).accessibilityLabel("Загрузка").accessibilityIdentifier("loading")
         .onAppear {
             if !reduced { withAnimation(.easeInOut(duration: 0.85).repeatForever()) { pulse = true } }
         }
@@ -106,7 +111,7 @@ struct Row: View {
             Image(systemName: icon).foregroundStyle(Ink.leaf).frame(width: 26).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Ink.detail) }
             }
             Spacer(minLength: 0)
         }.frame(minHeight: 44).contentShape(Rectangle()).accessibilityElement(children: .combine)

@@ -73,7 +73,7 @@ struct Root: View {
             case .signedOut: SignIn()
             case .locked: LockScreen()
             case .setup: Setup()
-            case .ready: SpaceTabs().id(store.sessionID)
+            case .ready: SpaceTabs().id(store.sessionID).transition(.identity)
             case .unavailable:
                 RetryView(message: "Проверьте подключение к интернету.") { await store.restore() }
             }

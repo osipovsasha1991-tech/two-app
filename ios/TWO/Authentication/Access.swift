@@ -30,19 +30,20 @@ struct SignIn: View {
                 }
                 VStack(spacing: 16) {
                     if store.environment == .mock {
-                        Text("Локальная демонстрация · синтетические данные").font(.footnote).foregroundStyle(.secondary)
+                        Text("Локальная демонстрация · синтетические данные").font(.footnote).foregroundStyle(Ink.detail)
                     }
-                    TextField("Email", text: $email)
+                    TextField("Email", text: $email, prompt: Text("Email").foregroundColor(Ink.detail))
                         .keyboardType(.emailAddress).textContentType(.emailAddress)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: 0)
                         .accessibilityIdentifier("auth.email")
                     if step == .register {
                         Divider()
-                        TextField("Ваше имя", text: $name).textContentType(.givenName).accessibilityIdentifier("auth.name")
+                        TextField("Ваше имя", text: $name, prompt: Text("Ваше имя").foregroundColor(Ink.detail))
+                            .textContentType(.givenName).accessibilityIdentifier("auth.name")
                     }
                     if step == .signIn || step == .register {
                         Divider()
-                        SecureField("Пароль", text: $password)
+                        SecureField("Пароль", text: $password, prompt: Text("Пароль").foregroundColor(Ink.detail))
                             .textContentType(step == .register ? .newPassword : .password)
                             .focused($focus, equals: 1).accessibilityIdentifier("auth.password")
                     }

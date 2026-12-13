@@ -10,7 +10,16 @@ struct Home: View {
             Page(spacing: 20) {
                 CachedLabel(saved: result.saved)
                 VStack(alignment: .leading, spacing: 6) {
-                    Kicker(result.value.couple?.name ?? "Ваш общий мир")
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Kicker(result.value.couple?.name ?? "Ваш общий мир")
+                        if store.environment != .production {
+                            Spacer(minLength: 0)
+                            Text(store.environment == .mock ? "Демо" : "Стенд")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Ink.leaf).fixedSize()
+                                .accessibilityIdentifier("home.environment")
+                        }
+                    }
                     Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                 }
                 hero(result.value)
@@ -24,9 +33,6 @@ struct Home: View {
         }
         .navigationTitle("TWO.").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if store.environment != .production { Kicker(store.environment == .mock ? "Демо" : "Стенд") }
-            }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) { Label("Уведомления", systemImage: "bell") }
             }

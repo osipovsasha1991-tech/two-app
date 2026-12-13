@@ -53,7 +53,7 @@ enum Platform {
     }
 
     static func toggleNetwork(_ store: Store) async {
-        guard let mock = await store.client.transport as? MockServer else { return }
+        guard let mock = store.client.transport as? MockServer else { return }
         if !store.offline { _ = try? await store.repository.home() }
         await mock.setOffline(!store.offline)
         await store.restore()

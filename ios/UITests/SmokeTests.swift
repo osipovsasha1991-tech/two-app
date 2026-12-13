@@ -35,7 +35,7 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--" + theme])
         capture(theme + "-welcome")
         signIn(app)
-        XCTAssertTrue(app.staticTexts["home.title"].waitForExistence(timeout: 15))
+        home(app)
         capture(theme + "-home")
         let sections = [("Планы","calendar.picker","calendar"),("Фото","albums.title","albums"),
                         ("Коллекция","module.recipe","collection"),("Мы","profile.edit","profile")]
@@ -53,7 +53,8 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor private func element(_ app: XCUIApplication, _ key: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: key).firstMatch
+        if key.hasPrefix("module.") { return app.descendants(matching: .any)[key] }
+        return app.descendants(matching: .any).matching(identifier: key).firstMatch
     }
 
     @MainActor private func tap(_ app: XCUIApplication, _ key: String,
@@ -71,6 +72,10 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["home.title"].waitForExistence(timeout: 15))
         XCTAssertTrue(element(app,"home.days").waitForExistence(timeout: 5))
         XCTAssertTrue(element(app,"home.days").label.contains("вместе"))
+        let environment = app.staticTexts["home.environment"]
+        XCTAssertTrue(environment.waitForExistence(timeout: 6))
+        XCTAssertEqual(environment.label, "Демо")
+        XCTAssertTrue(app.tabBars.buttons["Главная"].isHittable)
     }
 
     @MainActor private func back(_ app: XCUIApplication) {
@@ -201,7 +206,9 @@ final class SmokeTests: XCTestCase {
     @MainActor func testLoadingEmptyAndLargeText() {
         let app = launch(["--slow-home","--light","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryXXXL"])
         signIn(app)
-        XCTAssertTrue(element(app,"loading").waitForExistence(timeout: 8))
+        let skeleton = element(app, "loading")
+        XCTAssertTrue(skeleton.waitForExistence(timeout: 8))
+        XCTAssertEqual(skeleton.label, "Загрузка")
         capture("loading")
         home(app)
         capture("large-text-home")

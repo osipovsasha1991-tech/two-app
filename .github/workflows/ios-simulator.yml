@@ -25,12 +25,18 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
     # Both choices are standard images. A dispatch cannot inject arbitrary runner labels.
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 80
+    # Each simulator gets a clean host, its own time budget and its own result bundle.
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [pro-max, compact]
+    timeout-minutes: 110
     defaults:
       run:
         shell: bash
         working-directory: ios
     env:
+      DEVICE: ${{ matrix.device }}
       PROJECT: TWO.xcodeproj
       SCHEME: TWO-Mock
       OUT: ${{ github.workspace }}/ios/results
@@ -94,19 +100,25 @@ jobs:
                   options.append((rank, -int(match[1]), -int(match[2]), d["name"], d["udid"], d["state"]))
           if not options:
               sys.exit("No iOS 17+ iPhone simulator installed")
-          rank, major, minor, model, udid, state = min(options)
+          if os.environ.get("DEVICE") == "compact":
+              options = [d for d in options if not any(s in d[3] for s in ("Max","Plus","Air"))]
+              if not options:
+                  print("::warning::No compact iPhone on this image. Compact coverage unavailable.")
+                  sys.exit(0)
+              options.sort(key=lambda x: (not any(s in x[3] for s in ("mini", "SE")), x[1], x[2], x[3]))
+          else:
+              options.sort()
+              if options[0][0] > 2:
+                  sys.exit("No Pro Max installed")
+          rank, major, minor, model, udid, state = options[0]
           print(model, -major, -minor, state)
           with open(os.environ["GITHUB_ENV"], "a") as out:
               print("UDID=" + udid, file=out)
               print("SIM_STATE=" + state, file=out)
-              smaller = [d for d in options if d[4] != udid and not any(s in d[3] for s in ("Max","Plus","Air"))]
-              if smaller:
-                  small = min(smaller, key=lambda x: (not any(s in x[3] for s in ("mini", "SE")), x[1], x[2], x[3]))
-                  print("Compact:", small[3], -small[1], -small[2])
-                  print("COMPACT=" + small[4], file=out)
           PY
 
       - name: Begin simulator startup while Xcode builds
+        if: env.UDID != ''
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -135,7 +147,7 @@ jobs:
           ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
 
       - name: Compile other configurations for Simulator without installing or launching them
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           for config in Staging Production; do
@@ -150,7 +162,7 @@ jobs:
       - name: Wait for SpringBoard, install and launch the Mock app twice
         id: launch
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
@@ -164,6 +176,7 @@ jobs:
           done
 
       - name: Run XCUITest on synthetic data
+        timeout-minutes: 65
         if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
           set -euo pipefail
@@ -180,33 +193,18 @@ jobs:
               sys.exit("Not all eight smoke tests passed")
           PY
 
-      - name: Repeat UI tests on compact iPhone when available
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.COMPACT != '' }}
-        run: |
-          set -euo pipefail
-          xcrun simctl shutdown "$UDID"
-          xcrun simctl bootstatus "$COMPACT" -b 2>&1 | tee "$OUT/compact-boot.log"
-          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
-            -destination "platform=iOS Simulator,id=$COMPACT" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -parallel-testing-enabled NO -resultBundlePath "$OUT/Compact.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            test-without-building 2>&1 | tee "$OUT/compact-ui.log"
-
       - name: Export screenshots and diagnostics
         if: always()
         run: |
           set -euo pipefail
-          if [[ -d "$OUT/Compact.xcresult" ]]; then
-            xcrun xcresulttool export attachments --path "$OUT/Compact.xcresult" --output-path "$OUT/compact-screenshots"
-          fi
-          if [[ -d "$OUT/Smoke.xcresult" ]]; then
+          if [[ -f "$OUT/Smoke.xcresult/Info.plist" ]]; then
             xcrun xcresulttool export attachments --path "$OUT/Smoke.xcresult" \
               --output-path "$OUT/screenshots" 2>&1 | tee "$OUT/export.log"
             python3 - "$OUT/screenshots" <<'PY'
           import pathlib, sys
           images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
-          if len(images) < 13:
-              sys.exit(f"Expected 13 screenshots, found {len(images)}")
+          if len(images) < 25:
+              sys.exit(f"Expected 25 screenshots, found {len(images)}")
           PY
           fi
 
@@ -214,7 +212,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: TWO-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
+          name: TWO-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.device }}
           path: ios/results/
           if-no-files-found: warn
           retention-days: 3

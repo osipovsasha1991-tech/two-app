@@ -154,7 +154,7 @@ actor MockServer: Transport {
         guard signedIn && request.value(forHTTPHeaderField: "Cookie") != nil else { return try answer([:], 401) }
         if r == .home && slowHome {
             slowHome = false
-            try await Task.sleep(nanoseconds: 4_000_000_000)
+            try await Task.sleep(nanoseconds: 9_000_000_000)
         }
         if method == "GET" { return try read(r, params: params) }
         switch r {
