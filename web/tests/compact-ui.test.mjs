@@ -39,7 +39,7 @@ test("compact layout reserves room for fixed bottom navigation and safe area", (
   assert.match(nav, /min-height:\s*calc\(60px \+ env\(safe-area-inset-bottom\)\)/u);
   assert.match(page, /<nav className="bottom-nav"/u);
   assert.match(page, /home-content-grid/u);
-  assert.match(css, /\.home-content-grid\s*\{[^}]*display:\s*contents/u);
+  assert.match(css, /\.home-content-grid\s*\{[^}]*display:\s*grid[^}]*gap:\s*var\(--space-3\)/u);
   assert.match(css, /@media \(min-width:\s*1024px\)[\s\S]*?\.home-content-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2/u);
   assert.match(dialog, /max-w-md rounded-\[1\.75rem\] p-4 sm:p-5/u);
   assert.match(css, /\.two-dialog:not\(\.two-dialog--fullscreen\)\s*\{[^}]*padding:\s*16px/u);

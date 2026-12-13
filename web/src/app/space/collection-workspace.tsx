@@ -17,18 +17,18 @@ type Module = {
 type SummaryEntry = { id: string; kind: string; collectionCategory?: string | null };
 
 const modules: Module[] = [
-  { id: "recipe", title: "Рецепты", description: "Вкусы, которые хочется разделить", kind: "collection", category: "recipe", icon: "Р" },
-  { id: "shopping", title: "Покупки", description: "Общие списки для повседневных дел", kind: "collection", category: "shopping", icon: "П" },
-  { id: "task", title: "Планы и задачи", description: "Договорённости, сроки и маленькие шаги", kind: "collection", category: "task", icon: "З" },
-  { id: "trips", title: "Путешествия", description: "Маршруты, брони, общий бюджет и воспоминания", kind: "trips", icon: "ПУ" },
-  { id: "finance", title: "Финансы", description: "Расходы, справедливые доли и бюджеты пары", kind: "finance", icon: "₽" },
-  { id: "place", title: "Места", description: "Адреса, куда хочется прийти вдвоём", kind: "collection", category: "place", icon: "М" },
-  { id: "note", title: "Заметки", description: "Мысли и важные мелочи рядом", kind: "note", icon: "ЗА" },
-  { id: "link", title: "Ссылки", description: "Полезное и вдохновляющее в одном месте", kind: "collection", category: "link", icon: "↗" },
-  { id: "goal", title: "Цели", description: "Общие планы с видимым прогрессом", kind: "goal", icon: "Ц" },
-  { id: "habit", title: "Привычки", description: "Небольшие ритуалы, которые сближают", kind: "habit", icon: "·" },
-  { id: "date_idea", title: "Идеи для двоих", description: "Поводы устроить особенный вечер", kind: "collection", category: "date_idea", icon: "♡" },
-  { id: "media", title: "Книги и медиа", description: "Что посмотреть, прочитать или послушать", kind: "collection", category: "media", icon: "К" },
+  { id: "recipe", title: "Рецепты", description: "Вкусы, которые хочется разделить", kind: "collection", category: "recipe", icon: "M6 14a5 5 0 0 1 1-10 6 6 0 0 1 10 0 5 5 0 0 1 1 10v7H6z M6 17h12" },
+  { id: "shopping", title: "Покупки", description: "Общие списки для повседневных дел", kind: "collection", category: "shopping", icon: "M3 7h18l-2 14H5z M8 10V6a4 4 0 0 1 8 0v4" },
+  { id: "task", title: "Планы и задачи", description: "Договорённости, сроки и маленькие шаги", kind: "collection", category: "task", icon: "M5 3h14v18H5z M8 8l2 2 5-4 M8 15h8" },
+  { id: "trips", title: "Путешествия", description: "Маршруты, брони, общий бюджет и воспоминания", kind: "trips", icon: "M4 7h16v13H4z M9 7V4h6v3 M8 7v13 M16 7v13" },
+  { id: "finance", title: "Финансы", description: "Расходы, справедливые доли и бюджеты пары", kind: "finance", icon: "M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7 M21 13h-6v3h6" },
+  { id: "place", title: "Места", description: "Адреса, куда хочется прийти вдвоём", kind: "collection", category: "place", icon: "M20 10q0 5-8 12Q4 15 4 10a8 8 0 0 1 16 0 M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0" },
+  { id: "note", title: "Заметки", description: "Мысли и важные мелочи рядом", kind: "note", icon: "M5 3h14v13l-5 5H5z M14 21v-5h5 M8 8h8 M8 12h5" },
+  { id: "link", title: "Ссылки", description: "Полезное и вдохновляющее в одном месте", kind: "collection", category: "link", icon: "M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2 M14 10a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" },
+  { id: "goal", title: "Цели", description: "Общие планы с видимым прогрессом", kind: "goal", icon: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 12h.1" },
+  { id: "habit", title: "Привычки", description: "Небольшие ритуалы, которые сближают", kind: "habit", icon: "M20 8a9 9 0 1 0 1 7 M20 3v5h-5 M8 12l3 3 5-6" },
+  { id: "date_idea", title: "Идеи для двоих", description: "Поводы устроить особенный вечер", kind: "collection", category: "date_idea", icon: "M12 21 4 13C-2 6 7 0 12 7c5-7 14-1 8 6z" },
+  { id: "media", title: "Книги и медиа", description: "Что посмотреть, прочитать или послушать", kind: "collection", category: "media", icon: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" },
 ];
 
 const kindPlural = (count: number) => count === 1 ? "запись" : count > 1 && count < 5 ? "записи" : "записей";
@@ -160,7 +160,7 @@ export default function CollectionWorkspace({
         const count = module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
         return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
-            <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]">{module.icon}</span>
+            <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>
             <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${kindPlural(count)}`}</span>
           </div>
           <h2 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h2>

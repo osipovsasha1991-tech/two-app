@@ -29,6 +29,26 @@ function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
 }
 
+async function checkLayout(page: Page, tab: string) {
+  const viewport = page.viewportSize()!;
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => page.evaluate((tab) => {
+      const panel = document.querySelector<HTMLElement>(`[data-space-tab="${tab}"]`)!;
+      const nav = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+      const root = document.documentElement;
+      return {
+        width: root.scrollWidth,
+        compact: [...panel.querySelectorAll(".home-feature-grid, .home-actions-grid, .home-content-grid")].every((grid) =>
+          parseFloat(getComputedStyle(grid).rowGap) <= 16 && [...grid.children].every((card) => getComputedStyle(card).marginTop === "0px")),
+        clear: panel.getBoundingClientRect().bottom + scrollY <= root.scrollHeight - nav.height + 1,
+        targets: [...document.querySelectorAll(".bottom-nav button")].filter((b) => b.clientWidth >= 44 && b.clientHeight >= 44).length,
+      };
+    }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 5 });
+  }
+  await page.setViewportSize(viewport);
+}
+
 async function api(
   context: BrowserContext,
   method: string,
@@ -362,6 +382,13 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     });
     const expectedDaysTogether = Math.floor((Date.parse(`${todayInMoscow}T00:00:00.000Z`) - Date.parse(`${relationshipStart}T00:00:00.000Z`)) / 86_400_000) + 1;
     await expect(page.locator(".days-card .days-number")).toHaveText(String(expectedDaysTogether));
+    if (asRecord(summary.data.nextTrip).calendarEventId) {
+      const albumAction = page.getByRole("button", { name: "Создать альбом воспоминаний" });
+      await expect(albumAction).toBeVisible();
+      expect(await albumAction.evaluate((button) => getComputedStyle(button).color !== getComputedStyle(button).backgroundColor)).toBe(true);
+      await expect(albumAction).toHaveCSS("color", "rgb(37, 70, 56)");
+    }
+    await checkLayout(page, "home");
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
     await page.getByRole("button", { name: "Добавить событие", exact: true }).click();
     let calendarDialog = page.getByRole("dialog", { name: "Новое событие" });
@@ -397,6 +424,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const yearSelector = page.getByRole("combobox", { name: "Год" });
     await monthSelector.selectOption("2");
     await yearSelector.selectOption("2027");
+    await checkLayout(page, "calendar");
     await page.evaluate(() => {
       window.scrollTo(0, document.documentElement.scrollHeight);
     });
@@ -411,6 +439,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     });
     expect(navHitTarget, "Bottom navigation must receive pointer input over calendar content").toEqual({ navZIndex: "40", hitIsTab: true });
     await activateBottomNav(page, collectionTab, testInfo.project.name);
+    await expect(page.locator(".module-card svg path")).toHaveCount(12);
+    await checkLayout(page, "collection");
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
     await expect(monthSelector).toHaveValue("2");
     await expect(yearSelector).toHaveValue("2027");
@@ -447,6 +477,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
     expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
     await page.getByRole("button", { name: "Бронирования", exact: true }).click();
+    await checkLayout(page, "collection");
     const pdfOpenLink = page.getByRole("link", { name: "two-e2e-synthetic.pdf", exact: true });
     await expect(pdfOpenLink).toBeVisible();
     const pdfRoute = `/api/couples/trips/attachments/${attachmentId}`;
@@ -547,6 +578,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("button", { name: "← Назад в профиль" })).toBeVisible();
     await page.getByRole("button", { name: "← Назад в профиль" }).click();
     await expect(page.getByRole("tab", { name: "Мы" })).toBeVisible();
+    await checkLayout(page, "profile");
     await page.getByRole("tab", { name: "Мы" }).click();
     await expect(page.getByText("В паре уже два участника — приглашение недоступно.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Создать новое приглашение" })).toHaveCount(0);

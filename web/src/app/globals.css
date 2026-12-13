@@ -531,7 +531,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
   line-height: 1.3;
 }
 
-.two-dialog #two-dialog-description {
+.two-dialog [id$="-description"] {
   margin-top: 8px;
   line-height: 1.5;
 }
@@ -546,6 +546,80 @@ a:focus-visible:not([data-button-variant="primary"]) {
   }
 }
 
+.two-dialog-backdrop {
+  z-index: 110;
+}
+
+.two-dialog {
+  min-width: 0;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  overflow-wrap: anywhere;
+}
+
+.two-dialog::-webkit-scrollbar {
+  width: 5px;
+}
+
+.two-dialog::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 6px;
+}
+
+.two-dialog--fullscreen > .sticky {
+  margin-inline: -16px;
+  padding-inline: 16px;
+}
+
+.photo-viewer :is(div, label, input, select, button, a) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.photo-viewer :is(input, select) {
+  width: 100%;
+}
+
+.photo-viewer .photo-controls {
+  flex-wrap: wrap;
+}
+
+.photo-controls button {
+  flex: 1 1 auto;
+  font-size: 14px;
+}
+
+.home-content-grid .trip-album-action {
+  background: var(--paper);
+  color: var(--forest);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+[data-space-tab="home"] {
+  overflow-wrap: anywhere;
+}
+
+.app-shell .content .home-content-grid > section {
+  margin-top: 0;
+  min-width: 0;
+}
+
+.home-content-grid > section:has(form) {
+  grid-column: 1 / -1;
+}
+
+.home-overview .welcome {
+  padding-bottom: 0;
+}
+
+.home-overview :is(.quick-card, .next-event-card, .create-event-prompt),
+.home-content-grid > section {
+  border-radius: 12px;
+}
+
 .home-overview {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -558,7 +632,10 @@ a:focus-visible:not([data-button-variant="primary"]) {
 }
 
 .home-content-grid {
-  display: contents;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-3);
 }
 
 .home-feature-grid,
@@ -679,13 +756,13 @@ a:focus-visible:not([data-button-variant="primary"]) {
   .home-feature-grid,
   .home-actions-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+    align-items: stretch;
   }
 
   .home-content-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+    align-items: stretch;
     gap: var(--space-4);
     margin-top: var(--space-4);
   }

@@ -202,6 +202,25 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     const photoDialog = page.getByRole("dialog", { name: "Воспоминание" });
     const closePhoto = photoDialog.getByRole("button", { name: "Закрыть окно" });
     await expect(closePhoto).toBeVisible();
+    const viewport = page.viewportSize()!;
+    for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await photoDialog.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight; });
+      await expect.poll(() => closePhoto.evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const dialog = button.closest('[role="dialog"]')!;
+        return {
+          viewport: document.documentElement.clientWidth,
+          page: document.documentElement.scrollWidth,
+          overflow: dialog.scrollWidth - dialog.clientWidth,
+          nested: [...dialog.querySelectorAll("*")].filter((child) =>
+            /auto|scroll/.test(getComputedStyle(child).overflowY) && child.scrollHeight > child.clientHeight).length,
+          canTap: button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)),
+        };
+      }), { message: `Photo at ${width}px` }).toEqual({ viewport: width, page: width, overflow: 0, nested: 0, canTap: true });
+    }
+    await page.setViewportSize(viewport);
+    await expect(closePhoto).toBeVisible();
     await photoDialog.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     await expect(closePhoto).toBeInViewport();
     const closePhotoBounds = await closePhoto.boundingBox();
@@ -213,8 +232,11 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
         await expect(photoDialog).toBeVisible();
       }
       if (cycle === 0) await page.goBack();
-      // This action also pops a same-document history entry; avoid Playwright's WebKit navigation auto-wait.
-      else if (cycle === 1) await closePhoto.evaluate((button: HTMLButtonElement) => button.click());
+      else if (cycle === 1) {
+        await photoDialog.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight; });
+        if (test.info().project.use.hasTouch) await closePhoto.tap({ timeout: 5000 });
+        else await closePhoto.click({ timeout: 5000 });
+      }
       else await page.keyboard.press("Escape");
       await expect(photoDialog).toHaveCount(0);
       const memoriesTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" });
