@@ -7,13 +7,26 @@ on:
       - main
       - staging
       - codex/**
+      # This isolated native branch must not provision the Web integration database.
+      - '!codex/two-ios-1-0'
   workflow_dispatch:
+    inputs:
+      target:
+        description: Manual validation target
+        type: choice
+        options: [web, ios-simulator]
+        default: web
 
 permissions:
   contents: read
 
 jobs:
+  ios-simulator:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0' && inputs.target == 'ios-simulator'
+    uses: ./.github/workflows/ios-simulator.yml
+
   local-release-gate:
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'ios-simulator'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:

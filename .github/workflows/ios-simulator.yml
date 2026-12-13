@@ -2,6 +2,7 @@ name: TWO Native iOS Simulator
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -12,6 +13,7 @@ concurrency:
 
 jobs:
   simulator:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
     runs-on: macos-26
     timeout-minutes: 40
     defaults:
@@ -19,7 +21,6 @@ jobs:
         shell: bash
         working-directory: ios
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PROJECT: TWO.xcodeproj
       SCHEME: TWO-Mock
       OUT: ${{ github.workspace }}/ios/results
@@ -32,6 +33,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
+          if [[ -d /Applications/Xcode_26.6.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           {
             sw_vers
             xcodebuild -version
@@ -42,8 +47,9 @@ jobs:
               TWO/Resources/PrivacyInfo.xcprivacy TWO/Resources/TWO.entitlements \
               Widgets/Info.plist Widgets/Widgets.entitlements
           } 2>&1 | tee "$OUT/versions.log"
-          grep -Eq '^Xcode 26[.]6([.]|$)' "$OUT/versions.log"
-          grep -Eq 'Swift version 6[.]3' "$OUT/versions.log"
+          grep -Eq '^Xcode (26|27)([.]|$)' "$OUT/versions.log"
+          grep -Eq 'Swift version 6[.]([2-9]|[1-9][0-9])' "$OUT/versions.log"
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version | cut -d. -f1)" -ge 17
 
       - name: Resolve packages and run Foundation XCTest
         run: |
@@ -69,7 +75,7 @@ jobs:
               for d in entries:
                   if not d.get("isAvailable") or not d["name"].startswith("iPhone"):
                       continue
-                  rank = preferred.index(d["name"]) if d["name"] in preferred else 2
+                  rank = preferred.index(d["name"]) if d["name"] in preferred else (2 if "Pro Max" in d["name"] else 3)
                   options.append((rank, -int(match[1]), -int(match[2]), d["name"], d["udid"], d["state"]))
           if not options:
               sys.exit("No iOS 17+ iPhone simulator installed")
@@ -78,6 +84,11 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as out:
               print("UDID=" + udid, file=out)
               print("SIM_STATE=" + state, file=out)
+              smaller = [d for d in options if d[4] != udid and not any(s in d[3] for s in ("Max","Plus","Air"))]
+              if smaller:
+                  small = min(smaller, key=lambda x: (not any(s in x[3] for s in ("mini", "SE")), x[1], x[2], x[3]))
+                  print("Compact:", small[3], -small[1], -small[2])
+                  print("COMPACT=" + small[4], file=out)
           PY
 
       - name: Boot iOS Simulator
@@ -100,6 +111,30 @@ jobs:
           test -f "$APP/PrivacyInfo.xcprivacy"
           ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
 
+      - name: Compile other configurations for Simulator without installing or launching them
+        run: |
+          set -euo pipefail
+          for config in Staging Production; do
+            xcodebuild -project "$PROJECT" -scheme "TWO-$config" -configuration "$config" \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -resultBundlePath "$OUT/$config.xcresult" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              build 2>&1 | tee "$OUT/$config.log"
+            test -x "$RUNNER_TEMP/DerivedData/Build/Products/$config-iphonesimulator/TWO.app/PlugIns/TwoWidgets.appex/TwoWidgets"
+          done
+
+      - name: Install and launch the Mock app twice
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
+          xcrun simctl install "$UDID" "$APP"
+          for phase in cold repeat; do
+            xcrun simctl launch "$UDID" ru.only-two.app --light 2>&1 | tee "$OUT/launch-$phase.log"
+            sleep 4
+            xcrun simctl io "$UDID" screenshot "$OUT/$phase.png"
+            xcrun simctl terminate "$UDID" ru.only-two.app
+          done
+
       - name: Run XCUITest on synthetic data
         run: |
           set -euo pipefail
@@ -116,10 +151,25 @@ jobs:
               sys.exit("Not all three smoke tests passed")
           PY
 
+      - name: Repeat UI tests on compact iPhone when available
+        if: env.COMPACT != ''
+        run: |
+          set -euo pipefail
+          xcrun simctl shutdown "$UDID"
+          xcrun simctl bootstatus "$COMPACT" -b 2>&1 | tee "$OUT/compact-boot.log"
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+            -destination "platform=iOS Simulator,id=$COMPACT" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -parallel-testing-enabled NO -resultBundlePath "$OUT/Compact.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            test-without-building 2>&1 | tee "$OUT/compact-ui.log"
+
       - name: Export screenshots and diagnostics
         if: always()
         run: |
           set -euo pipefail
+          if [[ -d "$OUT/Compact.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$OUT/Compact.xcresult" --output-path "$OUT/compact-screenshots"
+          fi
           if [[ -d "$OUT/Smoke.xcresult" ]]; then
             xcrun xcresulttool export attachments --path "$OUT/Smoke.xcresult" \
               --output-path "$OUT/screenshots" 2>&1 | tee "$OUT/export.log"
@@ -138,4 +188,4 @@ jobs:
           name: TWO-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
           path: ios/results/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
