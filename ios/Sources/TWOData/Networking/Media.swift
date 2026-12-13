@@ -17,10 +17,18 @@ struct MediaFile: Identifiable {
     }
 
     func multipart(fields: [String: String], boundary: String) throws -> Data {
+        // CRLF is one Swift Character on Apple platforms. Check protocol bytes, not grapheme clusters.
+        func validName(_ text: String) -> Bool {
+            !text.isEmpty && text.utf8.allSatisfy {
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+            }
+        }
+        guard validName(boundary), boundary.utf8.count <= 70,
+              Self.images.contains(type) || type == "application/pdf" else { throw Failure.invalid }
         var result = Data()
         for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
-            guard key.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
-                  !value.contains("\r"), !value.contains("\n") else { throw Failure.invalid }
+            guard validName(key), !value.utf8.contains(where: { $0 == 13 || $0 == 10 || $0 == 0 })
+            else { throw Failure.invalid }
             result.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
         }
         result.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"TWO.\(suffix)\"\r\nContent-Type: \(type)\r\n\r\n".utf8))

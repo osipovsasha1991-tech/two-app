@@ -187,6 +187,18 @@ final class ContractTests: XCTestCase {
         for mime in MediaFile.images { XCTAssertNoThrow(try MediaFile(bytes:Data([1]),type:mime).validate(attachment:false)) }
     }
 
+    func testMultipartRejectsControlBytesAcrossPlatforms() throws {
+        let file = MediaFile(bytes:Data([0,13,10]),type:"image/jpeg")
+        for control in ["\r","\n","\r\n","\0"] {
+            XCTAssertThrowsError(try file.multipart(fields:["key":"x" + control + "y"],boundary:"TWO"))
+            XCTAssertThrowsError(try file.multipart(fields:["k" + control:"valid"],boundary:"TWO"))
+            XCTAssertThrowsError(try file.multipart(fields:[:],boundary:"TWO" + control))
+        }
+        let body = try file.multipart(fields:["x-amz-date":"value","Content-Type":"image/jpeg"],boundary:"TWO-1")
+        let trailer = Data("\r\n--TWO-1--\r\n".utf8)
+        XCTAssertTrue(body.suffix(trailer.count).elementsEqual(trailer))
+    }
+
     func testAuthStatesAndErrors() {
         XCTAssertEqual(AccessState.restored(protected:true,valid:true,paired:true),.locked)
         XCTAssertEqual(AccessState.restored(protected:false,valid:false,paired:false),.signedOut)
