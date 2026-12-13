@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildExpenseSplits, budgetUsage, calculateBalances, formatMoneyUnits, normalizeCurrency, parseMoneyUnits } from "../src/lib/finance-core.mjs";
+import { buildExpenseSplits, budgetUsage, calculateBalances, formatCurrencyAmount, formatMoneyUnits, normalizeCurrency, parseMoneyUnits } from "../src/lib/finance-core.mjs";
 
 const root = new URL("../", import.meta.url);
 
@@ -11,6 +11,14 @@ test("money uses fixed four-place integer units without floating point calculati
   assert.equal(formatMoneyUnits(BigInt(10001)), "1.0001");
   assert.equal(parseMoneyUnits("1e2"), null);
   assert.equal(parseMoneyUnits("-1"), null);
+});
+
+test("currency amounts use Russian currency formatting without floating-point rounding", () => {
+  assert.equal(formatCurrencyAmount("28000.0000", "RUB"), "28\u00a0000\u00a0₽");
+  assert.equal(formatCurrencyAmount("12400.0000", "RUB"), "12\u00a0400\u00a0₽");
+  assert.equal(formatCurrencyAmount("1250.50", "RUB"), "1\u00a0250,50\u00a0₽");
+  assert.equal(formatCurrencyAmount("99999999999999.0001", "RUB"), "99\u00a0999\u00a0999\u00a0999\u00a0999,0001\u00a0₽");
+  assert.equal(formatCurrencyAmount("12.50", "EUR"), "12,50\u00a0€");
 });
 
 test("expense split methods conserve every minor unit", () => {
@@ -81,5 +89,9 @@ test("trip and finance API routes enforce same-origin writes and pair-scoped que
   assert.match(financeRoute, /BEGIN/u);
   assert.match(financeRoute, /COMMIT/u);
   assert.match(tripRoute, /ON CONFLICT \(couple_id, trip_id\)/u);
+  assert.match(tripRoute, /starts_on::text AS "startsOn"/u);
+  assert.match(tripRoute, /ends_on::text AS "endsOn"/u);
+  assert.match(tripRoute, /trip_date::text AS "tripDate"/u);
+  assert.match(tripItems, /trip_date::text AS "tripDate"/u);
   assert.match(tripRoute, /DELETE FROM couple_trips WHERE id=\$1 AND couple_id=\$2/u);
 });

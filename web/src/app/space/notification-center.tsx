@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import AppDialog from "@/components/app-dialog";
+import { formatTripDate } from "@/lib/trip-date-core.mjs";
 
 type Settings = {
   eventsEnabled: boolean;
@@ -50,7 +51,8 @@ export default function NotificationCenter() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/notifications?limit=40", { cache: "no-store" });
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const response = await fetch("/api/notifications?limit=40", { cache: "no-store", headers: { "X-Two-Time-Zone": timeZone } });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось загрузить уведомления.");
       setItems(result.notifications);
@@ -217,7 +219,7 @@ export default function NotificationCenter() {
     {open && <AppDialog title="Ваши уведомления" description="Важное о датах, путешествиях и общих делах." onClose={() => setOpen(false)}>
       <div className="grid max-h-[72dvh] gap-5 overflow-y-auto pr-1">
         <section aria-label="Настройки уведомлений" className="rounded-2xl bg-[var(--ivory)] p-4">
-          <div className="flex items-center justify-between gap-3"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
+          <div className="flex items-center justify-between gap-3"><h3 className="font-serif text-lg">Напоминать о</h3><div className="flex items-center gap-3"><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button><button type="button" onClick={() => setOpen(false)} aria-label="Закрыть уведомления" className="flex size-9 items-center justify-center rounded-full border border-[var(--line)] text-lg text-[var(--muted)] hover:bg-white">×</button></div></div>
           <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
           <div className="mt-4 border-t border-[var(--line)] pt-3">
             <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>
@@ -239,7 +241,7 @@ export default function NotificationCenter() {
           {items.map((item) => <li key={item.id}>
             <article className={`rounded-2xl border p-4 ${item.read_at ? "border-[var(--line)] bg-[var(--paper)]" : "border-[var(--gold)]/50 bg-[var(--ivory)]"}`}>
               <button type="button" onClick={() => { if (!item.read_at) void markRead(item.id); openTarget(item); }} className="block w-full text-left">
-                <span className="flex items-start gap-2"><span aria-hidden="true" className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.read_at ? "bg-transparent" : "bg-[var(--gold)]"}`} /><span className="min-w-0"><span className="block break-words text-sm font-medium text-[var(--ink)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--muted)]">{item.body}{item.target_date ? ` · ${new Date(`${item.target_date}T00:00:00Z`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" })}` : ""}</span></span></span>
+                <span className="flex items-start gap-2"><span aria-hidden="true" className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.read_at ? "bg-transparent" : "bg-[var(--gold)]"}`} /><span className="min-w-0"><span className="block break-words text-sm font-medium text-[var(--ink)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--muted)]">{item.body}{item.target_date ? ` · ${formatTripDate(item.target_date, "short")}` : ""}</span></span></span>
               </button>
             </article>
           </li>)}

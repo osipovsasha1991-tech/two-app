@@ -80,7 +80,7 @@ export async function GET() {
         const tripId = created.rows[0]?.id ?? (await client.query("SELECT id FROM couple_trips WHERE couple_id=$1 AND source_entry_id=$2", [auth.coupleId,row.id])).rows[0]?.id;
         if (tripId && row.calendar_event_id) await client.query("UPDATE calendar_events SET trip_id=$3 WHERE couple_id=$1 AND id=$2 AND trip_id IS NULL", [auth.coupleId,row.calendar_event_id,tripId]);
       }
-      const trips = await client.query(`SELECT t.id,t.title,t.country,t.cities,t.starts_on AS "startsOn",t.ends_on AS "endsOn",t.description,t.status,
+      const trips = await client.query(`SELECT t.id,t.title,t.country,t.cities,t.starts_on::text AS "startsOn",t.ends_on::text AS "endsOn",t.description,t.status,
           t.cover_photo_id AS "coverPhotoId",t.source_entry_id AS "sourceEntryId",t.created_at AS "createdAt",t.updated_at AS "updatedAt",
           e.id AS "calendarEventId",a.id AS "albumId",a.cover_photo_id AS "albumCoverPhotoId",
           (SELECT count(*)::int FROM trip_itinerary_items i WHERE i.couple_id=t.couple_id AND i.trip_id=t.id) AS "itineraryCount",
@@ -94,7 +94,7 @@ export async function GET() {
         WHERE t.couple_id=$1 ORDER BY CASE t.status WHEN 'planned' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END,t.starts_on,t.created_at DESC`, [auth.coupleId]);
       for (const trip of trips.rows) await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: trip.id, title: trip.title, description: trip.description, starts_on: trip.startsOn, ends_on: trip.endsOn, cities: trip.cities });
       const lists = await Promise.all([
-        client.query(`SELECT id,trip_id AS "tripId",trip_date AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",completed,place_entry_id AS "placeEntryId",calendar_event_id AS "calendarEventId" FROM trip_itinerary_items WHERE couple_id=$1 ORDER BY trip_date,sort_order,starts_at NULLS FIRST`, [auth.coupleId]),
+        client.query(`SELECT id,trip_id AS "tripId",trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",completed,place_entry_id AS "placeEntryId",calendar_event_id AS "calendarEventId" FROM trip_itinerary_items WHERE couple_id=$1 ORDER BY trip_date,sort_order,starts_at NULLS FIRST`, [auth.coupleId]),
         client.query(`SELECT id,trip_id AS "tripId",booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status FROM trip_bookings WHERE couple_id=$1 ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
         client.query(`SELECT id,trip_id AS "tripId",category,title,quantity::text,assignee_id AS "assigneeId",ready,sort_order AS "sortOrder" FROM trip_packing_items WHERE couple_id=$1 ORDER BY trip_id,ready,sort_order,created_at`, [auth.coupleId]),
         client.query(`SELECT id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,COALESCE(details->>'reminderDaysBefore','0') AS "reminderDaysBefore",completed_at AS "completedAt",trip_id AS "tripId" FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='task' ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
@@ -125,7 +125,7 @@ export async function POST(request: Request) {
       await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [auth.coupleId]);
       const result = await client.query(`INSERT INTO couple_trips (couple_id,title,country,cities,starts_on,ends_on,description,status,created_by)
         VALUES ($1,$2,$3,$4::text[],$5::date,$6::date,$7,$8,$9)
-        RETURNING id,title,country,cities,starts_on AS "startsOn",ends_on AS "endsOn",description,status,created_at AS "createdAt"`,
+        RETURNING id,title,country,cities,starts_on::text AS "startsOn",ends_on::text AS "endsOn",description,status,created_at AS "createdAt"`,
       [auth.coupleId,trip.title,trip.country,trip.cities,trip.startsOn,trip.endsOn,trip.description,trip.status,auth.user.id]);
       const saved = result.rows[0];
       await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: saved.id, title: saved.title, description: saved.description, starts_on: saved.startsOn, ends_on: saved.endsOn, cities: saved.cities });
@@ -162,7 +162,7 @@ export async function PATCH(request: Request) {
       const trip = parseTrip(merged);
       if (!trip) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Проверьте название и даты путешествия." }, { status: 400, headers: noStore }); }
       const saved = await client.query(`UPDATE couple_trips SET title=$3,country=$4,cities=$5::text[],starts_on=$6::date,ends_on=$7::date,description=$8,status=$9,updated_at=NOW()
-        WHERE couple_id=$1 AND id=$2 RETURNING id,title,country,cities,starts_on AS "startsOn",ends_on AS "endsOn",description,status`,
+        WHERE couple_id=$1 AND id=$2 RETURNING id,title,country,cities,starts_on::text AS "startsOn",ends_on::text AS "endsOn",description,status`,
       [auth.coupleId,input.id,trip.title,trip.country,trip.cities,trip.startsOn,trip.endsOn,trip.description,trip.status]);
       await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: saved.rows[0].id,title: saved.rows[0].title,description: saved.rows[0].description,starts_on: saved.rows[0].startsOn,ends_on: saved.rows[0].endsOn,cities: saved.rows[0].cities });
       await client.query("COMMIT");

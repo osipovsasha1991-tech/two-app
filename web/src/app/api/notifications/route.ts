@@ -24,6 +24,17 @@ function safeSettings(row: Record<string, unknown> | undefined) {
   } : defaults;
 }
 
+function clientTimeZone(request: Request) {
+  const value = request.headers.get("x-two-time-zone");
+  if (!value || value.length > 80) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
+
 async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
   const declaredLength = Number(request.headers.get("content-length") || 0);
   if (declaredLength > 8192) return null;
@@ -55,7 +66,11 @@ export async function GET(request: Request) {
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
     if (!(await consumeRateLimit(`notifications:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
     failureStage = "create_notification_settings";
-    await db.query("INSERT INTO user_notification_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [user.id]);
+    const timeZone = clientTimeZone(request);
+    await db.query(`INSERT INTO user_notification_settings (user_id, time_zone) VALUES ($1,$2::text)
+      ON CONFLICT (user_id) DO UPDATE SET time_zone=CASE
+        WHEN user_notification_settings.time_zone='UTC' THEN EXCLUDED.time_zone
+        ELSE user_notification_settings.time_zone END`, [user.id, timeZone]);
     failureStage = "load_notification_settings";
     const settingsResult = await db.query("SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1", [user.id]);
     const settings = safeSettings(settingsResult.rows[0]);
@@ -69,7 +84,7 @@ export async function GET(request: Request) {
     const requestedLimit = Number(url.searchParams.get("limit"));
     const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(100, requestedLimit) : 40;
     failureStage = "load_notifications";
-    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date, created_at, read_at
+    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))

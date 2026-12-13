@@ -1,6 +1,7 @@
 export function parseMoneyUnits(value: string | number): bigint | null;
 export function formatMoneyUnits(units: bigint): string;
 export function normalizeCurrency(value: unknown): string | null;
+export function formatCurrencyAmount(value: string | number, currency: string): string;
 export function buildExpenseSplits(input: {
   amount: string | number;
   method: "equal" | "percent" | "amount" | "payer";

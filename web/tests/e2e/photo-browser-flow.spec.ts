@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Request } from "@playwright/test";
 import sharp from "sharp";
 
 const appOrigin = process.env.TWO_E2E_APP_URL;
@@ -109,6 +109,9 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
   const partnerPage = await partner.newPage();
   const storageResponses: Array<{ status: number; path: string }> = [];
   const storageFailures: string[] = [];
+  const intentionallyAbortedStorageRequests = new WeakSet<Request>();
+  let expectedPhotoFailurePath: string | null = null;
+  let intentionalPhotoFailureCount = 0;
   const securityConsoleErrors: string[] = [];
   for (const target of [page, partnerPage]) {
     target.on("response", (response) => {
@@ -116,7 +119,12 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
       if (url.pathname.startsWith("/two-local-integration/")) storageResponses.push({ status: response.status(), path: url.pathname });
     });
     target.on("requestfailed", (request) => {
-      if (new URL(request.url()).pathname.startsWith("/two-local-integration/")) storageFailures.push("storage request failed");
+      const requestPath = new URL(request.url()).pathname;
+      if (intentionallyAbortedStorageRequests.has(request)) {
+        intentionallyAbortedStorageRequests.delete(request);
+        intentionalPhotoFailureCount += 1;
+      } else if (requestPath.startsWith("/two-local-integration/")) storageFailures.push("storage request failed");
+      else if (expectedPhotoFailurePath === requestPath) intentionalPhotoFailureCount += 1;
     });
     target.on("console", (message) => {
       if (message.type() !== "error") return;
@@ -204,12 +212,16 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     expect(privateDenied.status()).toBe(404);
 
     const failingThumbnail = `**/api/couples/photos/${sharedIds[0]}?variant=thumbnail*`;
-    await page.route(failingThumbnail, (route) => route.abort());
+    expectedPhotoFailurePath = `/api/couples/photos/${sharedIds[0]}`;
+    await page.route(failingThumbnail, async (route) => {
+      intentionallyAbortedStorageRequests.add(route.request());
+      await route.abort();
+    });
     await page.goto(`${appOrigin}/space`);
     await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
-    await page.locator('img[alt="two-photo-jpeg.jpg"]').scrollIntoViewIfNeeded();
     const retry = page.getByRole("button", { name: "Повторить загрузку: two-photo-jpeg.jpg" });
     await expect(retry).toBeVisible();
+    await retry.scrollIntoViewIfNeeded();
     await page.unroute(failingThumbnail);
     await retry.click();
     const retriedImage = page.locator('img[alt="two-photo-jpeg.jpg"]');
@@ -218,6 +230,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     expect(await retriedImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
 
     expect(storageFailures).toEqual([]);
+    expect(intentionalPhotoFailureCount).toBe(1);
     expect(storageResponses.length).toBeGreaterThan(0);
     expect(storageResponses.some(({ status }) => status >= 400)).toBe(false);
     expect(storageResponses.some(({ status }) => status >= 200 && status < 300)).toBe(true);

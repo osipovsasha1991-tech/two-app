@@ -26,6 +26,36 @@ export function normalizeCurrency(value) {
   return CURRENCY_PATTERN.test(currency) ? currency : null;
 }
 
+/** Format a stored decimal without converting its amount through IEEE-754. */
+export function formatCurrencyAmount(value, currency) {
+  if ((typeof value !== "string" && typeof value !== "number") || typeof currency !== "string") return "—";
+  const amount = /^(-?)(\d{1,14})(?:[.,](\d{1,4}))?$/u.exec(String(value).trim());
+  const normalizedCurrency = normalizeCurrency(currency);
+  if (!amount || !normalizedCurrency) return `${String(value)} ${currency}`;
+
+  const [, sign, integer, rawFraction = ""] = amount;
+  const groupedInteger = BigInt(integer).toLocaleString("ru-RU");
+  let currencySymbol = normalizedCurrency;
+  let minimumFractionDigits = 2;
+  try {
+    const currencyFormat = new Intl.NumberFormat("ru-RU", {
+      style: "currency",
+      currency: normalizedCurrency,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    });
+    currencySymbol = currencyFormat.formatToParts(0).find((part) => part.type === "currency")?.value ?? normalizedCurrency;
+    minimumFractionDigits = new Intl.NumberFormat("ru-RU", { style: "currency", currency: normalizedCurrency }).resolvedOptions().minimumFractionDigits;
+  } catch {
+    // Unknown ISO currency codes remain legible as a grouped amount plus code.
+  }
+  const significantFraction = rawFraction.replace(/0+$/u, "");
+  const fraction = significantFraction
+    ? significantFraction.padEnd(Math.max(minimumFractionDigits, significantFraction.length), "0")
+    : "";
+  return `${sign}${groupedInteger}${fraction ? `,${fraction}` : ""}\u00a0${currencySymbol}`;
+}
+
 function percentageBasisPoints(value) {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const match = PERCENT_PATTERN.exec(String(value).trim());

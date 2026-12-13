@@ -83,7 +83,7 @@ export async function POST(request: Request) {
         diagnosticStage = "insert_itinerary_item";
         const result = await client.query(`INSERT INTO trip_itinerary_items (couple_id,trip_id,place_entry_id,trip_date,title,starts_at,location,description,url,sort_order,calendar_event_id,created_by)
           VALUES ($1,$2,$3,$4::date,$5,$6::time,NULLIF($7,''),$8,$9,COALESCE((SELECT max(sort_order)+1 FROM trip_itinerary_items WHERE couple_id=$1 AND trip_id=$2),0),$10,$11)
-          RETURNING id,trip_date AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",calendar_event_id AS "calendarEventId",place_entry_id AS "placeEntryId"`,
+          RETURNING id,trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",calendar_event_id AS "calendarEventId",place_entry_id AS "placeEntryId"`,
         [auth.coupleId,tripId,placeId,date,title,time,location,description,url,calendarEventId,auth.user.id]);
         diagnosticStage = "commit_trip_item";
         await client.query("COMMIT");
@@ -310,7 +310,7 @@ export async function PATCH(request: Request) {
         else{const event=await client.query(`INSERT INTO calendar_events(owner_user_id,couple_id,title,description,category,starts_at,ends_at,all_day,location,url,time_zone,visibility,created_by)
           VALUES(NULL,$1,$2,$3,'trip-itinerary',($4::date+COALESCE($5::time,TIME '00:00')) AT TIME ZONE 'UTC',CASE WHEN $5::time IS NULL THEN ($4::date+1)::timestamp AT TIME ZONE 'UTC' ELSE (($4::date+$5::time)+interval '1 hour') AT TIME ZONE 'UTC' END,$5::time IS NULL,NULLIF($6,''),$7,'UTC','partner',$8) RETURNING id`,[auth.coupleId,title,description,date,time,location,url,auth.user.id]);eventId=String(event.rows[0].id);}
         const result=await client.query(`UPDATE trip_itinerary_items SET trip_date=$4::date,title=$5,starts_at=$6::time,location=$7,description=$8,url=$9,place_entry_id=$10,completed=$11,calendar_event_id=$12,updated_at=NOW()
-          WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,trip_date AS "tripDate",title,starts_at AS "startsAt",location,description,url,place_entry_id AS "placeEntryId",completed,calendar_event_id AS "calendarEventId"`,[id,auth.coupleId,tripId,date,title,time,location,description,url,placeId,completed,eventId]);
+          WHERE id=$1 AND couple_id=$2 AND trip_id=$3 RETURNING id,trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,place_entry_id AS "placeEntryId",completed,calendar_event_id AS "calendarEventId"`,[id,auth.coupleId,tripId,date,title,time,location,description,url,placeId,completed,eventId]);
         await client.query("COMMIT");return NextResponse.json({item:result.rows[0]},{headers:noStore});
       }catch(error){try{await client.query("ROLLBACK");}catch{destroy=true;}throw error;}finally{client.release(destroy);}
     }

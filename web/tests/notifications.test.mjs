@@ -141,9 +141,14 @@ test("API keeps notification responses private and only updates rows through own
   assert.match(notificationData, /photo\.visibility='shared'/u);
   assert.match(notificationData, /NOW\(\) - INTERVAL '24 hours'/u);
   assert.match(route, /UPDATE user_notifications SET read_at=NOW\(\) WHERE read_at IS NULL/u);
+  assert.match(route, /target_date::text AS target_date/u);
+  assert.match(route, /x-two-time-zone/u);
+  assert.match(route, /new Intl\.DateTimeFormat\("en-US", \{ timeZone: value \}\)/u);
   assert.match(route, /ORDER BY created_at DESC LIMIT \$1/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id\)/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id\)/u);
   assert.match(ui, /Системные уведомления/u);
   assert.match(ui, /Notification\.requestPermission\(\)/u);
+  assert.match(ui, /formatTripDate\(item\.target_date, "short"\)/u);
+  assert.match(ui, /aria-label="Закрыть уведомления"/u);
 });

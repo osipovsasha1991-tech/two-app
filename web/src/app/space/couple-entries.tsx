@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import AppDialog from "@/components/app-dialog";
 import Image from "next/image";
 import { summarizeHabitProgress } from "@/lib/collection-core.mjs";
+import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
+import { formatTripDate } from "@/lib/trip-date-core.mjs";
 
 type EntryKind = "plan" | "memory" | "collection" | "note" | "goal" | "habit";
 export type CollectionCategory = "recipe" | "travel" | "shopping" | "date_idea" | "media" | "task" | "goal" | "place" | "link" | "custom" | "other";
@@ -667,11 +669,11 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
     </div>;
     if (entry.collectionCategory === "travel") return <div className="mt-2 grid gap-1 text-sm text-[var(--color-text-secondary)]">
       {Boolean(details.city || details.country) && <p>{[details.city, details.country].filter(Boolean).map(String).join(", ")}</p>}
-      {Boolean(details.startsOn || details.endsOn) && <p>{String(details.startsOn || "Дата не выбрана")} — {String(details.endsOn || "дата не выбрана")}</p>}
+      {Boolean(details.startsOn || details.endsOn) && <p>{typeof details.startsOn === "string" ? formatTripDate(details.startsOn) : "Дата не выбрана"} — {typeof details.endsOn === "string" ? formatTripDate(details.endsOn) : "дата не выбрана"}</p>}
       {list("places") && <p>Посетить: {list("places")}</p>}{list("hotels") && <p>Отели: {list("hotels")}</p>}{list("transport") && <p>Транспорт: {list("transport")}</p>}
-      {details.budget !== undefined && <p>Бюджет: {String(details.budget)} {String(details.currency || "RUB")}</p>}
+      {details.budget !== undefined && <p>Бюджет: {formatCurrencyAmount(String(details.budget), String(details.currency || "RUB"))}</p>}
     </div>;
-    if (entry.collectionCategory === "shopping") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Список: {String(details.listName || "Покупки")}{details.quantity ? ` · ${String(details.quantity)} ${String(details.unit || "")}` : ""}{details.price !== undefined ? ` · ${String(details.price)} ${String(details.currency || "RUB")}` : ""}{details.productCategory ? ` · ${String(details.productCategory)}` : ""}</p>;
+    if (entry.collectionCategory === "shopping") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Список: {String(details.listName || "Покупки")}{details.quantity ? ` · ${String(details.quantity)} ${String(details.unit || "")}` : ""}{details.price !== undefined ? ` · ${formatCurrencyAmount(String(details.price), String(details.currency || "RUB"))}` : ""}{details.productCategory ? ` · ${String(details.productCategory)}` : ""}</p>;
     if (entry.collectionCategory === "media") {
       const ratings = details.ratings && typeof details.ratings === "object" ? details.ratings as Record<string, number> : {};
       const myRating = currentUserId ? ratings[currentUserId] : undefined;
@@ -681,7 +683,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
         {Object.keys(ratings).length > 1 && <span>Оценки обоих участников</span>}
       </div>;
     }
-    if (entry.collectionCategory === "date_idea") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{[details.location, details.estimatedCost !== undefined ? `${String(details.estimatedCost)} ${String(details.currency || "RUB")}` : null].filter(Boolean).join(" · ")}</p>;
+    if (entry.collectionCategory === "date_idea") return <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{[details.location, details.estimatedCost !== undefined ? formatCurrencyAmount(String(details.estimatedCost), String(details.currency || "RUB")) : null].filter(Boolean).join(" · ")}</p>;
     if (entry.collectionCategory === "task" || entry.collectionCategory === "goal") {
       const checklist = Array.isArray(details.checklist) ? details.checklist as Array<{ text: string; done: boolean }> : [];
       return <div className="mt-2 grid gap-2 text-sm text-[var(--color-text-secondary)]">
