@@ -1,0 +1,106 @@
+import SwiftUI
+
+@Observable @MainActor
+final class Navigator {
+    var recovered = false
+    var selected: SectionID = .home
+    var paths: [SectionID: [Destination]] = [:]
+    var date = Date()
+    var eventID: String?
+    var photoID: String?
+    var entryID, albumTab: String?
+    var newEvent = false
+
+    func go(_ route: SpaceRoute) {
+        recovered = true
+        selected = route.tab
+        paths[selected] = route.destination.map { [$0] } ?? []
+        eventID = route.eventID
+        photoID = route.photoID
+        entryID = route.entryID
+        albumTab = route.albumTab
+        newEvent = route.newEvent
+        if let instant = Dates.parse(route.eventDate) { date = instant }
+    }
+
+    func push(_ target: Destination) { paths[selected, default: []].append(target) }
+
+    func reset() {
+        paths.removeAll()
+        date = Date()
+        go(SpaceRoute())
+        recovered = false
+    }
+}
+
+struct SpaceTabs: View {
+    @Environment(Store.self) private var store
+    @Environment(Navigator.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        @Bindable var router = nav
+        TabView(selection: $router.selected) {
+            ForEach(SectionID.allCases, id: \.self) { section in
+                NavigationStack(path: Binding(
+                    get: { nav.paths[section] ?? [] }, set: { nav.paths[section] = $0 }
+                )) {
+                    root(section)
+                        .navigationDestination(for: Destination.self) { target in destination(target) }
+                        .toolbarBackground(Ink.paper, for: .navigationBar)
+                }
+                .tabItem { Label(section.title, systemImage: section.symbol) }
+                .tag(section).toolbarBackground(Ink.surface, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if store.offline {
+                Button { Task { await store.restore() } } label: {
+                    Label("Нет сети · Повторить", systemImage: "wifi.slash")
+                        .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity)
+                        .foregroundStyle(.white).background(Ink.forest)
+                }.accessibilityIdentifier("offline")
+            }
+        }
+        .sensoryFeedback(.selection, trigger: nav.selected)
+        .sensoryFeedback(.success, trigger: store.successes)
+        .animation(reduced ? nil : .smooth(duration: 0.22), value: store.offline)
+        .task {
+            guard !nav.recovered, let scope = store.workspace?.scope else { return }
+            let saved = await store.repository.cache.history(scope: scope)
+            guard !Task.isCancelled, !nav.recovered, nav.paths.isEmpty, nav.selected == .home else { return }
+            nav.recovered = true
+            guard let saved else { return }
+            nav.date = saved.day
+            nav.paths = saved.paths
+            nav.selected = saved.tab
+        }
+    }
+
+    @ViewBuilder private func root(_ section: SectionID) -> some View {
+        switch section {
+        case .home: Home()
+        case .calendar: CalendarScreen()
+        case .memories: Gallery(albumID: nil)
+        case .collection: CollectionScreen()
+        case .profile: People()
+        }
+    }
+
+    @ViewBuilder private func destination(_ destination: Destination) -> some View {
+        switch destination {
+        case .inbox: Inbox()
+        case .settings: SettingsScreen()
+        case .preferences: Preferences()
+        case .wishes: Wishes()
+        case .dates: Milestones()
+        case .pair: PairScreen()
+        case .gallery(let album): Gallery(albumID: album.isEmpty ? nil : album)
+        case .module(.trips): Trips()
+        case .module(.finance): Finance(tripID: nil)
+        case .module(let type): Entries(module: type)
+        case .trip(let id): TripDetail(id: id)
+        case .finance(let id): Finance(tripID: id)
+        }
+    }
+}

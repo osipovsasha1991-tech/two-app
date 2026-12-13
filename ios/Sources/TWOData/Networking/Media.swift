@@ -1,0 +1,133 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct MediaFile: Identifiable {
+    var id = UUID()
+    let bytes: Data
+    let type: String
+
+    static let images = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]
+    var suffix: String { type == "application/pdf" ? "pdf" : String(type.dropFirst(6)) }
+
+    func validate(attachment: Bool) throws {
+        guard (Self.images.contains(type) || (attachment && type == "application/pdf")),
+              !bytes.isEmpty, bytes.count <= (attachment ? 20 : 40) * 1024 * 1024 else { throw Failure.http(415) }
+    }
+
+    func multipart(fields: [String: String], boundary: String) throws -> Data {
+        var result = Data()
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            guard key.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+                  !value.contains("\r"), !value.contains("\n") else { throw Failure.invalid }
+            result.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        result.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"TWO.\(suffix)\"\r\nContent-Type: \(type)\r\n\r\n".utf8))
+        result.append(bytes)
+        result.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return result
+    }
+}
+
+enum MediaTarget {
+    case gallery(Fields), avatar, wish(String)
+    var endpoint: Resource {
+        switch self {
+        case .gallery: return .photos
+        case .avatar: return .avatar
+        case .wish: return .wishImage
+        }
+    }
+}
+
+extension Client {
+    static func storageURL(_ address: String) throws -> URL {
+        guard let url = URL(string: address), url.scheme == "https", url.host == "s3.twcstorage.ru",
+              url.port == nil, url.user == nil, url.password == nil, url.fragment == nil,
+              url.path.count > 1 else { throw Failure.blocked }
+        return url
+    }
+
+    func image(_ file: MediaFile, target: MediaTarget, caption: String = "", takenAt: Date? = nil) async throws {
+        try file.validate(attachment: false)
+        #if TWO_MOCK || SWIFT_PACKAGE
+        if let mock = transport as? MockServer {
+            await mock.insert(file, target: target, caption: caption, date: takenAt)
+            return
+        }
+        #endif
+        var common = Fields()
+        if case .wish(let item) = target { common["itemId"] = .s(item) }
+        var start = common
+        start["action"] = "upload"
+        start["contentType"] = .s(file.type)
+        if case .gallery(let metadata) = target {
+            start.merge(metadata) { current, _ in current }
+            start["id"] = .s(UUID().uuidString.lowercased())
+        }
+        let endpoint = target.endpoint
+        let sessionBefore = try await session()
+        let ticket = try await write(endpoint, body: start, as: UploadTicket.self)
+        if ticket.alreadyCompleted == true { return }
+        common["id"] = .s(ticket.id)
+        guard let address = ticket.url, let fields = ticket.fields else { throw Failure.invalid }
+        let url = try Self.storageURL(address)
+        let boundary = UUID().uuidString
+        var upload = URLRequest(url: url, timeoutInterval: 150)
+        upload.httpMethod = "POST"
+        upload.httpBody = try file.multipart(fields: fields, boundary: boundary)
+        upload.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
+        do {
+            if let limit = ticket.maxBytes, file.bytes.count > limit { throw Failure.http(413) }
+            guard try await session() == sessionBefore else { throw CancellationError() }
+            let response = try await send(upload, retry: false)
+            guard (200..<300).contains(response.status) else { throw Failure.http(response.status) }
+        } catch {
+            if !Task.isCancelled, (try? await session()) == sessionBefore {
+                var cancel = common
+                cancel["action"] = "cancel"
+                _ = try? await write(endpoint, body: cancel, as: Acknowledged.self)
+            }
+            throw error
+        }
+        guard try await session() == sessionBefore else { throw CancellationError() }
+        var finish = common
+        finish["action"] = "complete"
+        if case .gallery = target {
+            finish["caption"] = .s(caption)
+            finish["takenAt"] = .optional(takenAt.map(Dates.instant))
+        }
+        _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+    }
+
+    func media(_ path: String) async throws -> MediaFile {
+        guard let c = URLComponents(string: path), c.host == nil, c.scheme == nil, c.fragment == nil,
+              c.path.range(of: #"^/api/(couples/(photos|trips/attachments)/[a-fA-F0-9-]{36}|profile/(avatar|wishlist/image))$"#,
+                           options: .regularExpression) != nil else { throw Failure.blocked }
+        var query = [String: String]()
+        for item in c.queryItems ?? [] {
+            guard ["variant", "userId", "itemId", "download"].contains(item.name) else { throw Failure.invalid }
+            query[item.name] = item.value
+        }
+        let previous = try await session()
+        var response = try await raw(c.path, query: query)
+        if response.status == 302, let location = response.location {
+            let url = try Self.storageURL(location)
+            response = try await send(URLRequest(url: url, timeoutInterval: 45), retry: true)
+        }
+        guard response.status == 200, try await session() == previous else { throw Failure.invalid }
+        let file = MediaFile(bytes: response.data, type: response.type)
+        try file.validate(attachment: c.path.contains("attachments"))
+        return file
+    }
+
+    func attachment(_ file: MediaFile, booking: String) async throws {
+        try file.validate(attachment: true)
+        guard UUID(uuidString: booking) != nil else { throw Failure.invalid }
+        let boundary = UUID().uuidString
+        _ = try await raw("/api/couples/trips/bookings/\(booking)/attachments", method: .post,
+                          body: file.multipart(fields: [:], boundary: boundary),
+                          type: "multipart/form-data; boundary=" + boundary)
+    }
+}

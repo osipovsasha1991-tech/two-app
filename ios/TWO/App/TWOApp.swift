@@ -1,0 +1,151 @@
+import SwiftUI
+
+@main @MainActor
+struct TWOApp: App {
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var delegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var store = Platform.makeStore()
+    @State private var navigator = Navigator()
+    @State private var connection = Connectivity()
+
+    var body: some Scene {
+        WindowGroup {
+            Root()
+                .environment(store).environment(navigator)
+                .environment(\.locale, Locale(identifier: "ru_RU"))
+                .tint(Ink.leaf)
+                .preferredColorScheme(Platform.forcedTheme)
+                .privacySensitive()
+                .overlay {
+                    if scenePhase != .active {
+                        ZStack {
+                            Ink.paper.ignoresSafeArea()
+                            Text("TWO.").editorial(.largeTitle).foregroundStyle(Ink.leaf)
+                        }.accessibilityHidden(true)
+                    }
+                }
+                .task {
+                    Platform.connect(store)
+                    if store.access == .starting { await store.restore() }
+                    connection.start(store)
+                }
+                .onOpenURL { url in
+                    if let link = Incoming.parse(url, environment: store.environment) { store.receive(link) }
+                }
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let url = activity.webpageURL, let link = Incoming.parse(url, environment: store.environment) {
+                        store.receive(link)
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
+                    if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {
+                        store.receive(link)
+                    }
+                }
+                .onChange(of: scenePhase) { old, new in
+                    if new == .background {
+                        let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)
+                        let scope = store.workspace?.scope
+                        Task {
+                            if let scope { await store.repository.cache.remember(history, scope: scope) }
+                            await store.background()
+                        }
+                    }
+                    if new == .active && old != .active && [.ready, .starting, .setup].contains(store.access) {
+                        Task { await store.restore() }
+                    }
+                }
+        }
+    }
+}
+
+struct Root: View {
+    @Environment(Store.self) var store
+    @Environment(Navigator.self) var nav
+    @Environment(\.accessibilityReduceMotion) var reduced
+
+    var body: some View {
+        @Bindable var model = store
+        ZStack {
+            Ink.paper.ignoresSafeArea()
+            switch store.access {
+            case .starting: Skeleton()
+            case .signedOut: SignIn()
+            case .locked: LockScreen()
+            case .setup: Setup()
+            case .ready: SpaceTabs().id(store.sessionID)
+            case .unavailable:
+                RetryView(message: "Проверьте подключение к интернету.") { await store.restore() }
+            }
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.22), value: store.access)
+        .onChange(of: store.sessionID) { _, _ in nav.reset() }
+        .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
+        .onChange(of: store.access) { _, _ in navigate() }
+        .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked },
+                                    set: { if !$0 { store.pendingLink = nil } })) {
+            if let link = store.pendingLink { AccountLink(link: link) }
+        }
+        .alert("TWO", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("Закрыть") { model.notice = nil }
+        } message: { Text(model.notice ?? "") }
+    }
+
+    private func navigate() {
+        guard store.access == .ready else { return }
+        if let route = store.pendingSpace { nav.go(route); store.pendingSpace = nil }
+        if store.pendingInvite != nil {
+            store.pendingInvite = nil
+            store.notice = "Вы уже состоите в паре. Чтобы войти в другую, сначала покиньте текущее пространство."
+        }
+    }
+}
+
+struct Loaded<ValueType, Content: View>: View {
+    @Environment(Store.self) private var store
+    @State private var result: ValueType?
+    @State private var problem: String?
+    @State private var loadID = UUID()
+
+    var key = ""
+    let fetch: () async throws -> ValueType
+    @ViewBuilder var content: (ValueType) -> Content
+
+    var body: some View {
+        Group {
+            if let result { content(result) }
+            else if let problem { RetryView(message: problem) { await reload() } }
+            else { Skeleton() }
+        }
+        .task(id: "\(key):\(store.revision)") { await reload() }
+        .refreshable { await reload() }
+    }
+
+    @MainActor private func reload() async {
+        let id = UUID()
+        loadID = id
+        do {
+            let item = try await fetch()
+            guard !Task.isCancelled, loadID == id else { return }
+            problem = nil
+            result = item
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, loadID == id else { return }
+            result = nil
+            problem = Failure.message(error)
+            await store.handle(error)
+        }
+    }
+}
+
+struct CachedLabel: View {
+    let saved: Date?
+    var body: some View {
+        if let saved {
+            Label("Сохранено \(saved.formatted(date: .abbreviated, time: .shortened))", systemImage: "clock")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}

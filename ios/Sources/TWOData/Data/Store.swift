@@ -1,0 +1,194 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class Store {
+    let repository: Repository
+    var client: Client { repository.client }
+    var environment: ServiceEnvironment { client.environment }
+    private(set) var access: AccessState = .starting
+    private(set) var workspace: Workspace?
+    var membership: Membership { workspace?.membership ?? Membership(couple: nil, members: []) }
+    var userID: String { workspace?.user.id ?? "" }
+    var pendingInvite: String?
+    var pendingLink: Incoming?
+    var pendingSpace: SpaceRoute?
+    var offline = false
+    var notice: String?
+    var busy = false
+    var biometric = false
+    var revision = 0
+    var successes = 0
+    var sessionID = UUID()
+    private var restoring = false
+    private var epoch = UUID()
+    @ObservationIgnored var clearDevice: () -> Void = {}
+    @ObservationIgnored var refreshDevice: () -> Void = {}
+
+    init(repository: Repository) { self.repository = repository }
+
+    func restore() async {
+        guard !restoring else { return }
+        restoring = true
+        defer { restoring = false }
+        let current = epoch
+        do {
+            biometric = try await client.vault.protected()
+            let data = try await repository.attach()
+            guard current == epoch else { return }
+            if let previous = workspace, previous.scope != data.value.scope {
+                sessionID = UUID()
+                clearDevice()
+            }
+            workspace = data.value
+            offline = data.saved != nil
+            access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
+            revision += 1
+            if !offline && access == .ready { refreshDevice() }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard current == epoch else { return }
+            if error as? Failure == .unauthorized {
+                await forget(keepLink: workspace == nil)
+            } else if error as? Failure == .locked {
+                access = .locked
+            } else {
+                offline = error as? Failure == .offline
+                if workspace == nil || access == .locked || offline { access = .unavailable }
+                else { notice = Failure.message(error) }
+            }
+        }
+    }
+
+    func handle(_ error: Error) async {
+        if error is CancellationError { return }
+        switch error as? Failure {
+        case .unauthorized:
+            await forget()
+            notice = Failure.message(error)
+        case .locked: access = .locked
+        case .offline: offline = true
+        case .conflict:
+            await repository.invalidate()
+            revision += 1
+        default: break
+        }
+    }
+
+    func perform(_ action: () async throws -> Void) async {
+        do { try await action() }
+        catch is CancellationError { return }
+        catch { await handle(error); notice = Failure.message(error) }
+    }
+
+    func mutation(_ action: () async throws -> Void) async throws {
+        guard !busy else { throw Failure.busy }
+        guard !offline else { throw Failure.offline }
+        let current = epoch
+        busy = true
+        defer { busy = false }
+        do {
+            try await action()
+            guard epoch == current else { throw CancellationError() }
+            await repository.invalidate()
+            revision += 1
+            successes += 1
+            refreshDevice()
+        } catch {
+            await handle(error)
+            throw error
+        }
+    }
+
+    func change(_ resource: Resource, _ method: Method = .post, _ fields: Fields = [:],
+                query: [String: String] = [:]) async throws {
+        try await mutation { try await repository.change(resource, method, fields: fields, query: query) }
+    }
+
+    func remove(_ resource: Resource, id: String, extra: [String: String] = [:]) async throws {
+        try await change(resource, .delete, query: extra.merging(["id": id]) { _, id in id })
+    }
+
+    func signIn(email: String, password: String) async throws {
+        _ = try await client.write(.login, body: Login(email: email, password: password), as: Acknowledged.self)
+        await restore()
+    }
+
+    func receive(_ link: Incoming) {
+        switch link {
+        case .space(let route): pendingSpace = route
+        case .setup: break
+        case .join(let key): pendingInvite = key
+        case .reset, .verify: pendingLink = link
+        }
+    }
+
+    func background() async {
+        epoch = UUID()
+        await client.vault.lock()
+        await repository.suspend()
+        if biometric {
+            access = .locked
+            workspace = nil
+        }
+    }
+
+    func unlock() async throws {
+        try await client.vault.unlock()
+        await restore()
+    }
+
+    func toggleProtection() async throws {
+        try await client.vault.protect(!biometric)
+        biometric = try await client.vault.protected()
+    }
+
+    func logout() async throws {
+        guard !busy else { throw Failure.busy }
+        busy = true
+        defer { busy = false }
+        await client.cancel()
+        do {
+            _ = try await client.raw(Resource.logout.path, method: .post)
+        } catch Failure.unauthorized {
+            // An already invalidated session can be discarded locally.
+        }
+        await forget()
+    }
+
+    func forgetPreviousWorkspace() async {
+        epoch = UUID()
+        workspace = nil
+        access = .starting
+        sessionID = UUID()
+        biometric = false
+        clearDevice()
+        await repository.clear()
+    }
+
+    func forget(keepLink: Bool = false) async {
+        epoch = UUID()
+        access = .signedOut
+        workspace = nil
+        sessionID = UUID()
+        offline = false
+        biometric = false
+        if !keepLink { pendingLink = nil; pendingSpace = nil; pendingInvite = nil }
+        clearDevice()
+        await repository.clear()
+        do { try await client.vault.clear() }
+        catch { access = .locked; notice = "Не удалось удалить локальный вход." }
+    }
+
+    func leave() async throws {
+        let solo = membership.solo
+        try await change(.leave, .post, ["confirmSoloSpaceDeletion": .flag(solo)])
+        clearDevice()
+        await repository.clear()
+        workspace = nil
+        sessionID = UUID()
+        access = .setup
+        await restore()
+    }
+}

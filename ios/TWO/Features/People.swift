@@ -1,0 +1,508 @@
+import SwiftUI
+import PhotosUI
+
+private let visibilityOptions = [("private","Только мне"),("partner","Видно партнёру")]
+
+struct People: View {
+    @Environment(Store.self) private var store
+    @State private var edit: Profile?
+    var body: some View {
+        Loaded(fetch: { try await store.repository.get(.profile, as: ProfileReply.self) }) { reply in
+            Page {
+                Kicker("Наши профили")
+                ForEach(store.membership.members) { member in
+                    let mine = member.id == store.userID
+                    let path = mine ? reply.profile.avatarUrl : member.avatar_url
+                    HStack(spacing: 16) {
+                        if let path, !path.isEmpty {
+                            Picture(path: path).frame(width: 76, height: 76).clipShape(Circle()).accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "person.crop.circle").font(.largeTitle).foregroundStyle(Ink.leaf)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(mine ? reply.profile.displayName : member.display_name ?? "Партнёр").editorial(.title2)
+                            if mine {
+                                Text([reply.profile.city, Dates.label(reply.profile.birthday)].compactMap { $0 }
+                                    .filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline)
+                                Button("Изменить профиль") { edit = reply.profile }.accessibilityIdentifier("profile.edit")
+                            } else { Text("Партнёр").font(.subheadline).foregroundStyle(.secondary) }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).card()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    link(.preferences, "heart.text.square", "Предпочтения")
+                    Divider()
+                    link(.wishes, "gift", "Желания и сюрпризы")
+                    Divider()
+                    link(.dates, "calendar.badge.clock", "Памятные даты")
+                    Divider()
+                    link(.pair, "person.2", "Наше пространство")
+                }.card()
+                link(.settings, "gearshape", "Настройки").card()
+            }
+        }.navigationTitle("Мы")
+        .sheet(item: $edit) { ProfileEditor(profile: $0) }
+    }
+
+    private func link(_ destination: Destination, _ icon: String, _ title: String) -> some View {
+        NavigationLink(value: destination) { Row(icon: icon, title: title) }
+    }
+}
+
+private struct UploadButton: View {
+    let target: MediaTarget
+    @State private var selected: PhotosPickerItem?
+    @State private var problem: String?
+    @Environment(Store.self) private var store
+    var body: some View {
+        PhotosPicker(selection: $selected, matching: .images, preferredItemEncoding: .current) {
+            Label("Выбрать фото", systemImage: "photo")
+        }.disabled(store.busy || store.offline)
+        .onChange(of: selected) { _, item in
+            guard let item else { return }
+            Task {
+                defer { selected = nil }
+                do {
+                    problem = nil
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.invalid }
+                    try await store.mutation { try await store.client.image(MediaFile.photo(data), target: target) }
+                } catch { problem = Failure.message(error) }
+            }
+        }
+        if let problem { Text(problem).foregroundStyle(.red) }
+    }
+}
+
+private struct ProfileEditor: View {
+    let profile: Profile
+    @State private var fields: Fields
+    @Environment(Store.self) private var store
+    init(profile: Profile) {
+        self.profile = profile
+        _fields = State(initialValue: ["displayName":.s(profile.displayName),"city":.s(profile.city ?? ""),
+            "gender":.s(profile.gender ?? ""), "birthday":.optional(profile.birthday),
+            "birthdayVisibility":.s(profile.birthdayVisibility ?? "private")])
+    }
+    var body: some View {
+        let f = FieldsForm(data: $fields)
+        Editor(title: "Мой профиль", save: {
+            try await store.change(.profile, .patch, fields)
+            await store.restore()
+        }) {
+            Section("Аватар обновляется сразу") {
+                UploadButton(target: .avatar)
+                if profile.avatarUrl != nil { DeleteButton(title: "Удалить аватар") { try await store.change(.avatar,.delete) } }
+            }
+            f.text("displayName","Имя")
+            f.text("city","Город")
+            f.choice("gender","Пол",[("","Не выбран"),("woman","Женский"),("man","Мужской"),("non_binary","Небинарный"),("unspecified","Не указывать")])
+            f.date("birthday","День рождения")
+            f.choice("birthdayVisibility","Кто видит дату",visibilityOptions)
+        }
+    }
+}
+
+struct PairScreen: View {
+    @Environment(Store.self) private var store
+    @State private var name = ""
+    @State private var invitation: Invite?
+    @State private var confirm = false
+
+    var body: some View {
+        let solo = store.membership.solo
+        Page {
+            Kicker("Участники")
+            ForEach(store.membership.members) { member in
+                Row(icon: "person", title: member.display_name ?? "Профиль", detail: member.role == "owner" ? "Владелец" : "Участник")
+            }
+            if store.membership.owner {
+                TextField("Название пары", text: $name).textFieldStyle(.roundedBorder)
+                Button("Сохранить название") {
+                    Task { await store.perform {
+                        try await store.change(.mine,.patch,["name":.s(name)])
+                        await store.restore()
+                    } }
+                }.disabled(name.isEmpty)
+                NavigationLink("Выбрать общую фотографию", value: Destination.gallery(""))
+                if solo {
+                    Loaded(fetch: { try await store.repository.get(.invite, as: ActiveInvite.self) }) { active in
+                        VStack(alignment: .leading, spacing: 14) {
+                            if active.active {
+                                Text("Есть активное приглашение. " + Dates.label(active.expiresAt, time: true))
+                                if let invitation {
+                                    Text(invitation.code).font(.title2.monospaced()).textSelection(.enabled)
+                                    if let url = safeURL(invitation.link), url.host == store.environment.host {
+                                        ShareLink(item: url) { Label("Пригласить партнёра", systemImage: "square.and.arrow.up") }
+                                    }
+                                }
+                                DeleteButton(title: "Отозвать приглашение") {
+                                    try await store.change(.invite,.delete)
+                                    invitation = nil
+                                }
+                            } else {
+                                Button("Создать приглашение") {
+                                    Task { await store.perform {
+                                        try await store.mutation {
+                                            invitation = try await store.client.write(.invite,body:Fields(),as:Invite.self)
+                                        }
+                                    } }
+                                }.buttonStyle(ForestButton())
+                            }
+                        }.card()
+                    }
+                }
+            }
+            NavigationLink("Дата начала отношений", value: Destination.dates)
+            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }
+        }
+        .onAppear { name = store.membership.couple?.name ?? "" }
+        .navigationTitle("Пространство")
+        .alert(solo ? "Удалить все данные пространства?" : "Выйти из пары?", isPresented: $confirm) {
+            Button("Отмена", role: .cancel) {}
+            Button(solo ? "Удалить навсегда" : "Выйти", role: .destructive) {
+                Task { await store.perform { try await store.leave() } }
+            }
+        } message: {
+            Text(solo ? "Вы единственный участник. Данные этого пространства будут потеряны." :
+                    "Вы потеряете доступ к общим данным. У партнёра останется пространство.")
+        }
+    }
+}
+
+struct Preferences: View {
+    @Environment(Store.self) private var store
+    @State private var edit: Preference?
+    @State private var add = false
+    var body: some View {
+        Loaded(fetch: { try await store.repository.get(.preferences,as:PreferencesReply.self) }) { data in
+            Page {
+                ForEach([true,false], id: \.self) { mine in
+                    Kicker(mine ? "Мои ответы" : "От партнёра")
+                    let items = data.preferences.filter { $0.isMine == mine }
+                    if items.isEmpty { Text("Здесь ещё нет ответов").foregroundStyle(.secondary) }
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 12) {
+                            Row(icon: item.visibility == "private" ? "lock" : "heart", title: item.categoryLabel, detail: item.answer)
+                            if mine {
+                                HStack {
+                                    Button("Изменить") { edit = item }
+                                    Spacer()
+                                    DeleteButton(title: "Удалить") { try await store.remove(.preferences,id:item.id) }
+                                }
+                            }
+                        }.card()
+                    }
+                }
+            }
+        }.navigationTitle("Предпочтения")
+        .toolbar { Button("Добавить",systemImage:"plus") { add = true } }
+        .sheet(isPresented: $add) { PreferenceEditor(item: nil) }
+        .sheet(item: $edit) { PreferenceEditor(item: $0) }
+    }
+}
+
+private struct PreferenceEditor: View {
+    let item: Preference?
+    @State private var fields: Fields
+    @Environment(Store.self) private var store
+    init(item: Preference?) {
+        self.item = item
+        _fields = State(initialValue: ["id":.optional(item?.id), "categoryLabel":.s(item?.categoryLabel ?? ""),
+            "categoryKey":.s(item?.categoryKey ?? "custom"),"answer":.s(item?.answer ?? ""),
+            "visibility":.s(item?.visibility ?? "private")])
+    }
+    var body: some View {
+        let f = FieldsForm(data: $fields)
+        Editor(title: "Предпочтения", save: { try await store.change(.preferences,item == nil ? .post : .patch,fields) }) {
+            if item == nil {
+                f.choice("categoryKey","Тема",[("custom","Своя тема"),("food","Еда"),("flowers","Цветы"),("gifts","Подарки"),("travel","Путешествия")])
+                f.text("categoryLabel","Вопрос или название темы")
+            } else { Text(item?.categoryLabel ?? "") }
+            f.text("answer","Мой ответ")
+            f.choice("visibility","Доступ",visibilityOptions)
+        }
+    }
+}
+
+struct Wishes: View {
+    @Environment(Store.self) private var store
+    @State private var edit: Wish?
+    @State private var add = false
+    @State private var mine = true
+    var body: some View {
+        Loaded(fetch: {
+            let wishes = try await store.repository.get(.wishes,as:Wishlist.self)
+            let planned = try await store.repository.get(.surprises,as:Surprises.self)
+            return (wishes, planned)
+        }) { response in
+            Page {
+                Picker("Список",selection:$mine) {
+                    Text("Мои").tag(true)
+                    Text("Партнёра").tag(false)
+                }.pickerStyle(.segmented)
+                let items = response.0.items.filter { $0.isMine == mine }
+                if items.isEmpty { ContentUnavailableView("Пока нет желаний", systemImage: "gift") }
+                ForEach(items) { item in wish(item, planned: response.1.plannedItemIds.contains(item.id)) }
+            }
+        }.navigationTitle("Желания")
+        .toolbar { Button("Добавить",systemImage:"plus") { add = true } }
+        .sheet(isPresented: $add) { WishEditor(item: nil) }
+        .sheet(item: $edit) { WishEditor(item: $0) }
+    }
+
+    private func wish(_ item: Wish, planned: Bool) -> some View {
+        VStack(alignment: .leading,spacing: 12) {
+            if let path = item.imageUrl { Picture(path:path).frame(height: 190).clipShape(RoundedRectangle(cornerRadius: 16)) }
+            Row(icon: item.visibility == "private" ? "lock" : "gift", title: item.title, detail: item.description ?? "")
+            if let price = item.price?.text, !price.isEmpty { Text(price + " " + (item.currency ?? "")) }
+            if let url = safeURL(item.url) { Link("Открыть ссылку",destination:url) }
+            if item.isMine {
+                Text(item.status == "want" ? "Хочу" : item.status == "received" ? "Получено" : "В архиве").font(.caption)
+                HStack {
+                    Button("Изменить") { edit = item }
+                    Spacer()
+                    DeleteButton(title: "Удалить") { try await store.remove(.wishes,id:item.id) }
+                }
+            } else if item.status == "want" {
+                Button(planned ? "Отменить сюрприз" : "Запланировать сюрприз") {
+                    Task { await store.perform {
+                        if planned { try await store.change(.surprises,.delete,query:["itemId":item.id]) }
+                        else { try await store.change(.surprises,.post,["itemId":.s(item.id)]) }
+                    } }
+                }
+                Text("Эта отметка видна только вам").font(.caption)
+            }
+        }.card()
+    }
+}
+
+private struct WishEditor: View {
+    let item: Wish?
+    @State private var fields: Fields
+    @Environment(Store.self) private var store
+    init(item: Wish?) {
+        self.item = item
+        _fields = State(initialValue: ["id":.optional(item?.id),"title":.s(item?.title ?? ""),
+            "description":.s(item?.description ?? ""),"url":.s(item?.url ?? ""),"category":.s(item?.category ?? "other"),
+            "currency":.s(item?.currency ?? "RUB"),"price":.optional(item?.price?.text),
+            "priority":.number(Double(item?.priority ?? 2)), "visibility":.s(item?.visibility ?? "private"),
+            "status":.s(item?.status ?? "want")])
+    }
+    var body: some View {
+        let f = FieldsForm(data: $fields)
+        Editor(title: "Желание", save: {
+            var data = fields
+            data["price"] = .optional(fields["price"]?.text.replacingOccurrences(of: ",", with: "."))
+            data["priority"] = .number(Double(fields["priority"]?.text ?? "") ?? 2)
+            try await store.change(.wishes,item == nil ? .post : .patch,data)
+        }) {
+            f.text("title","Название")
+            f.text("description","Описание")
+            f.text("url","Ссылка").keyboardType(.URL)
+            f.text("category","Категория")
+            f.text("price","Цена").keyboardType(.decimalPad)
+            f.text("currency","Валюта")
+            f.choice("priority","Важность",[("1","Низкая"),("2","Обычная"),("3","Высокая")])
+            f.choice("visibility","Доступ",visibilityOptions)
+            if let item {
+                f.choice("status","Статус",[("want","Хочу"),("received","Получено"),("archived","В архиве")])
+                Section("Изображение обновляется сразу") {
+                    UploadButton(target: .wish(item.id))
+                    if item.imageUrl != nil {
+                        DeleteButton(title: "Удалить изображение") {
+                            try await store.change(.wishImage,.delete,query:["itemId":item.id])
+                        }
+                    }
+                }
+            } else { Text("Фотографию можно добавить после сохранения.").font(.caption) }
+        }
+    }
+}
+
+private struct DateSelection: Identifiable {
+    let id = UUID()
+    var date: Milestone?
+    var child: Child?
+    var isChild = false
+}
+
+struct Milestones: View {
+    @Environment(Store.self) private var store
+    @State private var selection: DateSelection?
+    var body: some View {
+        Loaded(fetch: { try await store.repository.get(.dates,as:MilestoneList.self) }) { response in
+            Page {
+                ForEach(response.dates) { item in
+                    VStack(alignment:.leading) {
+                        Button { selection = DateSelection(date:item) } label: {
+                            Row(icon: item.sensitive ? "lock" : "heart",title:item.title,detail:Dates.label(item.eventDate))
+                        }
+                        DeleteButton(title:"Удалить дату") { try await store.remove(.dates,id:item.id,extra:["type":"date"]) }
+                    }.card()
+                }
+                Button("Добавить дату") { selection = DateSelection() }.buttonStyle(ForestButton())
+                Kicker("Дети")
+                ForEach(response.children) { item in
+                    VStack(alignment:.leading) {
+                        Button { selection = DateSelection(child:item,isChild:true) } label: {
+                            Row(icon:"birthday.cake",title:item.display_name ?? "День рождения",detail:Dates.label(item.birthday))
+                        }
+                        DeleteButton(title:"Удалить запись") { try await store.remove(.dates,id:item.id,extra:["type":"child"]) }
+                    }.card()
+                }
+                Button("Добавить ребёнка") { selection = DateSelection(isChild:true) }
+            }
+        }.navigationTitle("Памятные даты")
+        .sheet(item:$selection) { MilestoneEditor(selection:$0) }
+    }
+}
+
+private struct MilestoneEditor: View {
+    let selection: DateSelection
+    @State private var fields: Fields
+    @Environment(Store.self) private var store
+    init(selection: DateSelection) {
+        self.selection = selection
+        let date = selection.date
+        let child = selection.child
+        _fields = State(initialValue: ["id":.optional(date?.id ?? child?.id),"action":selection.isChild ? "child" : "date",
+            "kind":.s(date?.kind ?? "custom"), "date":.s(date?.eventDate ?? child?.birthday ?? Dates.day(Date())),
+            "name":.s(child?.display_name ?? ""), "title":.s(date?.title ?? ""),
+            "sensitive":.flag(date?.sensitive ?? false), "showOnHome":.flag(date?.showOnHome ?? false),
+            "showInCalendar":.flag(date?.showInCalendar ?? child?.show_in_calendar ?? false)])
+    }
+    var body: some View {
+        let f = FieldsForm(data:$fields)
+        let creating = selection.date == nil && selection.child == nil
+        Editor(title:"Дата",save:{
+            try await store.change(.dates,creating ? .post : .patch,fields)
+        }) {
+            if selection.isChild { f.text("name","Имя") }
+            else {
+                if creating {
+                    f.choice("kind","Событие",[("custom","Своё"),("relationship_start","Начало отношений"),("first_kiss","Первый поцелуй"),
+                        ("first_sex","Первая близость"),("wedding","Свадьба")])
+                    if fields["kind"] != "custom" { Text("Если такая дата уже есть, она будет заменена.").font(.caption) }
+                }
+                f.text("title","Название")
+                f.check("sensitive","Скрыть из виджетов")
+                f.check("showOnHome","На главной")
+            }
+            f.date("date",selection.isChild ? "День рождения" : "Дата события")
+            f.check("showInCalendar","Показывать в календаре")
+        }
+    }
+}
+
+struct SettingsScreen: View {
+    @Environment(Store.self) private var store
+    @State private var password = false
+    @State private var deletion = false
+    @State private var widgets = WidgetSnapshot.enabled
+    @State private var confirm = false
+    @State private var forget = false
+
+    var body: some View {
+        Form {
+            Section("Аккаунт") {
+                Text(store.workspace?.user.email ?? "")
+                Button("Сменить пароль") { password = true }
+                NavigationLink("Уведомления", value: Destination.inbox)
+            }
+            Section("На этом iPhone") {
+                if store.environment != .mock {
+                    Button(store.biometric ? "Отключить биометрию" : "Включить Face ID или Touch ID") {
+                        Task { await store.perform { try await store.toggleProtection() } }
+                    }
+                    Toggle("Даты в виджетах",isOn:Binding(get:{ widgets },set:{ value in
+                        if value { confirm = true }
+                        else { Platform.disableWidgets(store); widgets = WidgetSnapshot.enabled }
+                    }))
+                } else {
+                    Text("Демонстрационные данные. Keychain, виджеты и биометрия отключены.")
+                    #if TWO_MOCK
+                    Button(store.offline ? "Подключить сеть" : "Отключить сеть") {
+                        Task { await Platform.toggleNetwork(store) }
+                    }.accessibilityIdentifier("mock.network")
+                    #endif
+                }
+                NavigationLink("Конфиденциальность") { PrivacyPage() }
+            }
+            Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
+            if store.offline {
+                Button("Удалить вход с этого устройства", role:.destructive) { forget = true }
+            }
+            Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }
+        }.paper().navigationTitle("Настройки")
+        .sheet(isPresented:$password) { PasswordEditor() }
+        .sheet(isPresented:$deletion) { DeletionForm() }
+        .alert("Показывать даты в виджетах?",isPresented:$confirm) {
+            Button("Отмена",role:.cancel) {}
+            Button("Разрешить") {
+                Task { await store.perform { try await Platform.enableWidgets(store); widgets = WidgetSnapshot.enabled } }
+            }
+        } message: { Text("Счётчик дней и даты общих событий могут увидеть другие люди на экране iPhone. Названия и личные даты не передаются.") }
+        .alert("Удалить локальную сессию?",isPresented:$forget) {
+            Button("Отмена",role:.cancel) {}
+            Button("Удалить",role:.destructive) { Task { await store.forget() } }
+        } message: { Text("Без подключения к серверу удалённая сессия может остаться активной.") }
+    }
+}
+
+private struct PasswordEditor: View {
+    @Environment(Store.self) private var store
+    @State private var old = ""
+    @State private var new = ""
+    var body: some View {
+        Editor(title:"Сменить пароль",valid:!old.isEmpty && !new.isEmpty, save:{
+            try await store.change(.change,.post,["currentPassword":.s(old),"newPassword":.s(new)])
+            old = ""; new = ""
+        }) {
+            SecureField("Текущий пароль",text:$old).textContentType(.password)
+            SecureField("Новый пароль",text:$new).textContentType(.newPassword)
+        }
+    }
+}
+
+struct DeletionForm: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var confirmed = false
+    var body: some View {
+        Loaded(fetch: { try await store.repository.deletion() }) { terms in
+            if terms.available, let days = terms.days, days > 0 {
+                Editor(title:"Удаление аккаунта",action:"Отправить запрос",valid:confirmed && !password.isEmpty,save:{
+                    let body: Fields = ["currentPassword":.s(password),"confirm":.flag(true),"days":.number(Double(days))]
+                    try await store.mutation {
+                        let receipt = try await store.client.write(.deletion,body:body,as:Receipt.self)
+                        guard receipt.accepted && receipt.days == days else { throw Failure.invalid }
+                        store.notice = "Запрос принят. Срок обработки в днях — \(receipt.days)."
+                    }
+                    password = ""
+                }) {
+                    Text("Удаление аккаунта необратимо. Срок обработки запроса в днях — \(days).")
+                    SecureField("Текущий пароль",text:$password)
+                    Toggle("Подтверждаю удаление аккаунта",isOn:$confirmed)
+                }
+            } else {
+                VStack(spacing: 20) {
+                    Text("Сервер пока не принимает запросы на удаление аккаунта.").multilineTextAlignment(.center)
+                    Button("Закрыть") { dismiss() }
+                }.padding()
+            }
+        }
+    }
+}
+
+struct PrivacyPage: View {
+    var body: some View {
+        Page {
+            Text("Ваши данные в TWO").editorial(.title)
+            Text("Данные аккаунта, профиля и пространства хранятся на сервере TWO. Общие записи видит партнёр. Перед публикацией проверяйте выбранный доступ.")
+            Text("Для входа приложение использует системную связку ключей. На устройстве временно сохраняются зашифрованные данные профиля, главной и календаря. Выход очищает локальную сессию и кеш.")
+            Text("Доступ к камере нужен для съёмки. В фотоподборке вы сами выбираете файлы для передачи. Экспорт документов, передача адреса картам и сохранение события в календаре выполняются по вашему действию.")
+            Text("Биометрическую проверку выполняет iOS. Виджеты получают только даты после вашего согласия. Эти функции можно отключить в настройках.")
+        }.navigationTitle("Конфиденциальность").navigationBarTitleDisplayMode(.inline)
+    }
+}

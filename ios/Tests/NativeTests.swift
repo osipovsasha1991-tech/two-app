@@ -1,0 +1,359 @@
+import XCTest
+@testable import TWOData
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+private func decode<T:Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(type,from:Data(json.utf8))
+}
+
+private actor Script: Transport {
+    var replies: [Reply]
+    var requests: [URLRequest] = []
+    let delay: UInt64
+    init(_ statuses: [Int], delay: UInt64 = 0) {
+        replies = statuses.map { Reply(status:$0, data:Data("{}".utf8)) }
+        self.delay = delay
+    }
+    func execute(_ request: URLRequest) async throws -> Reply {
+        guard request.url?.host == ServiceEnvironment.mock.host, !replies.isEmpty else { throw Failure.blocked }
+        requests.append(request)
+        let reply = replies.removeFirst()
+        if delay > 0 { try await Task.sleep(nanoseconds:delay) }
+        return reply
+    }
+    func cancel() {}
+    var count: Int { requests.count }
+}
+
+private func signed(_ transport: any Transport) async -> Client {
+    let vault = MemoryVault()
+    await vault.write(Credentials(value:String(repeating:"d",count:64),expires:Date().addingTimeInterval(3600)))
+    return Client(environment:.mock,transport:transport,vault:vault)
+}
+
+private final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time = Date()
+    func now() -> Date { lock.withLock { time } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { time.addTimeInterval(seconds) } }
+}
+
+final class ContractTests: XCTestCase {
+    func testHomePartialAndMixedPriority() throws {
+        let home = try decode(Summary.self, """
+        {"daysTogether":9,"errors":["financeOverview"],
+         "nextTasks":[{"id":"a","title":"Позвонить","priority":"high"}],
+         "partnerWishlist":[{"id":"b","title":"Цветы","priority":3}]}
+        """)
+        XCTAssertEqual(home.nextTasks?.first?.priority,"high")
+        XCTAssertEqual(home.partnerWishlist?.first?.priority,.number(3))
+        XCTAssertEqual(home.errors,["financeOverview"])
+        XCTAssertNil(home.financeOverview)
+    }
+
+    func testTripLedgerWithoutSettlementID() throws {
+        let ledger = try decode(Ledger.self, """
+        {"members":[],"expenses":[],"balances":[],"budgets":[],"settlements":[
+          {"fromUserId":"a","toUserId":"b","amount":"0.1234","currency":"RUB","settledOn":"2026-03-12"}]}
+        """)
+        XCTAssertNil(ledger.settlements.first?.id)
+        XCTAssertEqual(ledger.settlements.first?.amount.text,"0.1234")
+    }
+
+    func testNullCaptionAndPrivacy() throws {
+        let photo = try decode(Photo.self, """
+        {"id":"p","url":"/x","caption":null,"visibility":"private","isMine":true,"isFavorite":false}
+        """)
+        XCTAssertEqual(photo.caption,"")
+        XCTAssertTrue(Permission.mayPublish(photo))
+        XCTAssertFalse(Permission.mayCover(photo,membership:Membership(couple:nil,members:[])))
+        XCTAssertFalse(Permission.mayEdit(owner:true,isMine:false,shared:false))
+        XCTAssertFalse(Permission.mayEdit(owner:false,isMine:false,shared:true))
+    }
+
+    func testEventExceptionsAndReadOnly() throws {
+        let event = try decode(Event.self, """
+        {"id":"e","title":"Поездка","allDay":true,"automatic":true,"canEdit":true,
+         "occurrenceStart":"2026-03-29T00:00:00.000Z","occurrenceEnd":"2026-03-31T23:59:59.999Z",
+         "seriesOccurrenceStart":"2026-03-25T00:00:00.000Z","timeZone":"Europe/Berlin"}
+        """)
+        XCTAssertTrue(event.includes(try XCTUnwrap(Dates.parse("2026-03-30"))))
+        XCTAssertFalse(event.includes(try XCTUnwrap(Dates.parse("2026-04-01"))))
+        XCTAssertFalse(event.editable)
+        XCTAssertEqual(event.anchor,"2026-03-25T00:00:00.000Z")
+        XCTAssertEqual(event.zone.identifier,"Europe/Berlin")
+    }
+
+    func testExclusiveMidnightAndPositiveZone() throws {
+        let event = try decode(Event.self, """
+        {"id":"a","title":"День","allDay":true,"occurrenceStart":"2026-03-08T00:00:00.000Z",
+         "occurrenceEnd":"2026-03-09T00:00:00.000Z"}
+        """)
+        XCTAssertEqual(event.start,event.end)
+        XCTAssertFalse(event.includes(try XCTUnwrap(Dates.parse("2026-03-09"))))
+        let timed = try decode(Event.self, """
+        {"id":"b","title":"Завтрак","timeZone":"Asia/Tokyo","occurrenceStart":"2026-03-09T23:30:00.000Z"}
+        """)
+        XCTAssertEqual(timed.anchorDay,"2026-03-10")
+    }
+
+    func testDatesAndDST() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier:"America/New_York"))
+        let a = try XCTUnwrap(Dates.parse("2026-03-08",zone:zone))
+        let b = try XCTUnwrap(Dates.parse("2026-03-09",zone:zone))
+        XCTAssertEqual(b.timeIntervalSince(a),23*3600)
+        XCTAssertEqual(Dates.days(from:a,through:b,zone:zone),2)
+        XCTAssertEqual(Dates.days(from:a,through:a,zone:zone),1)
+        XCTAssertEqual(Dates.day(Dates.range(containing:a,zone:zone).end,zone:zone),"2026-04-01")
+        XCTAssertNil(Dates.parse("2025-02-29"))
+        XCTAssertNil(Dates.parse("2026-00-20"))
+    }
+
+    func testLeapCentury() throws {
+        let start = try XCTUnwrap(Dates.parse("2096-02-29"))
+        let now = try XCTUnwrap(Dates.parse("2099-12-01"))
+        XCTAssertEqual(Dates.anniversary(start,after:now),Dates.parse("2104-02-29"))
+    }
+
+    func testWidgetPrivacyAndExpiry() throws {
+        let now = try XCTUnwrap(Dates.parse("2026-01-10"))
+        let dates = try decode([Milestone].self, """
+        [{"id":"a","kind":"relationship_start","title":"Hidden","eventDate":"2024-01-01","showOnHome":true,"showInCalendar":true,"sensitive":true},
+         {"id":"b","kind":"wedding","title":"Secret","eventDate":"2024-01-13","showOnHome":true,"showInCalendar":true,"sensitive":false}]
+        """)
+        let events = try decode([Event].self, """
+        [{"id":"1","title":"Private","scope":"personal","visibility":"partner","occurrenceStart":"2026-01-11"},
+         {"id":"2","title":"Automatic","scope":"couple","visibility":"partner","automatic":true,"occurrenceStart":"2026-01-12"},
+         {"id":"3","title":"Next","scope":"couple","visibility":"partner","occurrenceStart":"2026-01-14"}]
+        """)
+        let snapshot = WidgetSnapshot.filtered(dates:dates,events:events,now:now)
+        XCTAssertNil(snapshot.start)
+        XCTAssertEqual(snapshot.event,Dates.parse("2026-01-14"))
+        XCTAssertEqual(snapshot.anniversary,Dates.parse("2026-01-13"))
+        XCTAssertFalse(snapshot.valid(at:now.addingTimeInterval(86400)))
+        let keys = try JSONDecoder().decode(Fields.self,from:JSONEncoder().encode(snapshot)).keys
+        XCTAssertEqual(Set(keys),["written","event","anniversary"])
+    }
+
+    func testLinksRejectCrossEnvironmentAndUnexpectedRoutes() throws {
+        let key = String(repeating:"a",count:64)
+        let url = try XCTUnwrap(URL(string:"https://stage.only-two.ru/auth/verify-email?token=\(key)&next=%2Fjoin%2F\(key)"))
+        XCTAssertEqual(Incoming.parse(url,environment:.staging),.verify(key,invitation:key))
+        XCTAssertNil(Incoming.parse(url,environment:.production))
+        for value in ["https://only-two.ru.example/space","two://space?tab=calendar&tab=profile",
+                      "two://space?tab=home&settings=1","two://space?tab=calendar&event=no",
+                      "https://only-two.ru/space?tab=calendar&eventDate=2025-02-29"] {
+            XCTAssertNil(Incoming.parse(try XCTUnwrap(URL(string:value)),environment:.production))
+        }
+        XCTAssertEqual(Incoming.push("/space?tab=collection&module=recipe",environment:.mock),
+                       .space(SpaceRoute(tab:.collection,destination:.module(.recipe))))
+        XCTAssertNil(Incoming.push("/auth/reset-password?token=" + key,environment:.mock))
+        XCTAssertNil(Incoming.push("//remote.invalid/space",environment:.mock))
+    }
+
+    func testCookiePolicy() throws {
+        let url = try XCTUnwrap(URL(string:ServiceEnvironment.mock.origin))
+        let value = String(repeating:"b",count:64)
+        let header = "two_session=\(value); Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax"
+        let now = try XCTUnwrap(Dates.parse("2026-01-01"))
+        let session = try Credentials.parse(header,origin:url,now:now)
+        XCTAssertEqual(session.value.count,64)
+        for part in ["HttpOnly","Secure",value] {
+            XCTAssertThrowsError(try Credentials.parse(header.replacingOccurrences(of:part,with:""),origin:url,now:now))
+        }
+        XCTAssertThrowsError(try Credentials.parse(header,origin:url,now:session.expires))
+    }
+
+    func testRequestOriginAndEscaping() throws {
+        let request = try Client.request(origin:.mock,path:Resource.entries.path,query:["q":"А + Б"],method:.get,
+                                         body:nil,type:nil,credentials:nil)
+        XCTAssertEqual(request.value(forHTTPHeaderField:"Origin"),ServiceEnvironment.mock.origin)
+        XCTAssertNil(request.value(forHTTPHeaderField:"Cookie"))
+        XCTAssertTrue(request.url?.absoluteString.contains("%2B") == true)
+        XCTAssertThrowsError(try Client.request(origin:.mock,path:"/api/../logout",query:[:],method:.get,
+                                               body:nil,type:nil,credentials:nil))
+    }
+
+    func testStorageAndMultipartBoundaries() throws {
+        for value in ["https://s3.twcstorage.ru.example/file","http://s3.twcstorage.ru/file","https://a@s3.twcstorage.ru/file"] {
+            XCTAssertThrowsError(try Client.storageURL(value))
+        }
+        let file = MediaFile(bytes:Data([1]),type:"application/pdf")
+        XCTAssertThrowsError(try file.validate(attachment:false))
+        XCTAssertNoThrow(try file.validate(attachment:true))
+        XCTAssertThrowsError(try file.multipart(fields:["a":"x\r\n"],boundary:"test"))
+        for mime in MediaFile.images { XCTAssertNoThrow(try MediaFile(bytes:Data([1]),type:mime).validate(attachment:false)) }
+    }
+
+    func testAuthStatesAndErrors() {
+        XCTAssertEqual(AccessState.restored(protected:true,valid:true,paired:true),.locked)
+        XCTAssertEqual(AccessState.restored(protected:false,valid:false,paired:false),.signedOut)
+        XCTAssertEqual(AccessState.restored(protected:false,valid:true,paired:false),.setup)
+        XCTAssertEqual(Failure.status(409),.conflict)
+        XCTAssertEqual(Failure.status(429),.rateLimit)
+        XCTAssertEqual(Failure.status(403),.blocked)
+    }
+}
+
+final class IntegrationTests: XCTestCase {
+    func testRetryOnlyForRead() async throws {
+        let mock = Script([503,200,503])
+        let client = await signed(mock)
+        let reply = try await client.raw(Resource.me.path)
+        XCTAssertEqual(reply.status,200)
+        do {
+            _ = try await client.raw(Resource.entries.path,method:.post)
+            XCTFail("Mutation was retried")
+        } catch { XCTAssertEqual(error as? Failure,.http(503)) }
+        let count = await mock.count
+        XCTAssertEqual(count,3)
+    }
+
+    func testDeletionRequiresAcceptedStatus() async throws {
+        let client = await signed(Script([200,202]))
+        do { _ = try await client.raw(Resource.deletion.path,method:.post); XCTFail() }
+        catch { XCTAssertEqual(error as? Failure,.invalid) }
+        let accepted = try await client.raw(Resource.deletion.path,method:.post)
+        XCTAssertEqual(accepted.status,202)
+    }
+
+    func testUnauthorizedClearsSession() async throws {
+        let client = await signed(Script([401]))
+        do { _ = try await client.raw(Resource.me.path); XCTFail() }
+        catch { XCTAssertEqual(error as? Failure,.unauthorized) }
+        let current = try await client.session()
+        XCTAssertNil(current)
+    }
+
+    func testConcurrencyAndLateResponseCancellation() async throws {
+        let mock = Script([200],delay:300_000_000)
+        let client = await signed(mock)
+        let pending = Task { try await client.raw(Resource.entries.path,method:.patch) }
+        for _ in 0..<100 {
+            if await mock.count == 1 { break }
+            try await Task.sleep(nanoseconds:1_000_000)
+        }
+        do { _ = try await client.raw(Resource.entries.path,method:.patch); XCTFail() }
+        catch { XCTAssertEqual(error as? Failure,.busy) }
+        await client.cancel()
+        do { _ = try await pending.value; XCTFail() }
+        catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    func testRestorationIsScopedAndClearedOnAccountChange() async throws {
+        let cache = OfflineCache()
+        await cache.open(Credentials(value:"one",expires:Date().addingTimeInterval(3600)))
+        let membership = Membership(couple:nil,members:[])
+        let first = Workspace(user:User(id:"first",email:"a@example.invalid",display_name:nil,avatar_url:nil),membership:membership)
+        let other = Workspace(user:User(id:"other",email:"b@example.invalid",display_name:nil,avatar_url:nil),membership:membership)
+        await cache.identify(first)
+        let history = NavigationHistory(tab:.collection,paths:[.collection:[.module(.trips),.trip("abc")],.profile:[.settings]],day:Date())
+        await cache.remember(history,scope:first.scope)
+        let saved = await cache.history(scope:first.scope)
+        XCTAssertEqual(saved,history)
+        await cache.identify(other)
+        let after = await cache.history(scope:other.scope)
+        XCTAssertNil(after)
+        await cache.identify(first)
+        let restored = await cache.history(scope:first.scope)
+        XCTAssertNil(restored)
+    }
+
+    func testCacheTTLAndDifferentPairs() async throws {
+        let clock = Clock()
+        let cache = OfflineCache(now:{ clock.now() })
+        let user = User(id:"u",email:"u@example.invalid",display_name:nil,avatar_url:nil)
+        let first = Workspace(user:user,membership:Membership(couple:nil,members:[]))
+        let pair = Couple(id:"p",name:"Дом",role:"owner",created_at:nil,coverPhotoUrl:nil)
+        let next = Workspace(user:user,membership:Membership(couple:pair,members:[]))
+        let session = Credentials(value:"one",expires:clock.now().addingTimeInterval(86400))
+        await cache.open(session)
+        await cache.identify(first)
+        await cache.consent(true)
+        await cache.save(42,key:"x",scope:first.scope)
+        let saved: ReadResult<Int>? = await cache.load(key:"x",scope:first.scope)
+        XCTAssertEqual(saved?.value,42)
+        let isolated: ReadResult<Int>? = await cache.load(key:"x",scope:next.scope)
+        XCTAssertNil(isolated)
+        await cache.identify(next)
+        let widgets = await cache.widgetsAllowed()
+        XCTAssertFalse(widgets)
+        let missing: ReadResult<Int>? = await cache.load(key:"x",scope:next.scope)
+        XCTAssertNil(missing)
+        await cache.save(43,key:"x",scope:next.scope)
+        clock.advance(43200)
+        let expired = await cache.identity()
+        XCTAssertNil(expired)
+        await cache.identify(next)
+        await cache.open(Credentials(value:"other",expires:session.expires))
+        let replaced = await cache.identity()
+        XCTAssertNil(replaced)
+    }
+
+    @MainActor func testMockLifecycleOfflineRestoreAndLogout() async throws {
+        let mock = MockServer()
+        let client = Client(environment:.mock,transport:mock,vault:MemoryVault())
+        let repo = Repository(client:client,cache:OfflineCache())
+        let store = Store(repository:repo)
+        await store.restore()
+        XCTAssertEqual(store.access,.signedOut)
+        try await store.signIn(email:"a@example.invalid",password:UUID().uuidString)
+        XCTAssertEqual(store.access,.ready)
+        let fresh = try await repo.home()
+        XCTAssertNil(fresh.saved)
+        let month = Date()
+        _ = try await repo.events(month:month)
+        await mock.setOffline(true)
+        await store.restore()
+        XCTAssertTrue(store.offline)
+        let cached = try await repo.home()
+        let events = try await repo.events(month:month)
+        XCTAssertNotNil(cached.saved)
+        XCTAssertNotNil(events.saved)
+        do { try await store.change(.entries,.post,["kind":"plan","title":"Запись"]); XCTFail() }
+        catch { XCTAssertEqual(error as? Failure,.offline) }
+        await mock.setOffline(false)
+        await store.restore()
+        XCTAssertFalse(store.offline)
+        try await store.change(.entries,.post,["kind":"plan","title":"Запись"])
+        let rows: EntryList = try await repo.get(.entries,query:["kind":"plan"])
+        XCTAssertTrue(rows.entries.contains { $0.title == "Запись" })
+        await mock.setOffline(true)
+        do { _ = try await repo.home(); XCTFail("Stale after mutation") }
+        catch { XCTAssertEqual(error as? Failure,.offline) }
+        await mock.setOffline(false)
+        try await store.logout()
+        XCTAssertEqual(store.access,.signedOut)
+        let empty = await repo.cache.identity()
+        XCTAssertNil(empty)
+    }
+
+    @MainActor func testSetupAndAllPrimaryFixtures() async throws {
+        let mock = MockServer(paired:false)
+        let client = Client(environment:.mock,transport:mock,vault:MemoryVault())
+        let repo = Repository(client:client,cache:OfflineCache())
+        let store = Store(repository:repo)
+        try await store.signIn(email:"a@example.invalid",password:UUID().uuidString)
+        XCTAssertEqual(store.access,.setup)
+        try await store.change(.create,.post,["name":"Дом"])
+        await store.restore()
+        XCTAssertEqual(store.access,.ready)
+        let photos: PhotoPage = try await repo.get(.photos)
+        let albums: AlbumList = try await repo.get(.albums)
+        XCTAssertEqual(photos.photos.first?.albumIds?.first,albums.albums.first?.id)
+        _ = try await repo.get(.dates,as:MilestoneList.self)
+        _ = try await repo.get(.preferences,as:PreferencesReply.self)
+        _ = try await repo.get(.wishes,as:Wishlist.self)
+        _ = try await repo.get(.surprises,as:Surprises.self)
+        _ = try await repo.get(.notices,as:InboxReply.self)
+        _ = try await repo.get(.profile,as:ProfileReply.self)
+        _ = try await repo.get(.trips,as:TripsList.self)
+        _ = try await repo.get(.finance,as:Ledger.self)
+        let deletion = try await repo.deletion()
+        XCTAssertFalse(deletion.available)
+        try await store.leave()
+        XCTAssertEqual(store.access,.setup)
+    }
+}

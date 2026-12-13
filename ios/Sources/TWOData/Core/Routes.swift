@@ -1,0 +1,191 @@
+import Foundation
+
+enum ServiceEnvironment: String, Sendable {
+    case mock, staging, production
+
+    static var current: Self {
+        #if TWO_STAGING
+        return .staging
+        #elseif TWO_PRODUCTION
+        return .production
+        #else
+        return .mock
+        #endif
+    }
+
+    var host: String {
+        switch self {
+        case .mock: return "mock.two.invalid"
+        case .staging: return "stage.only-two.ru"
+        case .production: return "only-two.ru"
+        }
+    }
+
+    var origin: String { "https://" + host }
+}
+
+enum SectionID: String, CaseIterable, Codable, Hashable {
+    case home, calendar, memories, collection, profile
+    var title: String {
+        switch self {
+        case .home: return "Главная"
+        case .calendar: return "Планы"
+        case .memories: return "Фото"
+        case .collection: return "Коллекция"
+        case .profile: return "Мы"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .home: return "house"
+        case .calendar: return "calendar"
+        case .memories: return "photo.stack"
+        case .collection: return "square.grid.2x2"
+        case .profile: return "person.2"
+        }
+    }
+}
+
+enum Module: String, CaseIterable, Identifiable, Codable {
+    case recipe, shopping, task, trips, finance, place, note, link, goal, habit, date_idea, media, plan, memory, custom, other, travel, legacyGoal = "legacy_goal"
+    var id: String { rawValue }
+    var category: String { self == .legacyGoal ? "goal" : rawValue }
+    var kind: String {
+        switch self {
+        case .note, .goal, .habit, .plan, .memory: return rawValue
+        default: return "collection"
+        }
+    }
+    var title: String {
+        switch self {
+        case .recipe: return "Рецепты"
+        case .shopping: return "Покупки"
+        case .task: return "Задачи"
+        case .trips: return "Путешествия"
+        case .finance: return "Финансы"
+        case .place: return "Места"
+        case .note: return "Заметки"
+        case .link: return "Ссылки"
+        case .goal: return "Цели"
+        case .habit: return "Привычки"
+        case .date_idea: return "Идеи для двоих"
+        case .media: return "Книги и медиа"
+        case .plan: return "В планах"
+        case .memory: return "Воспоминания"
+        case .custom: return "Свои категории"
+        case .other: return "Разное"
+        case .travel: return "Карточки поездок"
+        case .legacyGoal: return "Цели в коллекции"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .recipe: return "fork.knife"
+        case .shopping: return "basket"
+        case .task: return "checklist"
+        case .trips: return "airplane"
+        case .finance: return "creditcard"
+        case .place: return "mappin.and.ellipse"
+        case .note: return "note.text"
+        case .link: return "link"
+        case .goal: return "flag"
+        case .habit: return "repeat"
+        case .date_idea: return "heart"
+        case .media: return "books.vertical"
+        case .plan: return "calendar.badge.plus"
+        case .memory: return "book"
+        case .custom: return "tag"
+        case .other: return "archivebox"
+        case .travel: return "map"
+        case .legacyGoal: return "target"
+        }
+    }
+}
+
+enum Destination: Hashable, Codable {
+    case inbox, settings, preferences, wishes, dates, pair, gallery(String), module(Module), trip(String), finance(String?)
+}
+
+struct NavigationHistory: Codable, Equatable {
+    let tab: SectionID
+    let paths: [SectionID:[Destination]]
+    let day: Date
+}
+
+struct SpaceRoute: Equatable {
+    var tab: SectionID = .home
+    var destination: Destination?
+    var eventDate: String?
+    var eventID: String?
+    var photoID: String?
+    var entryID, albumTab: String?
+    var newEvent = false
+}
+
+enum Incoming: Equatable {
+    case space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
+
+    static func push(_ value: String, environment: ServiceEnvironment) -> Incoming? {
+        guard value == "/space" || value.hasPrefix("/space?"),
+              let url = URL(string: environment.origin + value),
+              case .space(let route)? = parse(url, environment: environment) else { return nil }
+        return .space(route)
+    }
+
+    static func parse(_ url: URL, environment: ServiceEnvironment) -> Incoming? {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.user == nil, c.password == nil, c.fragment == nil, c.port == nil else { return nil }
+        let custom = c.scheme == "two" && c.host == "space" && ["", "/"].contains(c.path)
+        guard custom || (c.scheme == "https" && c.host == environment.host) else { return nil }
+        var values = [String: String]()
+        for item in c.queryItems ?? [] {
+            guard let value = item.value, values[item.name] == nil else { return nil }
+            values[item.name] = value
+        }
+        let validToken: (String) -> Bool = { $0.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }
+        if !custom && c.path != "/space" {
+            if c.path == "/setup", values.isEmpty { return .setup }
+            if c.path.hasPrefix("/join/"), values.isEmpty {
+                let key = String(c.path.dropFirst(6))
+                return validToken(key) ? .join(key) : nil
+            }
+            guard Set(values.keys).isSubset(of: ["token", "next"]),
+                  let key = values["token"], validToken(key) else { return nil }
+            if let next = values["next"], !["/", "/setup", "/space"].contains(next),
+               !(next.hasPrefix("/join/") && validToken(String(next.dropFirst(6)))) { return nil }
+            if c.path == "/auth/verify-email" {
+                let invite = values["next"].flatMap { $0.hasPrefix("/join/") ? String($0.dropFirst(6)) : nil }
+                return .verify(key, invitation: invite)
+            }
+            if c.path == "/auth/reset-password" { return .reset(key) }
+            return nil
+        }
+        guard let tab = SectionID(rawValue: values["tab"] ?? "home") else { return nil }
+        let keys: [SectionID: Set<String>] = [
+            .calendar: ["event", "eventDate", "createEvent"], .memories: ["album", "photo", "albumTab"],
+            .collection: ["module", "trip", "entry"], .profile: ["settings"]
+        ]
+        guard Set(values.keys).subtracting(["tab"]).isSubset(of: keys[tab] ?? []) else { return nil }
+        for name in ["album", "photo", "event", "entry", "trip"] {
+            if let value = values[name], UUID(uuidString: value) == nil { return nil }
+        }
+        for name in ["settings", "createEvent"] where values[name] != nil && values[name] != "1" { return nil }
+        if let date = values["eventDate"], Dates.parse(date) == nil { return nil }
+        if let segment = values["albumTab"], !["shared","personal","all","trips"].contains(segment) { return nil }
+        var route = SpaceRoute(tab: tab)
+        if let id = values["module"] {
+            guard let module = Module(rawValue: id) else { return nil }
+            route.destination = .module(module)
+        }
+        if let trip = values["trip"] { route.destination = .trip(trip) }
+        if let album = values["album"] { route.destination = .gallery(album) }
+        if values["settings"] != nil { route.destination = .settings }
+        route.eventID = values["event"]
+        route.eventDate = values["eventDate"]
+        route.photoID = values["photo"]
+        route.entryID = values["entry"]
+        route.albumTab = values["albumTab"]
+        route.newEvent = values["createEvent"] == "1"
+        return .space(route)
+    }
+}

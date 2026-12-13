@@ -1,0 +1,249 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+enum Failure: Error, Equatable, LocalizedError {
+    case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
+    case http(Int), input(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .offline: return "Проверьте интернет и повторите попытку."
+        case .unauthorized: return "Сеанс завершён. Войдите снова."
+        case .blocked: return "Нет доступа к этому действию."
+        case .invalid: return "Не удалось прочитать ответ TWO."
+        case .unavailable: return "Функция пока недоступна в этой сборке."
+        case .conflict: return "Данные изменились. Обновите экран перед повтором."
+        case .rateLimit: return "Слишком много попыток. Попробуйте позже."
+        case .missing: return "Запись не найдена или больше недоступна."
+        case .busy: return "Дождитесь завершения предыдущего действия."
+        case .locked: return "Сначала разблокируйте TWO."
+        case .verification: return "Подтвердите адрес электронной почты."
+        case .http(413), .http(415): return "Проверьте размер и формат файла."
+        case .http(400), .http(422): return "Проверьте введённые данные."
+        case .http: return "Сервер TWO временно недоступен."
+        case .input(let message): return message
+        }
+    }
+
+    static func message(_ error: Error) -> String {
+        (error as? Failure)?.errorDescription ?? "Не получилось. Попробуйте ещё раз."
+    }
+
+    static func status(_ status: Int) -> Failure {
+        switch status {
+        case 401: return .unauthorized
+        case 403: return .blocked
+        case 404: return .missing
+        case 409: return .conflict
+        case 429: return .rateLimit
+        default: return .http(status)
+        }
+    }
+}
+
+enum Method: String { case get = "GET", post = "POST", patch = "PATCH", delete = "DELETE" }
+
+enum Resource: String, CaseIterable {
+    case me = "auth/me", check = "auth/check-email", login = "auth/login", register = "auth/register"
+    case verify = "auth/verify-email", resend = "auth/resend-verification", forgot = "auth/forgot-password"
+    case reset = "auth/reset-password", change = "auth/change-password", logout = "auth/logout"
+    case deletion = "auth/delete-account"
+    case mine = "couples/mine", create = "couples/create", join = "couples/join"
+    case invite = "couples/invite", leave = "couples/leave", dates = "couples/milestones"
+    case home = "home/summary", events = "calendar/events", photos = "couples/photos", albums = "couples/albums"
+    case entries = "couples/entries", shopping = "couples/shopping-lists", tasks = "couples/task-lists"
+    case trips = "couples/trips", tripItems = "couples/trips/items", finance = "couples/finance"
+    case profile, avatar = "profile/avatar", preferences = "profile/preferences"
+    case wishes = "profile/wishlist", wishImage = "profile/wishlist/image", surprises = "profile/wishlist/surprises"
+    case notices = "notifications"
+
+    var path: String { "/api/" + rawValue }
+    var anonymous: Bool { [.check, .login, .register, .verify, .resend, .forgot, .reset].contains(self) }
+}
+
+struct Reply: Sendable {
+    var status: Int
+    var data: Data
+    var type = "application/json"
+    var cookie: String?
+    var location: String?
+    var basic = false
+}
+
+protocol Transport: Actor {
+    func execute(_ request: URLRequest) async throws -> Reply
+    func cancel()
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+actor HTTPS: Transport {
+    private static func make() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 180
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    private var session = HTTPS.make()
+
+    func cancel() {
+        session.invalidateAndCancel()
+        session = Self.make()
+    }
+
+    func execute(_ request: URLRequest) async throws -> Reply {
+        guard request.url?.scheme == "https", request.url?.host != ServiceEnvironment.mock.host else { throw Failure.blocked }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalid }
+        return Reply(status: http.statusCode, data: data, type: http.mimeType ?? "",
+                     cookie: http.value(forHTTPHeaderField: "Set-Cookie"),
+                     location: http.value(forHTTPHeaderField: "Location"),
+                     basic: http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased().hasPrefix("basic") == true)
+    }
+}
+
+actor Client {
+    nonisolated let environment: ServiceEnvironment
+    let transport: any Transport
+    let vault: any SessionVault
+    private var epoch = UUID()
+    private var mutations = Set<String>()
+
+    init(environment: ServiceEnvironment, transport: any Transport, vault: any SessionVault) {
+        self.environment = environment
+        self.transport = transport
+        self.vault = vault
+    }
+
+    func cancel() async {
+        epoch = UUID()
+        await transport.cancel()
+    }
+
+    func session() async throws -> Credentials? {
+        guard let session = try await vault.read() else { return nil }
+        guard session.expires > Date() else {
+            try await vault.clear()
+            throw Failure.unauthorized
+        }
+        return session
+    }
+
+    static func request(origin: ServiceEnvironment, path: String, query: [String: String], method: Method,
+                        body: Data?, type: String?, credentials: Credentials?) throws -> URLRequest {
+        guard path.hasPrefix("/api/"), !path.contains(".."),
+              path.range(of: "^/api/[a-zA-Z0-9/-]+$", options: .regularExpression) != nil,
+              var components = URLComponents(string: origin.origin + path) else { throw Failure.blocked }
+        if !query.isEmpty {
+            components.queryItems = query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let url = components.url, url.host == origin.host else { throw Failure.invalid }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.httpMethod = method.rawValue
+        request.setValue(origin.origin, forHTTPHeaderField: "Origin")
+        request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Two-Time-Zone")
+        if let credentials { request.setValue("two_session=" + credentials.value, forHTTPHeaderField: "Cookie") }
+        if let body, method != .get {
+            request.httpBody = body
+            request.setValue(type ?? "application/json", forHTTPHeaderField: "Content-Type")
+            if type != nil { request.timeoutInterval = 120 }
+        }
+        #if TWO_STAGING
+        let env = ProcessInfo.processInfo.environment
+        if let name = env["TWO_STAGE_USER"], let pass = env["TWO_STAGE_PASSWORD"] {
+            request.setValue("Basic " + Data((name + ":" + pass).utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+        }
+        #endif
+        return request
+    }
+
+    func send(_ request: URLRequest, retry: Bool) async throws -> Reply {
+        let started = epoch
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            guard epoch == started else { throw CancellationError() }
+            do {
+                let reply = try await transport.execute(request)
+                try Task.checkCancellation()
+                guard epoch == started else { throw CancellationError() }
+                if !retry || attempt > 0 || ![502, 503, 504].contains(reply.status) { return reply }
+            } catch let error as URLError {
+                if error.code == .cancelled || epoch != started { throw CancellationError() }
+                if !retry || attempt > 0 || ![.timedOut, .networkConnectionLost].contains(error.code) {
+                    if [.cannotFindHost, .notConnectedToInternet, .timedOut, .networkConnectionLost,
+                        .cannotConnectToHost, .dnsLookupFailed].contains(error.code) { throw Failure.offline }
+                    throw Failure.invalid
+                }
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        throw Failure.offline
+    }
+
+    func raw(_ path: String, method: Method = .get, query: [String: String] = [:],
+             body: Data? = nil, type: String? = nil) async throws -> Reply {
+        let version = epoch
+        let resource = Resource(rawValue: String(path.dropFirst(5)))
+        if method != .get && !mutations.insert(path).inserted { throw Failure.busy }
+        defer { if method != .get { mutations.remove(path) } }
+        let item = try await session()
+        if resource?.anonymous != true && item == nil { throw Failure.unauthorized }
+        guard version == epoch else { throw CancellationError() }
+        let request = try Self.request(origin: environment, path: path, query: query, method: method,
+                                       body: body, type: type, credentials: item)
+        let reply = try await send(request, retry: method == .get)
+        guard version == epoch, try await vault.read() == item else { throw CancellationError() }
+        if reply.basic { throw Failure.input("Стенд требует отдельного доступа.") }
+        if reply.status == 302 && method == .get { return reply }
+        guard (200..<300).contains(reply.status) else {
+            if resource == .login {
+                if (try? JSONDecoder().decode(Fields.self, from: reply.data))?["emailVerificationRequired"] == .flag(true) {
+                    throw Failure.verification
+                }
+                if reply.status == 401 { throw Failure.input("Проверьте email и пароль.") }
+            }
+            if reply.status == 401 && resource?.anonymous != true {
+                await cancel()
+                try await vault.clear()
+            }
+            throw Failure.status(reply.status)
+        }
+        if resource == .deletion && method == .post && reply.status != 202 { throw Failure.invalid }
+        if resource == .login || resource == .verify {
+            guard let cookie = reply.cookie, let url = request.url else { throw Failure.invalid }
+            let newSession = try Credentials.parse(cookie, origin: url)
+            try await vault.write(newSession)
+        }
+        return reply
+    }
+
+    func get<T: Decodable>(_ resource: Resource, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
+        try await decode(raw(resource.path, query: query), as: T.self)
+    }
+
+    func write<B: Encodable, T: Decodable>(_ resource: Resource, _ method: Method = .post, body: B,
+                                         as: T.Type) async throws -> T {
+        let bytes = try JSONEncoder().encode(body)
+        let reply = try await raw(resource.path, method: method, body: bytes)
+        return try decode(reply, as: T.self)
+    }
+
+    func decode<T: Decodable>(_ reply: Reply, as: T.Type) throws -> T {
+        guard reply.type == "application/json", let result = try? JSONDecoder().decode(T.self, from: reply.data) else {
+            throw Failure.invalid
+        }
+        return result
+    }
+}
