@@ -2,19 +2,29 @@ name: TWO Native iOS Simulator
 
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Use standard Intel macOS for the simulator
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      intel:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: two-native-simulator-${{ github.ref }}-macos-15
+  group: two-native-simulator-${{ github.ref }}-${{ inputs.intel }}
   cancel-in-progress: false
 
 jobs:
   simulator:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
-    runs-on: macos-15
+    # Both choices are standard images. A dispatch cannot inject arbitrary runner labels.
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     defaults:
       run:
@@ -43,6 +53,7 @@ jobs:
           done
           {
             sw_vers
+            uname -m
             xcodebuild -version
             xcrun swift --version
             xcrun --sdk iphonesimulator --show-sdk-version

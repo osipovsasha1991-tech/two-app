@@ -198,6 +198,82 @@ final class ContractTests: XCTestCase {
 }
 
 final class IntegrationTests: XCTestCase {
+    func testExpiredSessionClearsBeforeSendingAnyRequest() async throws {
+        let wire = Script([200])
+        let vault = MemoryVault()
+        await vault.write(Credentials(value: UUID().uuidString, expires: Date().addingTimeInterval(-1)))
+        let client = Client(environment: .mock, transport: wire, vault: vault)
+        do {
+            _ = try await client.raw(Resource.me.path)
+            XCTFail("Expired credentials must not reach the transport")
+        } catch { XCTAssertEqual(error as? Failure, .unauthorized) }
+        let stored = await vault.read()
+        let count = await wire.count
+        XCTAssertNil(stored)
+        XCTAssertEqual(count, 0)
+    }
+
+    func testStaleUnauthorizedReplyDoesNotClearTheNewAccount() async throws {
+        let wire = Script([401], delay: 150_000_000)
+        let client = await signed(wire)
+        let first = Task { try await client.raw(Resource.me.path) }
+        for _ in 0..<100 {
+            if await wire.count > 0 { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let next = Credentials(value:UUID().uuidString,expires:Date().addingTimeInterval(3600))
+        try await client.vault.write(next)
+        do { _ = try await first.value; XCTFail("Late reply reached new session") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let accountUnchanged = try await client.session() == next
+        XCTAssertTrue(accountUnchanged)
+    }
+
+    @MainActor func testResumeAfterBackgroundAndNewStoreRestoresSession() async throws {
+        let vault = MemoryVault()
+        let backend = MockServer()
+        let client = Client(environment:.mock,transport:backend,vault:vault)
+        let cache = OfflineCache()
+        let store = Store(repository:Repository(client:client,cache:cache))
+        try await store.signIn(email:"anna@example.invalid",password:UUID().uuidString)
+        let before = store.userID
+        let scope = try XCTUnwrap(store.workspace?.scope)
+        let history = NavigationHistory(tab:.profile,paths:[.profile:[.settings]],day:Date())
+        await cache.remember(history,scope:scope)
+        await store.background()
+        let restored = Store(repository:Repository(client:Client(environment:.mock,transport:backend,vault:vault),cache:cache))
+        await restored.restore()
+        XCTAssertEqual(restored.access,.ready)
+        XCTAssertEqual(restored.userID,before)
+        let saved = await cache.history(scope:scope)
+        XCTAssertEqual(saved,history)
+        try await restored.logout()
+        let removed = await cache.history(scope:scope)
+        XCTAssertNil(removed)
+        let secret = await vault.read()
+        XCTAssertNil(secret)
+    }
+
+    @MainActor func testMockEventEditsAndListCreation() async throws {
+        let client = Client(environment:.mock,transport:MockServer(),vault:MemoryVault())
+        let repo = Repository(client:client,cache:OfflineCache())
+        let store = Store(repository:repo)
+        try await store.signIn(email:"anna@example.invalid",password:UUID().uuidString)
+        let start = Dates.instant(Date())
+        let event: Fields = ["title":"Weekend","startsAt":.s(start),"scope":"couple","visibility":"partner"]
+        try await store.change(.events,.post,event)
+        let rows = try await repo.events(month: Date())
+        let created = try XCTUnwrap(rows.value.events.first { $0.title == "Weekend" })
+        XCTAssertTrue(created.editable)
+        try await store.change(.events,.patch,["id":.s(created.id),"title":"Weekend trip","startsAt":.s(start)])
+        let changed = try await repo.events(month: Date())
+        XCTAssertEqual(changed.value.events.filter { $0.id == created.id }.map(\.title), ["Weekend trip"])
+        try await store.change(.shopping,.post,["name":"Market","id":.null])
+        let lists: NamedLists = try await repo.get(.shopping)
+        XCTAssertEqual(lists.lists.map(\.name), ["Market"])
+        XCTAssertNotNil(lists.lists.first.flatMap { UUID(uuidString: $0.id) })
+    }
+
     func testRetryOnlyForRead() async throws {
         let mock = Script([503,200,503])
         let client = await signed(mock)
