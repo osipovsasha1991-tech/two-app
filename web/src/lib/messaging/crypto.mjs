@@ -45,5 +45,5 @@ export function decrypt(dek, chat, id, sender, seq, sealed) {
 }
 export function validText(text) {
   return typeof text === "string" && !!text.trim() && !/[\uD800-\uDFFF]/u.test(text)
-    && Buffer.byteLength(text) <= 32000 && [...text].length <= 8000;
+    && !text.includes("\0") && Buffer.byteLength(text) <= 32000 && [...text].length <= 8000;
 }

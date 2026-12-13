@@ -303,7 +303,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await chat.query("BEGIN");
       await setContext(chat,fixtureUsers[0],firstCoupleId,{owner:true});
       const policies=await chat.query("SELECT relrowsecurity AND relforcerowsecurity secure FROM pg_class WHERE relnamespace='messaging'::regnamespace AND relkind='r'");
-      assert.equal(policies.rows.length,5);
+      assert.equal(policies.rows.length,7);
       assert.ok(policies.rows.every(r=>r.secure));
       const seats=(await chat.query("SELECT user_id,membership_id FROM couple_members WHERE couple_id=$1 ORDER BY user_id",[firstCoupleId])).rows;
       const [a,b]=seats;

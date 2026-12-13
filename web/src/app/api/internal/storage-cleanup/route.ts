@@ -14,10 +14,31 @@ function hasValidBearer(request: Request) {
   return receivedBytes.length === expectedBytes.length && timingSafeEqual(receivedBytes, expectedBytes);
 }
 
+async function emptyBody(request: Request) {
+  const length = request.headers.get("content-length");
+  if (length !== null && length !== "0") return false;
+  // Next.js can supply an empty stream even for a bodyless POST.
+  if (!request.body) return true;
+  const reader = request.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return true;
+      if (value.byteLength) {
+        void reader.cancel().catch(() => {});
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function POST(request: Request) {
   if (!hasValidBearer(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  const declaredLength = request.headers.get("content-length");
-  if (request.body || (declaredLength && declaredLength !== "0")) return NextResponse.json({ error: "Тело запроса не поддерживается." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  if (!await emptyBody(request)) return NextResponse.json({ error: "Тело запроса не поддерживается." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   try {
     const result = await processObjectDeletionQueue(10);
     if (result.unavailable) return NextResponse.json({ error: "Хранилище недоступно." }, { status: 503, headers: { "Cache-Control": "no-store" } });

@@ -36,6 +36,15 @@ test("API smoke: auth, couple and photo endpoints enforce origin and session bou
   const base = resolveLocalSmokeBaseUrl();
   const auth = await fetch(`${base}/api/auth/me`, { cache: "no-store" });
   assert.equal(auth.status, 401);
+  if (base === LOCAL_INTEGRATION_APP_URL) {
+    const url = base + "/api/internal/storage-cleanup";
+    const headers = { Authorization: "Bearer " + process.env.STORAGE_CLEANUP_SECRET };
+    assert.equal((await fetch(url, { method: "POST" })).status, 401);
+    assert.equal((await fetch(url, { method: "POST", headers, body: "{}" })).status, 400);
+    const cleanup = await fetch(url, { method: "POST", headers });
+    assert.equal(cleanup.status, 200);
+    assert.equal((await cleanup.json()).success, true);
+  }
 
   const stateChanging = [
     ["/api/couples/create", "POST"],

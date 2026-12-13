@@ -58,6 +58,25 @@ export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
 }
 
 let client: S3Client | null = null;
+export async function chatObject(id:string, thumb:boolean, data?:Buffer|null) {
+  const config=getObjectStorageConfig(), s3=getClient();
+  if(!config||!s3||!/^([a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id))throw Error();
+  const target={Bucket:config.bucket,Key:"messaging/"+id+(thumb?"/thumb":"/body")};
+  const options={abortSignal:AbortSignal.timeout(20000)};
+  if(data===null){
+    await s3.send(new DeleteObjectCommand(target),options);
+    return;
+  }
+  if(data){
+    await s3.send(new PutObjectCommand({...target,Body:data,ContentLength:data.length,ContentType:"application/octet-stream",CacheControl:"private, no-store"}),options);
+    return;
+  }
+  const response=await s3.send(new GetObjectCommand(target),options);
+  if(!response.Body)throw Error();
+  const result=await readCappedBody(response.Body as AsyncIterable<Uint8Array>,9*1024*1024);
+  if(!result)throw Error();
+  return result;
+}
 function getClient(): S3Client | null {
   const config = getObjectStorageConfig();
   if (!config) return null;

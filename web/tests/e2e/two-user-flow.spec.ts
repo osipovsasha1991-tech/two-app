@@ -718,3 +718,153 @@ test("messaging: two independent clients, receipts, reconnect and personal archi
     await api(outsider,"GET",endpoint,undefined,404);
   }finally{await b.close();await outsider.close();}
 });
+
+test("rich messaging: encrypted media, revisions and archive", async ({page,browser},testInfo)=>{
+  test.setTimeout(120000);
+  const a=page.context();
+  const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  const outsider=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  const other=await b.newPage();
+  const desktop=testInfo.project.name==="chromium-desktop";
+  const shot=async(name:string)=>{
+    if(!desktop||process.env.TWO_RICH_SCREENSHOTS!=="1")return;
+    const original=page.viewportSize()!;
+    for(const width of [320,375,390,430,768,1440]){
+      await page.setViewportSize({width,height:844});
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      await page.screenshot({path:testInfo.outputPath(name+"-"+width+".png")});
+    }
+    await page.setViewportSize(original);
+  };
+  try{
+    await registerAndVerify(a,"Анна");
+    await registerAndVerify(b,"Михаил");
+    await registerAndVerify(outsider,"Ирина");
+    const space=await api(a,"POST","/api/couples/create",{name:"Двое"},201);
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
+    const id=String(asRecord((await api(a,"POST","/api/messaging/conversations/couple",{})).data.data).id);
+    const route="/api/messaging/conversations/"+id;
+    const result=async(ctx:BrowserContext,path:string,body?:object)=>asRecord((await api(ctx,body?"POST":"GET",route+path,body)).data.data);
+    const send=async(ctx:BrowserContext,text:string,extra={})=>asRecord((await result(ctx,"/messages",{text,clientMessageId:randomUUID(),...extra})).message);
+    const msg=await send(a,"Привет из поездки");
+    const action=async(ctx:BrowserContext,op:string,extra={},status=200)=>api(ctx,"POST",route+"/actions",{op,messageId:msg.id,...extra},status);
+    await action(b,"delete",{version:1},403);
+    await action(b,"edit",{version:1,text:"чужой"},403);
+    await api(b,"POST",route+"/messages",{text:"нет",replyId:randomUUID(),clientMessageId:randomUUID()},404);
+    await page.goto(appOrigin+"/space?tab=chats");
+    await expect(page.locator(".chat-row")).toBeVisible();
+    await shot("list");
+    await page.locator(".chat-row").click();
+    await other.goto(page.url());
+    await expect(other.getByText("Привет из поездки",{exact:true})).toBeVisible();
+    const menu=page.getByRole("button",{name:"Действия сообщения"}).first();
+    await menu.click();
+    await expect(page.getByText("Ответить",{exact:true})).toBeVisible();
+    await expect(page.locator(".bottom-nav")).toBeHidden();
+    await shot("actions");
+    await page.getByText("Ответить",{exact:true}).click();
+    const input=page.getByRole("textbox",{name:"Сообщение"});
+    await input.fill("Тёплый вечер");
+    const png=await sharp({create:{width:256,height:180,channels:3,background:"#3f806f"}}).png().toBuffer();
+    const file={name:"forest.png",mimeType:"image/png",buffer:png};
+    const select=page.locator(".chat-compose input[type=file]");
+    await select.setInputFiles([file,{...file,name:"lake.png"},{name:"Дневник.txt",mimeType:"text/plain",buffer:Buffer.from("У озера")}]);
+    const submit=page.getByRole("button",{name:"Отправить",exact:true});
+    await expect(submit).toBeEnabled({timeout:15000});
+    await shot("uploads");
+    await submit.click();
+    await expect(other.locator(".chat-files img")).toHaveCount(2,{timeout:12000});
+    await page.locator(".chat-files img").first().click();
+    await expect(page.getByRole("dialog").locator("img")).toBeVisible();
+    await page.getByRole("dialog").locator("img").evaluate((el:HTMLImageElement)=>el.decode());
+    await shot("gallery");
+    await page.getByText("Следующая",{exact:true}).click();
+    await closeDialogAndWaitForHistory(page,()=>page.getByRole("button",{name:"Закрыть окно"}).click());
+    const history=async(ctx:BrowserContext)=>(await result(ctx,"/messages")).messages as JsonRecord[];
+    const sent=(await history(b))[1];
+    expect(asRecord(sent.quote).text).toBe("Привет из поездки");
+    const files=sent.files as JsonRecord[];
+    const src=route+"/files/"+files[2].id;
+    const download=await b.request.get(appOrigin+src);
+    expect(download.headers()["content-disposition"]).toContain("attachment");
+    expect(await download.text()).toBe("У озера");
+    await api(outsider,"GET",src,undefined,404);
+    await api(a,"GET",src.replace(id,randomUUID()),undefined,404);
+    await action(b,"reaction",{symbol:"👍"});
+    await action(b,"reaction",{symbol:"❤️"});
+    await expect(page.locator(".chat-meta").first()).toContainText("❤️",{timeout:9000});
+    await action(b,"reaction",{symbol:""});
+    await action(a,"edit",{text:"Снова в пути",version:1});
+    await action(a,"edit",{text:"Конфликт",version:1},409);
+    await expect(other.locator(".chat-quote").first()).toContainText("Снова в пути",{timeout:10000});
+    await page.locator(".chat-quote").first().click();
+    await action(b,"pin");
+    await expect(page.getByText(/Закреплено · 1 —/)).toBeVisible({timeout:9000});
+    await shot("pinned");
+    await action(b,"unpin");
+    await action(b,"hide");
+    expect((await result(b,"/search",{query:"пути"})).items).toEqual([]);
+    expect((await history(b))[1].quote).toBeNull();
+    await action(a,"delete",{version:2});
+    expect((await history(a))[1].quote).toBeNull();
+    await expect(page.getByText("Сообщение удалено",{exact:true})).toBeVisible({timeout:10000});
+    await page.getByRole("button",{name:"Поиск",exact:true}).click();
+    await page.getByPlaceholder("Текст или имя файла").fill("ДНЕВНИК");
+    await page.getByText("Найти",{exact:true}).click();
+    await expect(page.locator(".chat-result")).toHaveCount(1);
+    await shot("search");
+    await page.locator(".chat-result").click();
+    const clientMessageId=randomUUID();
+    const session=await result(a,"/uploads",{clientMessageId,name:"a.txt",mime:"text/plain",size:5});
+    const url=appOrigin+route+"/files/"+session.id;
+    const put=async(ctx:BrowserContext)=>ctx.request.put(url,{headers:{origin:appOrigin!},data:Buffer.from("hello")});
+    expect((await put(b)).status()).toBe(404);
+    expect((await put(a)).status()).toBe(200);
+    expect((await put(a)).status()).toBe(200);
+    const another=await send(a,"",{clientMessageId,files:[session.id]});
+    await action(a,"delete",{messageId:another.id,version:1});
+    expect((await b.request.get(url)).status()).toBe(404);
+    const cancel=await result(a,"/uploads",{clientMessageId:randomUUID(),name:"a.txt",mime:"text/plain",size:5});
+    await result(a,"/cancel",{id:cancel.id});
+    await api(a,"POST",route+"/messages",{clientMessageId:randomUUID(),text:"",files:[cancel.id]},409);
+    if(desktop){
+      await page.evaluate(()=>{
+        const original=navigator.mediaDevices;
+        Object.defineProperty(original,"getUserMedia",{value:async()=>{
+          const ctx=new AudioContext(),osc=ctx.createOscillator(),dest=ctx.createMediaStreamDestination();
+          osc.connect(dest);osc.start();await ctx.resume();return dest.stream;
+        }});
+      });
+      await page.getByRole("button",{name:"Записать голосовое"}).click();
+      await expect(page.locator(".voice-record")).toContainText("0:01");
+      await page.getByText("Стоп",{exact:true}).click();
+      await expect(submit).toBeEnabled({timeout:10000});
+      await submit.click();
+      const audio=other.locator("audio").first();
+      await expect(audio).toBeVisible({timeout:10000});
+      await audio.evaluate(async(el:HTMLAudioElement)=>{el.muted=true;await el.play();});
+      const video=await page.evaluate(async()=>{
+        const canvas=document.createElement("canvas");
+        const stream=canvas.captureStream(10);
+        const rec=new MediaRecorder(stream,{mimeType:"video/webm;codecs=vp8"});
+        const parts:Blob[]=[];
+        rec.ondataavailable=e=>parts.push(e.data);
+        const done=new Promise<void>(ok=>rec.onstop=()=>ok());
+        rec.start();
+        for(let i=0;i<10;i++){canvas.getContext("2d")!.fillRect(i*10,10,30,30);await new Promise(r=>setTimeout(r,80));}
+        rec.stop();await done;return Array.from(new Uint8Array(await new Blob(parts).arrayBuffer()));
+      });
+      await select.setInputFiles({name:"trip.webm",mimeType:"video/webm",buffer:Buffer.from(video)});
+      await expect(submit).toBeEnabled({timeout:12000});
+      await submit.click();
+      await expect(other.locator("video")).toBeVisible({timeout:10000});
+      await other.locator("video").evaluate(async(el:HTMLVideoElement)=>{el.muted=true;await el.play();});
+      await shot("media");
+    }
+    await api(b,"POST","/api/couples/leave",{});
+    await expect(page.getByText(/Только чтение/)).toBeVisible({timeout:10000});
+    expect((await b.request.get(appOrigin+src)).status()).toBe(200);
+    await action(a,"reaction",{symbol:"👍"},409);
+    await shot("archive");
+  }finally{await b.close();await outsider.close();}
+});

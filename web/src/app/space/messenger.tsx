@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
+import {Attach,Gallery,types,type Media,type Upload} from "./chat-media";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
@@ -8,9 +9,9 @@ import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
 type Props={account:string;active:boolean;badge:(n:number)=>void;invite:()=>void};
 type Chat={id:string;partner:string|null;avatar:string|null;archived:boolean;closedAt:string;muted:boolean;unread:number;time:string;preview:string};
 type List={items:Chat[];state:string;nextBefore:string|null};
-type Msg={id:string;seq:string;mine:boolean;createdAt:string;text:string;clientMessageId?:string};
-type Batch=Chat & {messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
-type Draft={text:string;clientMessageId:string;failed:boolean};
+type Msg={version:number;hidden?:boolean;deleted:boolean;replyId?:string;quote?:{mine:boolean;text:string};files:Media[];pinned?:boolean;reactions:{symbol:string;mine:boolean}[];id:string;seq:string;mine:boolean;createdAt:string;text:string;clientMessageId?:string};
+type Batch=Chat & {revision:string;changes:Msg[];pins?:Msg[];messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
+type Draft={files:string[];replyId?:string;text:string;clientMessageId:string;failed:boolean};
 const time=(d:string)=>new Date(d).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
 function day(d:string){
   const date=new Date(d), now=new Date();
@@ -20,8 +21,8 @@ function day(d:string){
 }
 function title(c:Chat){return c.archived?"Архив · "+new Date(c.closedAt).toLocaleDateString("ru-RU"):c.partner||"Партнёр";}
 function Portrait({chat}:{chat:Chat}){
-  return chat.avatar && !chat.archived ? <Image unoptimized width={40} height={40} className="size-10 rounded-full object-cover" alt="" src={"/api/profile/avatar?userId="+chat.avatar}/>:
-    <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--forest)] font-serif text-white">{title(chat)[0]}</span>;
+  return chat.avatar && !chat.archived ? <Image unoptimized width={46} height={46} className="size-[46px] rounded-full object-cover" alt="" src={"/api/profile/avatar?userId="+chat.avatar}/>:
+    <span aria-hidden className="grid size-[46px] shrink-0 place-items-center rounded-full bg-[var(--forest)] font-serif text-white">{title(chat)[0]}</span>;
 }
 
 export default function Messenger({account,active,badge,invite}:Props){
@@ -35,6 +36,8 @@ export default function Messenger({account,active,badge,invite}:Props){
   const [error,setError]=useState("");
   const [offline,setOffline]=useState(false);
   const [menu,setMenu]=useState(false);
+  const [picked,pick]=useState("");
+  const [panel,panelSet]=useState<"search"|"pins"|null>(null);
   const [more,setMore]=useState(false);
   const [away,setAway]=useState(false);
   const scroller=useRef<HTMLDivElement>(null);
@@ -108,7 +111,7 @@ export default function Messenger({account,active,badge,invite}:Props){
   }
 
   useEffect(()=>{
-    let cursor="";
+    let cursor="",revision="0";
     let cancelled=false;
     const run=pollChat(async signal=>{
       const get=async<T,>(url:string,body?:object)=>{
@@ -136,7 +139,7 @@ export default function Messenger({account,active,badge,invite}:Props){
         }
         return 5000;
       }
-      const result=await get<Batch>(cursor?"sync?conversation="+id+"&cursor="+cursor:route+"/messages?fromUnread=1");
+      const result=await get<Batch>(cursor?"sync?conversation="+id+"&cursor="+cursor+"&revision="+revision:route+"/messages?fromUnread=1");
       if(cancelled || signal.aborted) return 5000;
       const initial=!cursor;
       if(initial){
@@ -147,6 +150,18 @@ export default function Messenger({account,active,badge,invite}:Props){
         startUnread.current=!result.archived && result.unread>0;
       }
       cursor=result.cursor;
+      revision=result.revision;
+      if(result.pins)setPins(result.pins);
+      if(result.changes?.length){
+        const changed=new Map(result.changes.map(m=>[m.id,m]));
+        setRows(old=>old.map(m=>{
+          const latest=changed.get(m.id)??m;
+          const original=latest.replyId?changed.get(latest.replyId):null;
+          return original?{...latest,quote:original.deleted?undefined:{mine:original.mine,text:snippet(original).slice(0,100)}}:latest;
+        }));
+        results(old=>old.filter(m=>!changed.has(m.id)&&!(m.replyId&&changed.has(m.replyId))));
+        replySet(old=>old&&changed.has(old.id)?(changed.get(old.id)?.deleted?undefined:changed.get(old.id)):old);
+      }
       setError("");
       setChat(result);
       if(initial||result.messages.length) {
@@ -170,7 +185,7 @@ export default function Messenger({account,active,badge,invite}:Props){
     },e=>{
       if(e instanceof TypeError)setOffline(true);
       if(e instanceof MessagingFailure && e.status===401){location.reload();return;}
-      if(e instanceof MessagingFailure && e.message==="resync_required"){cursor="";return;}
+      if(e instanceof MessagingFailure && e.message==="resync_required"){cursor="";revision="0";return;}
       if(e instanceof MessagingFailure && e.status===404){setChat(undefined);setRows([]);}
       setError(e instanceof MessagingFailure && e.status===429?"Слишком много запросов. Подождите немного.":"Не удалось обновить чат.");
     });
@@ -209,17 +224,17 @@ export default function Messenger({account,active,badge,invite}:Props){
 
   useEffect(()=>{
     const root=scroller.current;
-    if(!root || !id || chat?.id!==id || archived || menu || offline)return;
+    if(!root || !id || chat?.id!==id || archived || menu || offline || picked || panel)return;
     let live=true;
     const observer=new IntersectionObserver(entries=>{
-      if(document.hidden || !live || !document.hasFocus())return;
+      if(document.hidden || !live || !document.hasFocus() || document.querySelector(".two-dialog-backdrop"))return;
       let max=seen.current;
       for(const entry of entries){
         if(!entry.isIntersecting || entry.intersectionRect.height<1)continue;
         viewed.current.add((entry.target as HTMLElement).dataset.incoming!);
       }
       for(const row of rows){
-        if(row.mine || BigInt(row.seq)<=max)continue;
+        if(row.deleted||row.mine || BigInt(row.seq)<=max)continue;
         if(!viewed.current.has(row.seq))break;
         max=BigInt(row.seq);
       }
@@ -231,7 +246,7 @@ export default function Messenger({account,active,badge,invite}:Props){
     },{root});
     root.querySelectorAll("[data-incoming]").forEach(node=>observer.observe(node));
     return ()=>{live=false;observer.disconnect();};
-  },[account,id,chat,rows,archived,route,menu,offline]);
+  },[account,id,chat,rows,archived,route,menu,offline,picked,panel]);
 
   async function older(){
     const owner=transport.current;
@@ -261,7 +276,7 @@ export default function Messenger({account,active,badge,invite}:Props){
     update(false);
     if(!item.failed)setDrafts(old=>({...old,[id]:""}));
     try{
-      const result=await chatApi<{message:Msg}>(account,route+"/messages",{text:item.text,clientMessageId:item.clientMessageId});
+      const result=await chatApi<{message:Msg}>(account,route+"/messages",{text:item.text,clientMessageId:item.clientMessageId,replyId:item.replyId,files:item.files});
       setQueue(old=>({...old,[id]:(old[id]??[]).filter(m=>m.clientMessageId!==item.clientMessageId)}));
       if(transport.current===owner){
         setRows(old=>old.some(m=>m.id===result.message.id)?old:[...old,result.message].sort((a,b)=>Number(BigInt(a.seq)-BigInt(b.seq))));
@@ -280,6 +295,82 @@ export default function Messenger({account,active,badge,invite}:Props){
     }catch{setError("Не удалось изменить настройки.");}
   }
 
+  const [pins,setPins]=useState<Msg[]>([]);
+  const [query,querySet]=useState("");
+  const [matches,results]=useState<Msg[]>([]);
+  const [next,nextSet]=useState<string|null>(null);
+  const [busy,working]=useState(false);
+  const searchRequest=useRef<AbortController|null>(null);
+  const [reply,replySet]=useState<Msg>();
+  const [editing,editSet]=useState<Msg>();
+  const [uploads,uploadSet]=useState<Upload[]>([]);
+  const [clientId,setClientId]=useState("");
+  const [batch,advance]=useState(0);
+  const [highlight,highlightSet]=useState("");
+  const hold=useRef<number>(0);
+  const focused=rows.find(m=>m.id===picked);
+  const field=useRef<HTMLTextAreaElement>(null);
+  useEffect(()=>{
+    queueMicrotask(()=>{pick("");panelSet(null);replySet(undefined);editSet(undefined);uploadSet([]);setPins([]);querySet("");results([]);nextSet(null);});
+    return ()=>searchRequest.current?.abort();
+  },[id]);
+  async function act(m:Msg,op:string,extra:object={}){
+    try{
+      await chatApi(account,route+"/actions",{messageId:m.id,version:m.version,op,...extra});
+      pick("");transport.current?.wake();return true;
+    }catch{setError("Изменения не сохранены. Проверьте версию сообщения и подключение.");pick("");return false;}
+  }
+  async function search(before:string|null=null){
+    searchRequest.current?.abort();
+    const req=searchRequest.current=new AbortController();
+    working(true);
+    try{
+      const data=await chatApi<{items:Msg[];before:string|null}>(account,route+"/search",{query,before},req.signal);
+      if(!req.signal.aborted){results(old=>before?[...old,...data.items]:data.items);nextSet(data.before);}
+    }catch{if(!req.signal.aborted){panelSet(null);setError("Поиск недоступен.");}}
+    finally{if(!req.signal.aborted)working(false);}
+  }
+  async function jump(mid:string){
+    panelSet(null);
+    const owner=transport.current;
+    let before=rows[0]?.seq;
+    let found=rows.some(m=>m.id===mid);
+    try{
+      while(!found && before && before!=="1" && owner===transport.current){
+        const data=await chatApi<Batch>(account,route+"/messages?before="+before);
+        if(owner!==transport.current||!data.messages.length)break;
+        before=data.messages[0].seq;
+        found=data.messages.some(m=>m.id===mid);
+        setRows(old=>[...new Map([...data.messages,...old].map(m=>[m.id,m])).values()]);
+        setMore(data.more);
+        if(!data.more)break;
+      }
+      if(owner!==transport.current)return;
+      if(!found)throw Error();
+      bottom.current=false;
+      highlightSet(mid);
+      requestAnimationFrame(()=>requestAnimationFrame(()=>document.getElementById("msg-"+mid)?.scrollIntoView({block:"center"})));
+      setTimeout(()=>highlightSet(""),2500);
+    }catch{setError("Сообщение недоступно.");}
+  }
+  function submit(){
+    if([...draft].length>8000||uploads.some(u=>u.state!=="Готово"))return;
+    if(editing){
+      if(draft.trim()||editing.files.length)void act(editing,"edit",{text:draft}).then(ok=>{if(ok){editSet(undefined);change("");}});
+      return;
+    }
+    if(!draft.trim()&&!uploads.length)return;
+    void send({text:draft.trim()?draft:"",clientMessageId:uploads.length?clientId:crypto.randomUUID(),failed:false,
+      files:uploads.map(u=>u.id!),replyId:reply?.id});
+    replySet(undefined);uploadSet([]);advance(n=>n+1);
+  }
+  function snippet(m:Msg){return m.text||types[m.files[0]?.kind]||"Вложение";}
+  function status(m:Msg){
+    const read=BigInt(chat!.peerSeen)>=BigInt(m.seq),received=BigInt(chat!.peerDelivered)>=BigInt(m.seq);
+    const label=read?"Прочитано":received?"Доставлено":"Принято сервером";
+    return <span className={read?"chat-seen":""} title={label}><span aria-hidden>{read?"✓✓ ·":received?"✓✓":"✓"}</span><span className="sr-only">{label}</span></span>;
+  }
+
   const alert=offline?<p role="status">Нет сети. Введённый текст останется до закрытия страницы.</p>:error?<p role="alert">{error} <button onClick={()=>reset(n=>n+1)}>Повторить</button></p>:null;
   if(!active)return null;
   if(!id)return <section className="chat-list" data-space-tab="chats">
@@ -289,19 +380,21 @@ export default function Messenger({account,active,badge,invite}:Props){
     {list?.items.map((c,i)=><Fragment key={c.id}>
       {c.archived&&!list.items[i-1]?.archived&&<h2>Архив</h2>}
       <button className="chat-row" onClick={()=>open(c.id)}>
-        <Portrait chat={c}/><span className="min-w-0 flex-1"><strong>{title(c)}</strong>{c.muted&&!c.archived&&" · Без звука"}<span className="block truncate text-sm">{c.preview||"Начните разговор"}</span></span>
+        <Portrait chat={c}/><span className="min-w-0 flex-1"><strong>{title(c)}</strong>{!c.archived&&<small className="block">Ваш партнёр · Закреплено</small>}{c.muted&&!c.archived&&" · Без звука"}<span className="block truncate text-sm">{c.preview||"Начните разговор"}</span></span>
         <span className="text-xs">{day(c.time)}<br/>{time(c.time)} {!!c.unread&&<b>{c.unread}</b>}</span>
       </button></Fragment>)}
     {list?.nextBefore&&<button onClick={()=>setPages(n=>n+1)}>Ещё переписки</button>}
   </section>;
   if(chat?.id!==id)return <section><button onClick={back}>← К чатам</button>{alert||"Загружаем…"}</section>;
-  const firstUnread=rows.find(m=>!m.mine && BigInt(m.seq)>BigInt(initialRead));
+  const firstUnread=rows.find(m=>!m.deleted&&!m.mine && BigInt(m.seq)>BigInt(initialRead));
   return <section className="chat-room" data-space-tab="chats">
     <header><button aria-label="Назад к чатам" onClick={back}>←</button><Portrait chat={chat}/>
       <div className="min-w-0 flex-1"><strong className="block truncate">{title(chat)}</strong>
       {!offline&&chat.typing&&!archived&&<small>печатает…</small>}</div>
+      <button aria-label="Поиск" onClick={()=>panelSet("search")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg></button>
       <button aria-label="Меню переписки" onClick={()=>setMenu(true)}>•••</button></header>
     {alert}
+    {!!pins.length&&<button className="chat-quote" onClick={()=>panelSet("pins")}>Закреплено · {pins.length} — {snippet(pins[0])}</button>}
     <div ref={scroller} className="chat-history" role="log" aria-label="История сообщений" tabIndex={0} onScroll={e=>{
       const el=e.currentTarget;
       const atEnd=el.scrollHeight-el.scrollTop-el.clientHeight<48;
@@ -310,19 +403,66 @@ export default function Messenger({account,active,badge,invite}:Props){
     }}>
       {more&&<button onClick={older}>Ранее</button>}
       {!rows.length&&!pending.length&&<p className="my-auto text-center">Здесь начнётся ваш разговор</p>}
-      {rows.map((m,i)=><Fragment key={m.id}>
+      {rows.map((m,i)=>m.hidden?null:<Fragment key={m.id}>
         {(!i||day(m.createdAt)!==day(rows[i-1].createdAt))&&<p className="chat-day">{day(m.createdAt)}</p>}
-        {!archived&&firstUnread===m&&<p className="chat-day">Непрочитанные</p>}
-        <article className={m.mine?"mine":""} data-incoming={m.mine?undefined:m.seq}><p>{m.text}</p>
-          <small>{time(m.createdAt)} {m.mine&&!archived&&(BigInt(chat.peerSeen)>=BigInt(m.seq)?"Прочитано":BigInt(chat.peerDelivered)>=BigInt(m.seq)?"Доставлено":"Принято сервером")}</small></article>
+        {!archived&&firstUnread===m&&<p className="chat-day chat-unread">Непрочитанные</p>}
+        {!m.hidden&&<article id={"msg-"+m.id} className={(m.mine?"mine ":"")+(highlight===m.id?"lit":"")} data-incoming={m.mine||m.deleted?undefined:m.seq}
+          onContextMenu={e=>{if(!m.deleted){e.preventDefault();pick(m.id);}}}
+          onPointerDown={e=>{if(!m.deleted&&e.pointerType==="touch")hold.current=window.setTimeout(()=>pick(m.id),550);}}
+          onPointerUp={()=>clearTimeout(hold.current)} onPointerCancel={()=>clearTimeout(hold.current)} onPointerMove={()=>clearTimeout(hold.current)}>
+          {m.deleted?<p>Сообщение удалено</p>:<>
+            {m.replyId&&<button className="chat-quote" disabled={!m.quote} onClick={()=>void jump(m.replyId!)}>{m.quote?(m.quote.mine?"Вы · ":"Партнёр · ")+m.quote.text:"Сообщение недоступно"}</button>}
+            {m.files.length>0&&<Gallery files={m.files} chat={id}/>}
+            <p>{m.text}</p>
+            <div className="chat-meta">
+              {[...new Set(m.reactions.map(r=>r.symbol))].map(symbol=>{
+                const group=m.reactions.filter(r=>r.symbol===symbol);
+                return <button key={symbol} title={group.map(r=>r.mine?"Вы":"Партнёр").join(", ")} onClick={()=>pick(m.id)}>{symbol} {group.length}</button>;
+              })}
+              <small>{m.pinned&&"Закреплено · "}{m.version>1&&"Изменено · "}{time(m.createdAt)} {m.mine&&!archived&&status(m)}</small>
+              <button aria-label="Действия сообщения" onClick={()=>pick(m.id)}>•••</button>
+            </div>
+          </>}
+        </article>}
       </Fragment>)}
-      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.failed?<button onClick={()=>void send(m)}>Ошибка отправки · Повторить</button>:<small>Отправляется…</small>}</article>)}
+      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.failed?<button onClick={()=>void send(m)}>Ошибка отправки · Повторить</button>:<small aria-label="Отправляется">◷</small>}</article>)}
     </div>
     {away&&<button className="chat-down" onClick={()=>{const el=scroller.current;if(el)el.scrollTop=el.scrollHeight;}}>К последнему ↓</button>}
-    {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form onSubmit={e=>{e.preventDefault();if(draft.trim()&&[...draft].length<=8000)void send({text:draft,clientMessageId:crypto.randomUUID(),failed:false});}}>
-      <textarea aria-label="Сообщение" rows={2} placeholder="Сообщение…" value={draft} onChange={e=>change(e.target.value)}/>
-      <button aria-label="Отправить" disabled={!draft.trim()||[...draft].length>8000}>↑</button>
+    {!archived&&(reply||editing)&&<div className="chat-mode"><span className="truncate">{editing?"Изменение":reply?.mine?"Вы":"Партнёр"} · {snippet((editing||reply)!)}</span>
+      <button onClick={()=>{if(editing)change("");editSet(undefined);replySet(undefined);}}>Отмена</button></div>}
+    {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form className="chat-compose" onSubmit={e=>{e.preventDefault();submit();}}>
+      {!editing&&<Attach key={id+batch} account={account} route={route} change={(files,cid)=>{uploadSet(files);setClientId(cid);}}/>}
+      <textarea ref={field} aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft} onChange={e=>{change(e.target.value);e.target.style.height="auto";e.target.style.height=Math.min(116,e.target.scrollHeight+2)+"px";}}
+        onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&matchMedia("(pointer:fine)").matches){e.preventDefault();submit();}}}/>
+      {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length)}>↑</button>}
     </form>}
+    {panel&&<AppDialog title={panel==="search"?"Поиск":"Закреплённые сообщения"} onClose={()=>{panelSet(null);searchRequest.current?.abort();}}>
+      {panel==="search"&&<form onSubmit={e=>{e.preventDefault();void search();}}><input placeholder="Текст или имя файла" className="min-w-0 flex-1" maxLength={128} value={query} onChange={e=>{searchRequest.current?.abort();querySet(e.target.value);results([]);nextSet(null);working(false);}}/><button disabled={!query.trim()||busy}>Найти</button></form>}
+      {(panel==="search"?matches:pins).map(m=>{
+        const text=panel==="search"?[m.text,...m.files.map(f=>f.name)].find(t=>t.toLowerCase().includes(query.trim().toLowerCase()))||snippet(m):snippet(m);
+        const offset=panel==="search"?text.toLowerCase().indexOf(query.trim().toLowerCase()):-1;
+        return <button className="chat-result" key={m.id} onClick={()=>void jump(m.id)}>{day(m.createdAt)} · {offset<0?text:<>{text.slice(Math.max(0,offset-35),offset)}<mark>{text.slice(offset,offset+query.trim().length)}</mark>{text.slice(offset+query.trim().length,offset+query.trim().length+35)}</>}</button>;
+      })}
+      {panel==="search"&&(busy?"Ищем…":<>{!matches.length&&<p>Нет результатов в проверенной части истории</p>}{next&&<button onClick={()=>void search(next)}>Продолжить поиск · ещё 40</button>}</>)}
+    </AppDialog>}
+    {focused&&!focused.deleted&&<AppDialog title="Сообщение" onClose={()=>pick("")}>
+      <div className="chat-options">
+      {!archived&&<>
+        <div className="flex flex-wrap">{["❤️","👍","😍","😂","🔥","🥰","😢","😮","👏","💚","🙏","🎉"].map(symbol=>{
+          const mine=focused.reactions.some(r=>r.mine&&r.symbol===symbol);
+          return <button key={symbol} aria-pressed={mine} onClick={()=>void act(focused,"reaction",{symbol:mine?"":symbol})}>{symbol}</button>;
+        })}</div>
+        {focused.reactions.map((r,i)=><span key={i}>{r.mine?"Вы":"Партнёр"} {r.symbol} </span>)}
+        {!editing&&<button onClick={()=>{replySet(focused);pick("");}}>Ответить</button>}
+        {focused.mine&&!uploads.length&&<button onClick={()=>{replySet(undefined);editSet(focused);change(focused.text);pick("");}}>Изменить</button>}
+        <button onClick={()=>void act(focused,focused.pinned?"unpin":"pin")}>{focused.pinned?"Открепить":"Закрепить"}</button>
+        <button onClick={()=>void act(focused,"hide")}>Удалить у себя</button>
+        {focused.mine&&<button onClick={()=>{if(confirm("Удалить сообщение у обоих участников?"))void act(focused,"delete");}}>Удалить у всех</button>}
+      </>}
+      {!!focused.text&&<button onClick={()=>{void navigator.clipboard.writeText(focused.text).catch(()=>setError("Не удалось скопировать"));pick("");}}>Копировать текст</button>}
+      {focused.files.map(f=><a download key={f.id} href={"/api/messaging/"+route+"/files/"+f.id+"?download"}>Скачать {f.name}</a>)}
+      </div>
+    </AppDialog>}
     {[...draft].length>8000&&<small>Максимум 8 000 символов</small>}
     {menu&&<AppDialog title="Переписка" onClose={()=>setMenu(false)}>
       <p className="my-3 text-sm">Сообщения зашифрованы на сервере TWO. После выхода оба участника сохраняют личный архив.</p>
