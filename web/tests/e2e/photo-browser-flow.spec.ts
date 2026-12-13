@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type BrowserContext, type Page, type Request } from "@playwright/test";
 import sharp from "sharp";
+import { closeDialogAndWaitForHistory } from "./dialog-history";
 
 const appOrigin = process.env.TWO_E2E_APP_URL;
 const mailpitOrigin = process.env.TWO_E2E_MAILPIT_URL;
@@ -231,13 +232,14 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
         await page.getByRole("button", { name: "Открыть фотографию two-photo-jpeg.jpg" }).click();
         await expect(photoDialog).toBeVisible();
       }
-      if (cycle === 0) await page.goBack();
-      else if (cycle === 1) {
-        await photoDialog.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight; });
-        if (test.info().project.use.hasTouch) await closePhoto.tap({ timeout: 5000 });
-        else await closePhoto.click({ timeout: 5000 });
-      }
-      else await page.keyboard.press("Escape");
+      await closeDialogAndWaitForHistory(page, async () => {
+        if (cycle === 0) await page.goBack();
+        else if (cycle === 1) {
+          await photoDialog.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight; });
+          if (test.info().project.use.hasTouch) await closePhoto.tap({ timeout: 5000 });
+          else await closePhoto.click({ timeout: 5000 });
+        } else await page.keyboard.press("Escape");
+      });
       await expect(photoDialog).toHaveCount(0);
       const memoriesTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" });
       await expect(memoriesTab).toHaveAttribute("aria-current", "page");
