@@ -117,7 +117,13 @@ jobs:
         if: ${{ !cancelled() && env.UDID != '' }}
         run: |
           set -euo pipefail
-          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+          # Collect independent compiler diagnostics in a single failed build when supported.
+          options=(-showBuildTimingSummary)
+          xcodebuild -help > "$RUNNER_TEMP/xcodebuild-help.log" 2>&1
+          if grep -Fq -- "-continueBuildingAfterErrors" "$RUNNER_TEMP/xcodebuild-help.log"; then
+            options+=(-continueBuildingAfterErrors)
+          fi
+          xcodebuild "${options[@]}" -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -resultBundlePath "$OUT/Build.xcresult" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \

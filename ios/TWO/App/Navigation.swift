@@ -8,7 +8,8 @@ final class Navigator {
     var date = Date()
     var eventID: String?
     var photoID: String?
-    var entryID, albumTab: String?
+    var entryID: String?
+    var albumTab: String?
     var newEvent = false
 
     func go(_ route: SpaceRoute) {
