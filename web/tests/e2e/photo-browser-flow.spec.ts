@@ -199,6 +199,34 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     await expect(original).toBeVisible();
     await original.scrollIntoViewIfNeeded();
     expect(await original.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
+    const photoDialog = page.getByRole("dialog", { name: "Воспоминание" });
+    const closePhoto = photoDialog.getByRole("button", { name: "Закрыть окно" });
+    await expect(closePhoto).toBeVisible();
+    await photoDialog.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(closePhoto).toBeInViewport();
+    const closePhotoBounds = await closePhoto.boundingBox();
+    expect(closePhotoBounds && closePhotoBounds.width >= 44 && closePhotoBounds.height >= 44).toBe(true);
+
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      if (cycle > 0) {
+        await page.getByRole("button", { name: "Открыть фотографию two-photo-jpeg.jpg" }).click();
+        await expect(photoDialog).toBeVisible();
+      }
+      if (cycle === 0) await page.goBack();
+      // This action also pops a same-document history entry; avoid Playwright's WebKit navigation auto-wait.
+      else if (cycle === 1) await closePhoto.evaluate((button: HTMLButtonElement) => button.click());
+      else await page.keyboard.press("Escape");
+      await expect(photoDialog).toHaveCount(0);
+      const memoriesTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" });
+      await expect(memoriesTab).toHaveAttribute("aria-current", "page");
+      await expect(memoriesTab).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.body.style.overflow)).not.toBe("hidden");
+    }
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "TWO browser photo album" })).toBeVisible();
+    await page.getByRole("button", { name: "← Назад к альбомам" }).click();
+    await expect(page.getByRole("tab", { name: "Общие альбомы" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("button", { name: /TWO browser photo album/u })).toBeVisible();
 
     await partnerPage.goto(`${appOrigin}/space`);
     await expect(partnerPage.locator("main.app-shell")).toBeVisible();

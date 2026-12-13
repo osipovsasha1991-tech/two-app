@@ -53,6 +53,45 @@ export default function CollectionWorkspace({
   const [summaryVersion, setSummaryVersion] = useState(0);
 
   useEffect(() => {
+    const syncModule = () => {
+      const params = new URLSearchParams(window.location.search);
+      const moduleId = params.get("module");
+      setActiveModule(modules.some((module) => module.id === moduleId) ? moduleId : null);
+    };
+    syncModule();
+    window.addEventListener("popstate", syncModule);
+    return () => window.removeEventListener("popstate", syncModule);
+  }, []);
+
+  function navigateToModule(moduleId: string) {
+    if (!modules.some((module) => module.id === moduleId)) return;
+    setActiveModule(moduleId);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "collection");
+    params.set("module", moduleId);
+    params.delete("entry");
+    params.delete("trip");
+    window.history.pushState({ ...(window.history.state ?? {}), twoTab: "collection", twoCollectionModule: moduleId }, "", `/space?${params.toString()}`);
+  }
+
+  function returnToCollection() {
+    const state = window.history.state;
+    if (state && typeof state === "object" && (state as Record<string, unknown>).twoCollectionModule === activeModule) {
+      window.history.back();
+      return;
+    }
+    onFocused?.();
+    setActiveModule(null);
+    setSummaryVersion((version) => version + 1);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "collection");
+    params.delete("module");
+    params.delete("entry");
+    params.delete("trip");
+    window.history.replaceState({ ...(state ?? {}), twoTab: "collection", twoCollectionModule: null }, "", `/space?${params.toString()}`);
+  }
+
+  useEffect(() => {
     let active = true;
     async function loadSummary() {
       setLoadingSummary(true);
@@ -84,15 +123,22 @@ export default function CollectionWorkspace({
     : focusTripId ? modules.find((item) => item.id === "trips") : undefined;
   const selected = modules.find((item) => item.id === (focusedModule?.id ?? activeModule)) ?? null;
   const handleFocused = () => {
-    if (focusedModule) setActiveModule(focusedModule.id);
+    if (focusedModule) {
+      setActiveModule(focusedModule.id);
+      const params = new URLSearchParams(window.location.search);
+      params.set("tab", "collection");
+      params.set("module", focusedModule.id);
+      params.delete("entry");
+      window.history.replaceState({ ...(window.history.state ?? {}), twoTab: "collection", twoCollectionModule: null }, "", `/space?${params.toString()}`);
+    }
     onFocused?.();
   };
   if (selected) {
-    if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} />;
-    if (selected.kind === "finance") return <FinanceWorkspace currentUserId={currentUserId} />;
+    if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} onBackToCollection={returnToCollection} />;
+    if (selected.kind === "finance") return <section className="collection-workspace mt-8 grid gap-5"><button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button><FinanceWorkspace currentUserId={currentUserId} /></section>;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;
     return <section className="collection-workspace mt-8 grid gap-5">
-      <button type="button" onClick={() => { onFocused?.(); setActiveModule(null); setSummaryVersion((version) => version + 1); }} className="w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
+      <button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
       <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
         <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ОБЩИЙ МИР · {count} {kindPlural(count)}</p>
         <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">{selected.title}</h1>
@@ -112,7 +158,7 @@ export default function CollectionWorkspace({
     <div className="grid grid-cols-1 gap-3 min-[440px]:grid-cols-2 xl:grid-cols-3">
       {modules.map((module) => {
         const count = module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
-        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => setActiveModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]">{module.icon}</span>
             <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${kindPlural(count)}`}</span>

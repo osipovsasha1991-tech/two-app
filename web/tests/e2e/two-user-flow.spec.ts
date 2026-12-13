@@ -380,8 +380,11 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     }
     await calendarDialog.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     await expect(closeCalendar).toBeInViewport();
-    await closeCalendar.click();
+    const closeBounds = await closeCalendar.boundingBox();
+    expect(closeBounds && closeBounds.width >= 44 && closeBounds.height >= 44).toBe(true);
+    await page.goBack();
     await expect(calendarDialog).toHaveCount(0);
+    await expect(page.locator('nav[aria-label="Основная навигация"]')).toBeVisible();
     await page.getByRole("button", { name: "Добавить событие", exact: true }).click();
     calendarDialog = page.getByRole("dialog", { name: "Новое событие" });
     const uiEventTitle = `TWO E2E calendar ${randomUUID()}`;
@@ -390,8 +393,16 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await calendarDialog.getByRole("button", { name: "Сохранить событие" }).click();
     await expect(page.getByRole("heading", { name: uiEventTitle, exact: true })).toBeVisible();
     await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
+    const monthSelector = page.getByRole("combobox", { name: "Месяц" });
+    const yearSelector = page.getByRole("combobox", { name: "Год" });
+    await monthSelector.selectOption("2");
+    await yearSelector.selectOption("2027");
+    await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    });
     const collectionTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Коллекция" });
     await collectionTab.scrollIntoViewIfNeeded();
+    const calendarScrollY = await page.evaluate(() => window.scrollY);
     const navHitTarget = await collectionTab.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
       const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
@@ -400,7 +411,26 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     });
     expect(navHitTarget, "Bottom navigation must receive pointer input over calendar content").toEqual({ navZIndex: "40", hitIsTab: true });
     await activateBottomNav(page, collectionTab, testInfo.project.name);
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
+    await expect(monthSelector).toHaveValue("2");
+    await expect(yearSelector).toHaveValue("2027");
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(calendarScrollY);
+    await activateBottomNav(page, collectionTab, testInfo.project.name);
+    for (const moduleName of ["Рецепты", "Покупки", "Планы и задачи", "Финансы", "Места", "Заметки", "Ссылки", "Цели", "Привычки", "Идеи для двоих", "Книги и медиа"]) {
+      await page.getByRole("button", { name: moduleName }).click();
+      const returnButton = page.getByRole("button", { name: "← Вся коллекция" });
+      await expect(returnButton).toBeVisible();
+      await returnButton.click();
+      await expect(page.getByRole("heading", { name: "Коллекция", exact: true })).toBeVisible();
+    }
     await page.getByRole("button", { name: "Путешествия" }).click();
+    await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
+    await page.goBack();
+    await expect(page.getByRole("button", { name: "TWO E2E winter trip" })).toBeVisible();
+    await page.goForward();
+    await expect(page.getByRole("button", { name: "← Все путешествия" })).toBeVisible();
+    await page.getByRole("button", { name: "← Все путешествия" }).click();
+    await expect(page.getByRole("button", { name: "TWO E2E winter trip" })).toBeVisible();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
     await page.getByRole("button", { name: "Маршрут", exact: true }).click();
     const itineraryDate = page.getByLabel("Дата точки маршрута");
@@ -469,6 +499,12 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("heading", { name: "Новая загрузка" })).toBeVisible();
     await expect(page.getByLabel("Альбом")).toHaveValue(tripAlbumId);
     await page.getByRole("button", { name: "Закрыть форму загрузки" }).click();
+    await page.goto(`${appOrigin}/space?tab=collection&trip=${encodeURIComponent(tripId)}`);
+    await expect(page.getByRole("button", { name: "← Все путешествия" })).toBeVisible();
+    await page.getByRole("button", { name: "← Все путешествия" }).click();
+    await expect(page.getByRole("button", { name: "← Вся коллекция" })).toBeVisible();
+    await page.getByRole("button", { name: "← Вся коллекция" }).click();
+    await expect(page.getByRole("heading", { name: "Коллекция", exact: true })).toBeVisible();
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     const notificationsBeforeRead = await api(owner, "GET", "/api/notifications", undefined, 200);
@@ -508,9 +544,9 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
     expect(Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
-    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
-    await page.getByRole("button", { name: "Настройки аккаунта" }).click();
+    await expect(page.getByRole("button", { name: "← Назад в профиль" })).toBeVisible();
     await page.getByRole("button", { name: "← Назад в профиль" }).click();
+    await expect(page.getByRole("tab", { name: "Мы" })).toBeVisible();
     await page.getByRole("tab", { name: "Мы" }).click();
     await expect(page.getByText("В паре уже два участника — приглашение недоступно.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Создать новое приглашение" })).toHaveCount(0);

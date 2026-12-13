@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
 
 type AppDialogProps = {
   title: string;
@@ -14,13 +14,92 @@ type AppDialogProps = {
   closeButtonLabel?: string;
 };
 
-export default function AppDialog({ title, description, children, onClose, closeDisabled = false, fullScreen = false, stickyHeader = false, showCloseButton = false, closeButtonLabel = "Закрыть окно" }: AppDialogProps) {
+const activeDialogHistoryIds = new Set<string>();
+
+export default function AppDialog({ title, description, children, onClose, closeDisabled = false, fullScreen = false, stickyHeader = true, showCloseButton = true, closeButtonLabel = "Закрыть окно" }: AppDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  const closeDisabledRef = useRef(closeDisabled);
+  const closedByHistoryRef = useRef(false);
+  const dialogId = useId();
+  const historyIdRef = useRef<string | null>(null);
+  const titleId = `${dialogId}-title`;
+  const descriptionId = `${dialogId}-description`;
+
+  useEffect(() => {
+    closeDisabledRef.current = closeDisabled;
+  }, [closeDisabled]);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  const dismissDialog = useCallback(() => {
+    if (closeDisabledRef.current) return;
+    const state = window.history.state;
+    const stack = state && typeof state === "object" && Array.isArray((state as Record<string, unknown>).__twoDialogStack)
+      ? (state as Record<string, unknown>).__twoDialogStack as string[]
+      : [];
+    const historyId = historyIdRef.current;
+    const shouldPopHistory = historyId !== null && stack.at(-1) === historyId;
+    closedByHistoryRef.current = true;
+    onCloseRef.current();
+    if (shouldPopHistory) {
+      window.setTimeout(() => {
+        const currentState = window.history.state;
+        const currentStack = currentState && typeof currentState === "object" && Array.isArray((currentState as Record<string, unknown>).__twoDialogStack)
+          ? (currentState as Record<string, unknown>).__twoDialogStack as string[]
+          : [];
+        if (currentStack.at(-1) === historyId) window.history.back();
+      }, 0);
+    }
+  }, []);
+
+  useEffect(() => {
+    const historyId = historyIdRef.current ??= `${dialogId}:${crypto.randomUUID()}`;
+    const readStack = (state: unknown): string[] => {
+      if (!state || typeof state !== "object") return [];
+      const stack = (state as Record<string, unknown>).__twoDialogStack;
+      return Array.isArray(stack) ? stack.filter((item): item is string => typeof item === "string") : [];
+    };
+    const stateWithStack = (state: unknown, stack: string[]) => ({
+      ...(state && typeof state === "object" ? state as Record<string, unknown> : {}),
+      __twoDialogStack: stack,
+    });
+    const currentStack = readStack(window.history.state);
+    const openingState = window.history.state;
+    const openingUrl = window.location.href;
+    const markerAlreadyPresent = currentStack.includes(historyId);
+    const dialogState = markerAlreadyPresent ? openingState : stateWithStack(openingState, [...currentStack, historyId]);
+    if (!markerAlreadyPresent) window.history.pushState(dialogState, "", openingUrl);
+    activeDialogHistoryIds.add(historyId);
+
+    function onPopState(event: PopStateEvent) {
+      const nextStack = readStack(event.state);
+      if (nextStack.includes(historyId)) return;
+      if (closeDisabledRef.current) {
+        event.stopImmediatePropagation();
+        window.history.pushState(dialogState, "", openingUrl);
+        return;
+      }
+      closedByHistoryRef.current = true;
+      onCloseRef.current();
+    }
+
+    window.addEventListener("popstate", onPopState, true);
+    return () => {
+      window.removeEventListener("popstate", onPopState, true);
+      activeDialogHistoryIds.delete(historyId);
+      queueMicrotask(() => {
+        if (activeDialogHistoryIds.has(historyId)) return;
+        const remaining = readStack(window.history.state);
+        if (!closedByHistoryRef.current && remaining.includes(historyId)) {
+          if (remaining.at(-1) === historyId) window.history.back();
+          else window.history.replaceState(stateWithStack(window.history.state, remaining.filter((id) => id !== historyId)), "", window.location.href);
+        }
+      });
+    };
+  }, [dialogId]);
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -28,10 +107,15 @@ export default function AppDialog({ title, description, children, onClose, close
     document.body.style.overflow = "hidden";
     dialogRef.current?.focus();
 
+    function requestClose() {
+      if (closeDisabledRef.current) return;
+      dismissDialog();
+    }
+
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape" && !closeDisabled) {
         event.preventDefault();
-        onCloseRef.current();
+        requestClose();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
@@ -60,22 +144,24 @@ export default function AppDialog({ title, description, children, onClose, close
       document.body.style.overflow = previousOverflow;
       previousFocus?.focus();
     };
-  }, [closeDisabled]);
+  }, [closeDisabled, dialogId, dismissDialog]);
 
   function closeOnBackdrop(event: MouseEvent<HTMLDivElement>) {
-    if (!closeDisabled && event.target === event.currentTarget) onClose();
+    if (!closeDisabled && event.target === event.currentTarget) {
+      dismissDialog();
+    }
   }
 
   return (
-    <div className={`two-dialog-backdrop fixed inset-0 z-50 flex justify-center bg-[#17251e]/45 ${fullScreen ? "items-stretch p-0 sm:items-center sm:p-4" : "items-end p-3 sm:items-center sm:p-6"}`} onMouseDown={closeOnBackdrop}>
-      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="two-dialog-title" aria-describedby={description ? "two-dialog-description" : undefined} className={`two-dialog ${fullScreen ? "two-dialog--fullscreen h-[100dvh] max-h-[100dvh] max-w-none rounded-none p-4 sm:h-[92dvh] sm:max-h-[92dvh] sm:w-full sm:max-w-5xl sm:rounded-[1.75rem] sm:p-6" : "max-h-[min(90dvh,720px)] max-w-md rounded-[1.75rem] p-4 sm:p-5"} w-full overflow-y-auto border border-white/60 bg-[var(--paper)] text-[var(--ink)] shadow-2xl outline-none`}>
-        <div className={stickyHeader ? "sticky -top-4 z-10 -mx-4 -mt-4 bg-[var(--paper)] px-4 pb-3 pt-4 sm:-top-5 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5" : ""}>
+    <div className={`two-dialog-backdrop fixed inset-0 z-50 flex justify-center bg-[#17251e]/45 ${fullScreen ? "items-stretch p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" : "items-end p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6"}`} onMouseDown={closeOnBackdrop}>
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} className={`two-dialog ${fullScreen ? "two-dialog--fullscreen h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-w-none rounded-none p-4 sm:h-[92dvh] sm:max-h-[92dvh] sm:w-full sm:max-w-5xl sm:rounded-[1.75rem] sm:p-6" : "max-h-[min(90dvh,720px)] max-w-md rounded-[1.75rem] p-4 sm:p-5"} w-full overflow-y-auto border border-white/60 bg-[var(--paper)] text-[var(--ink)] shadow-2xl outline-none`}>
+        <div className={stickyHeader ? "sticky top-0 z-10 -mx-4 bg-[var(--paper)] px-4 pb-3 pt-2 sm:-mx-5 sm:px-5" : ""}>
           <p className="mb-3 text-[10px] font-semibold tracking-[0.24em] text-[var(--gold)]">TWO</p>
           <div className="flex items-start justify-between gap-3">
-            <h2 id="two-dialog-title" className="min-w-0 font-serif text-2xl">{title}</h2>
-            {showCloseButton && <button type="button" disabled={closeDisabled} onClick={onClose} aria-label={closeButtonLabel} className="-mr-2 -mt-2 flex size-11 shrink-0 items-center justify-center rounded-full border border-[var(--line)] text-xl text-[var(--muted)] hover:bg-[var(--ivory)] disabled:opacity-50">×</button>}
+            <h2 id={titleId} className="min-w-0 font-serif text-2xl">{title}</h2>
+            {showCloseButton && <button type="button" disabled={closeDisabled} onClick={dismissDialog} aria-label={closeButtonLabel} className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full border border-[var(--line)] text-xl text-[var(--muted)] hover:bg-[var(--ivory)] disabled:opacity-50">×</button>}
           </div>
-          {description && <p id="two-dialog-description" className="mt-3 text-sm leading-6 text-[var(--muted)]">{description}</p>}
+          {description && <p id={descriptionId} className="mt-3 text-sm leading-6 text-[var(--muted)]">{description}</p>}
         </div>
         <div className={stickyHeader ? "mt-3" : "mt-6"}>{children}</div>
       </div>
