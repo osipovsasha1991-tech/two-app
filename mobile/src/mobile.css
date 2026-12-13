@@ -1,0 +1,38 @@
+@import "../../web/src/app/globals.css";
+@source "../../web/src/app";
+@source "../../web/src/components";
+
+/* The shared space shell already accounts for all four insets. */
+#root > main.min-h-screen {
+  min-height: 100dvh;
+  padding-top: max(2rem, env(safe-area-inset-top));
+  padding-bottom: max(2rem, env(safe-area-inset-bottom));
+  padding-left: max(1.5rem, env(safe-area-inset-left));
+  padding-right: max(1.5rem, env(safe-area-inset-right));
+}
+
+input, textarea, select {
+  font-size: max(16px, 1em);
+}
+
+.connection-notice {
+  position: fixed;
+  z-index: 1000;
+  top: calc(env(safe-area-inset-top) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(94vw, 26rem);
+  border-radius: 1rem;
+  padding: .8rem 1rem;
+  color: var(--ivory);
+  background: var(--forest);
+  font-size: .875rem;
+  box-shadow: var(--shadow-card);
+  text-align: center;
+}
+
+.connection-notice button {
+  text-decoration: underline;
+  min-height: 44px;
+  padding-inline: .5rem;
+}

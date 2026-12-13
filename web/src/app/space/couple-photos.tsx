@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { DeviceActionsContext } from "@/components/device-actions";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
@@ -56,6 +57,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const [photoTakenAt, setPhotoTakenAt] = useState("");
   const [photoAlbumId, setPhotoAlbumId] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Photo | null>(null);
+  const device = useContext(DeviceActionsContext);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const touchStartX = useRef<number | null>(null);
@@ -444,8 +446,9 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const editablePhotoAlbums = selectedPhoto ? albums.filter((album) => album.visibility === selectedPhoto.visibility && (selectedPhoto.visibility === "shared" || album.isMine)) : [];
 
   async function sharePhoto(photo: Photo) {
-    const url = new URL(photo.url, window.location.origin).toString();
     try {
+      if (device) return await device.sharePhoto(photo.url, photo.caption || "Воспоминание TWO");
+      const url = new URL(photo.url, window.location.origin).toString();
       if (navigator.share) await navigator.share({ title: photo.caption || "Воспоминание TWO", url });
       else if (navigator.clipboard) { await navigator.clipboard.writeText(url); setMessage("Ссылка скопирована. Для просмотра потребуется доступ к аккаунту TWO."); }
     } catch (error) {

@@ -1,0 +1,16 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["APP_ID_PREFIX.ru.only-two.app"],
+        "components": [
+          { "/": "/space" },
+          { "/": "/setup" },
+          { "/": "/join/*" },
+          { "/": "/auth/verify-email" },
+          { "/": "/auth/reset-password" }
+        ]
+      }
+    ]
+  }
+}

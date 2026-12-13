@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["DOM", "DOM.Iterable", "ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": ["node", "vite/client"],
+    "allowJs": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "@/*": ["../web/src/*"],
+      "next/navigation": ["./src/navigation.ts"],
+      "next/link": ["./src/link.tsx"],
+      "next/image": ["./src/image.tsx"]
+    }
+  },
+  "include": ["src", "tests", "*.ts"]
+}

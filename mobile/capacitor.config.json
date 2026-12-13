@@ -1,0 +1,17 @@
+{
+  "appId": "ru.only-two.app",
+  "appName": "TWO",
+  "webDir": "dist",
+  "loggingBehavior": "none",
+  "backgroundColor": "#f8f6f0",
+  "ios": {
+    "contentInset": "never",
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "CapacitorCookies": { "disabled": true },
+    "CapacitorHttp": { "disabled": true },
+    "App": { "enableEdgeGestureHandler": true },
+    "Keyboard": { "resize": "native" }
+  }
+}

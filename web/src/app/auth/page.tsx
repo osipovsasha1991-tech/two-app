@@ -29,7 +29,7 @@ export default function AuthPage() {
 
     if (!next || !next.startsWith("/") || next.startsWith("//")) return "/";
     try {
-      const parsed = new URL(next, window.location.origin);
+      const parsed = new URL(next, window.location.href);
       return parsed.origin === window.location.origin ? `${parsed.pathname}${parsed.search}${parsed.hash}` : "/";
     } catch { return "/"; }
   }, []);
@@ -252,7 +252,7 @@ export default function AuthPage() {
         await goAfterAuth();
       } else {
         const next = getNextPath();
-        const registerUrl = new URL("/api/auth/register", window.location.origin);
+        const registerUrl = new URL("/api/auth/register", window.location.href);
         registerUrl.searchParams.set("next", next);
         const response = await fetch(registerUrl.toString(), {
           method: "POST",

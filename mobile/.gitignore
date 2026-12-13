@@ -1,0 +1,12 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.env*
+*.mobileprovision
+*.p8
+*.ipa
+*.xcarchive/
+DerivedData/
+ios/App/CapApp-SPM/symlinks/

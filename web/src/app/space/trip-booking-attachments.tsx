@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { DeviceActionsContext } from "@/components/device-actions";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 type Attachment = { id: string; fileName: string; contentType: string; byteSize: string; createdAt: string };
 type UploadItem = { key: string; file: File; progress: number; error: string };
@@ -16,6 +17,7 @@ function formatBytes(value: string | number) {
 export default function TripBookingAttachments({ bookingId }: { bookingId: string }) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
+  const device = useContext(DeviceActionsContext);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -36,6 +38,14 @@ export default function TripBookingAttachments({ bookingId }: { bookingId: strin
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   function uploadOne(item: UploadItem) {
+    if (device) {
+      return device.uploadAttachment(bookingId, item.file).then(() => {
+        setUploads((current) => current.filter((upload) => upload.key !== item.key));
+      }).catch(() => {
+        setUploads((current) => current.map((upload) => upload.key === item.key
+          ? { ...upload, error: "Не удалось загрузить файл." } : upload));
+      });
+    }
     return new Promise<void>((resolve) => {
       const xhr = new XMLHttpRequest();
       const form = new FormData();
