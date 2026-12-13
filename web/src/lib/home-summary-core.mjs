@@ -57,6 +57,19 @@ export function relationshipDuration(startDate, todayDate) {
   return { years, months, days };
 }
 
+const plural = (number, forms) => {
+  const lastTwo = number % 100;
+  const last = number % 10;
+  if (lastTwo >= 11 && lastTwo <= 14) return forms[2];
+  if (last === 1) return forms[0];
+  if (last >= 2 && last <= 4) return forms[1];
+  return forms[2];
+};
+
+export function russianEntryNoun(count) {
+  return plural(count, ["запись", "записи", "записей"]);
+}
+
 export function russianDuration(duration) {
   if (!duration) return "";
   const units = [
@@ -64,14 +77,6 @@ export function russianDuration(duration) {
     [duration.months, ["месяц", "месяца", "месяцев"]],
     [duration.days, ["день", "дня", "дней"]],
   ];
-  const plural = (number, forms) => {
-    const lastTwo = number % 100;
-    const last = number % 10;
-    if (lastTwo >= 11 && lastTwo <= 14) return forms[2];
-    if (last === 1) return forms[0];
-    if (last >= 2 && last <= 4) return forms[1];
-    return forms[2];
-  };
   const parts = units.filter(([value]) => value > 0).map(([value, forms]) => `${value} ${plural(value, forms)}`);
   return parts.join(" ") || "меньше дня";
 }

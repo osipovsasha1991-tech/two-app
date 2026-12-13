@@ -190,6 +190,8 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   const [calendarEntry, setCalendarEntry] = useState<Entry | null>(null);
   const [calendarDateTime, setCalendarDateTime] = useState("");
   const [message, setMessage] = useState("");
+  const compactPlans = compact && kind === "plan";
+  const [addingPlan, setAddingPlan] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadShoppingLists = useCallback(async () => {
@@ -273,6 +275,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       setCreateCalendarEvent(false);
       setDetailDraft({ ...emptyDetails });
       setMessage(shouldCreateCalendarEvent ? "Добавлено в коллекцию и календарь." : "Добавлено.");
+      setAddingPlan(false);
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось сохранить запись.");
@@ -736,6 +739,38 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
     return matchesList && matchesTaskList && matchesSearch && matchesFavorite;
   });
 
+  const creationForm = (
+    <>
+      <form onSubmit={submit} className="mt-4 grid gap-3">
+        <label className="grid gap-1 text-sm">
+          Название
+          <input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
+        </label>
+        <label className="grid gap-1 text-sm">
+          {kind === "note" ? "Текст заметки" : "Описание"}
+          <textarea maxLength={kind === "collection" ? 5000 : 10000} rows={compact ? 2 : 3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
+        </label>
+        {(kind === "plan" || kind === "memory") && <label className="grid gap-1 text-sm">Дата и время<input type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
+        {kind === "collection" && (
+          <>
+            {!fixedCategory && <label className="grid gap-1 text-sm">Раздел коллекции
+              <select value={collectionCategory} onChange={(event) => setCollectionCategory(event.target.value as CollectionCategory)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3">
+                {categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}
+              </select>
+            </label>}
+            <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderDetailsFields(collectionCategory)}</div>
+            <label className="grid gap-1 text-sm">Ссылка, если есть<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>
+            <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={createCalendarEvent} onChange={(event) => setCreateCalendarEvent(event.target.checked)} className="size-5 accent-[#29483A]" />Добавить событие в общий календарь</label>
+            {createCalendarEvent && <label className="grid gap-1 text-sm">Дата и время<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
+          </>
+        )}
+        {["note", "goal", "habit"].includes(kind) && <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderSharedDetailsFields(kind as "note" | "goal" | "habit")}</div>}
+        <button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--color-primary)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">Добавить {labels[kind]}</button>
+      </form>
+      {message && <p role="status" className="mt-3 text-sm text-[var(--color-error)]">{message}</p>}
+    </>
+  );
+
   return (
     <>
       <section className={`rounded-2xl border border-[#e4dfd4] bg-white/70 p-5 ${compact ? "mt-5" : "mt-8"}`}>
@@ -770,41 +805,24 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
           <form onSubmit={(event) => void createTaskList(event)} className="flex flex-wrap gap-2"><input aria-label="Название нового списка задач" maxLength={100} required value={newTaskListName} onChange={(event) => setNewTaskListName(event.target.value)} placeholder="Например, планы на отпуск" className="min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Создать список</button></form>
           {!taskLists.length && <p className="text-sm text-[var(--muted)]">Создайте первый список, чтобы добавить задачу.</p>}
         </section>}
-        <form onSubmit={submit} className="mt-4 grid gap-3">
-          <label className="grid gap-1 text-sm">
-            Название
-            <input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
-          </label>
-          <label className="grid gap-1 text-sm">
-            {kind === "note" ? "Текст заметки" : "Описание"}
-            <textarea maxLength={kind === "collection" ? 5000 : 10000} rows={compact ? 2 : 3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" />
-          </label>
-          {(kind === "plan" || kind === "memory") && <label className="grid gap-1 text-sm">Дата и время<input type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
-          {kind === "collection" && (
-            <>
-              {!fixedCategory && <label className="grid gap-1 text-sm">Раздел коллекции
-                <select value={collectionCategory} onChange={(event) => setCollectionCategory(event.target.value as CollectionCategory)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3">
-                  {categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}
-                </select>
-              </label>}
-              <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderDetailsFields(collectionCategory)}</div>
-              <label className="grid gap-1 text-sm">Ссылка, если есть<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>
-              <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={createCalendarEvent} onChange={(event) => setCreateCalendarEvent(event.target.checked)} className="size-5 accent-[#29483A]" />Добавить событие в общий календарь</label>
-              {createCalendarEvent && <label className="grid gap-1 text-sm">Дата и время<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} className="rounded-xl border border-[var(--color-control-border)] bg-[#fbfaf7] px-3 py-3" /></label>}
-            </>
-          )}
-          {["note", "goal", "habit"].includes(kind) && <div className="grid gap-3 rounded-xl border border-[#e4dfd4] bg-white/70 p-4">{renderSharedDetailsFields(kind as "note" | "goal" | "habit")}</div>}
-          <button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--color-primary)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">Добавить {labels[kind]}</button>
-        </form>
-        {message && <p role="status" className="mt-3 text-sm text-[var(--color-error)]">{message}</p>}
-        <ul className="mt-5 grid gap-3">
+        {compactPlans ? (
+          <>
+            <button type="button" aria-haspopup="dialog" data-button-variant="primary" className="mt-3 min-h-11 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white" onClick={() => { setMessage(""); setAddingPlan(true); }}>Добавить план</button>
+            {addingPlan ? (
+              <AppDialog title="Добавить план" closeButtonLabel="Закрыть окно плана" onClose={() => setAddingPlan(false)} closeDisabled={busy}>
+                {creationForm}
+              </AppDialog>
+            ) : message && <p role="status" className="mt-2 text-sm">{message}</p>}
+          </>
+        ) : creationForm}
+        <ul className={compactPlans ? "mt-3 grid grid-cols-1 gap-2 empty:hidden" : "mt-5 grid gap-3"}>
           {visibleEntries.map((entry) => {
             const categoryLabel = categories.find((category) => category.id === entry.collectionCategory)?.label;
             const canComplete = kind === "plan" || kind === "goal" || (kind === "collection" && ["shopping", "task", "goal"].includes(entry.collectionCategory ?? ""));
             const categoryEntries = kind === "collection" ? entries.filter((item) => (item.collectionCategory ?? "date_idea") === (entry.collectionCategory ?? "date_idea")) : entries;
             const categoryIndex = categoryEntries.findIndex((item) => item.id === entry.id);
             return (
-              <li id={kind === "collection" ? `collection-entry-${entry.id}` : undefined} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className="rounded-xl bg-[var(--color-background)] p-4 outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]">
+              <li id={kind === "collection" ? `collection-entry-${entry.id}` : undefined} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className={`rounded-xl bg-[var(--color-background)] ${compactPlans ? "p-3" : "p-4"} outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]`}>
                 {editing === entry.id ? (
                   <div className="grid gap-3">
                     <label className="grid gap-1 text-sm">Название<input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>
@@ -816,7 +834,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
                     <div className="flex gap-2"><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void saveEdit(entry)} className="rounded-lg bg-[var(--color-primary)] px-3 py-2 text-sm text-white">Сохранить</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-[var(--color-control-border)] px-3 py-2 text-sm">Отмена</button></div>
                   </div>
                 ) : (
-                  <div className="flex items-start justify-between gap-3">
+                  <div className={compactPlans ? "flex flex-wrap items-center justify-between gap-2" : "flex items-start justify-between gap-3"}>
                     <div className="min-w-0">
                       <h3 className={`font-medium text-[var(--color-text-primary)] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
                       {(entry.collectionCategory === "recipe" || entry.collectionCategory === "place") && entry.recipePhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: entry.recipePhotoId } }))} aria-label={`Открыть фотографию: ${entry.title}`} className="mt-3 block w-full"><Image src={`/api/couples/photos/${entry.recipePhotoId}`} alt={`Фотография: ${entry.title}`} width={960} height={640} unoptimized loading="lazy" className="max-h-64 w-full rounded-xl object-cover" /></button>}
@@ -832,7 +850,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
                         <button type="button" className="text-sm text-[var(--color-primary)] underline" disabled={busy} onClick={() => openCalendarEditor(entry)}>{entry.calendarEventId ? "Изменить дату" : "Запланировать в календаре"}</button>
                       </div>}
                     </div>
-                    <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                    <div className={compactPlans ? "flex max-w-full flex-wrap gap-1" : "flex shrink-0 flex-wrap justify-end gap-2"}>
                       {kind === "collection" && <>
                         <button type="button" disabled={busy || categoryIndex === 0} onClick={() => void move(entry, "up")} aria-label="Переместить выше" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↑</button>
                         <button type="button" disabled={busy || categoryIndex === categoryEntries.length - 1} onClick={() => void move(entry, "down")} aria-label="Переместить ниже" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↓</button>

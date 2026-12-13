@@ -15,7 +15,7 @@ import NotificationCenter from "@/app/space/notification-center";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
-import { russianDayCount, russianDuration } from "@/lib/home-summary-core.mjs";
+import { russianDayCount, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 
 const tabs = [
@@ -614,7 +614,7 @@ export default function Home() {
               {homeSummary?.errors?.includes("onThisDay") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминание за этот день.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
               {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
+                : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} {russianEntryNoun(summary.expenseCount)}</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
             </div>
         </div>}
         {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>

@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { russianEntryNoun } from "../src/lib/home-summary-core.mjs";
+
+test("entry counts use Russian singular, few and many including teens", () => {
+  for (const [noun, counts] of [
+    ["запись", [1, 21, 101]],
+    ["записи", [2, 4, 22, 104]],
+    ["записей", [0, 5, 11, 12, 14, 111]],
+  ]) {
+    for (const count of counts) assert.equal(russianEntryNoun(count), noun, String(count));
+  }
+});
 
 const home = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 const calendar = await readFile(new URL("../src/app/space/calendar-view.tsx", import.meta.url), "utf8");

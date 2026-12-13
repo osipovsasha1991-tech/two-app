@@ -607,10 +607,6 @@ a:focus-visible:not([data-button-variant="primary"]) {
   min-width: 0;
 }
 
-.home-content-grid > section:has(form) {
-  grid-column: 1 / -1;
-}
-
 .home-overview .welcome {
   padding-bottom: 0;
 }
@@ -756,13 +752,30 @@ a:focus-visible:not([data-button-variant="primary"]) {
   .home-feature-grid,
   .home-actions-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: stretch;
+    align-items: start;
+  }
+
+  .home-actions-grid .quick-grid {
+    gap: 8px;
+  }
+
+  .home-actions-grid .quick-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0 8px;
+    min-height: 52px;
+    padding: 6px 10px;
+  }
+
+  .home-actions-grid .quick-card > span {
+    grid-row: span 2;
   }
 
   .home-content-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: stretch;
+    align-items: start;
     gap: var(--space-4);
     margin-top: var(--space-4);
   }

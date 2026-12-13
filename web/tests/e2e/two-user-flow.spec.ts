@@ -40,6 +40,7 @@ async function checkLayout(page: Page, tab: string) {
       return {
         width: root.scrollWidth,
         compact: [...panel.querySelectorAll(".home-feature-grid, .home-actions-grid, .home-content-grid")].every((grid) =>
+          (innerWidth < 1024 || getComputedStyle(grid).alignItems === "start") &&
           parseFloat(getComputedStyle(grid).rowGap) <= 16 && [...grid.children].every((card) => getComputedStyle(card).marginTop === "0px")),
         clear: panel.getBoundingClientRect().bottom + scrollY <= root.scrollHeight - nav.height + 1,
         targets: [...document.querySelectorAll(".bottom-nav button")].filter((b) => b.clientWidth >= 44 && b.clientHeight >= 44).length,
@@ -388,6 +389,21 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
       expect(await albumAction.evaluate((button) => getComputedStyle(button).color !== getComputedStyle(button).backgroundColor)).toBe(true);
       await expect(albumAction).toHaveCSS("color", "rgb(37, 70, 56)");
     }
+    const plans = page.locator(".home-content-grid > section").filter({ has: page.getByRole("heading", { name: "В планах", exact: true }) });
+    const openPlan = plans.getByRole("button", { name: "Добавить план" });
+    const planDialog = page.getByRole("dialog", { name: "Добавить план" });
+    await expect(plans.locator("form")).toHaveCount(0);
+    await openPlan.click();
+    await planDialog.getByRole("button", { name: "Закрыть окно плана" }).click();
+    await expect(planDialog).toBeHidden();
+    await openPlan.click();
+    await planDialog.getByLabel("Название").fill("Вечерняя прогулка");
+    await planDialog.getByRole("button", { name: "Добавить план" }).click();
+    await expect(planDialog).toBeHidden();
+    await expect(plans).toContainText("Вечерняя прогулка");
+    await page.reload();
+    await expect(plans).toContainText("Вечерняя прогулка");
+    await expect(plans.locator("form")).toHaveCount(0);
     await checkLayout(page, "home");
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
     await page.getByRole("button", { name: "Добавить событие", exact: true }).click();

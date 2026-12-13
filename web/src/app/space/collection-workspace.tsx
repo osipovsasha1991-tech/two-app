@@ -1,5 +1,7 @@
 "use client";
 
+import { russianEntryNoun } from "@/lib/home-summary-core.mjs";
+
 import { useEffect, useState } from "react";
 import CoupleEntries, { type CollectionCategory } from "@/app/space/couple-entries";
 import TripsWorkspace from "@/app/space/trips-workspace";
@@ -31,7 +33,7 @@ const modules: Module[] = [
   { id: "media", title: "Книги и медиа", description: "Что посмотреть, прочитать или послушать", kind: "collection", category: "media", icon: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" },
 ];
 
-const kindPlural = (count: number) => count === 1 ? "запись" : count > 1 && count < 5 ? "записи" : "записей";
+
 
 export default function CollectionWorkspace({
   focusEntryId,
@@ -140,7 +142,7 @@ export default function CollectionWorkspace({
     return <section className="collection-workspace mt-8 grid gap-5">
       <button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
       <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
-        <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ОБЩИЙ МИР · {count} {kindPlural(count)}</p>
+        <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ОБЩИЙ МИР · {count} {russianEntryNoun(count)}</p>
         <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">{selected.title}</h1>
         <p className="mt-2 max-w-xl text-sm text-[var(--muted)]">{selected.description}</p>
       </header>
@@ -158,10 +160,10 @@ export default function CollectionWorkspace({
     <div className="grid grid-cols-1 gap-3 min-[440px]:grid-cols-2 xl:grid-cols-3">
       {modules.map((module) => {
         const count = module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
-        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${kindPlural(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>
-            <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${kindPlural(count)}`}</span>
+            <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${russianEntryNoun(count)}`}</span>
           </div>
           <h2 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h2>
           <p className="module-card-description mt-1 text-sm leading-5 text-[var(--muted)]">{module.description}</p>
