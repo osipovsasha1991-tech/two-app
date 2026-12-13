@@ -19,7 +19,7 @@ export async function GET() {
     }
 
     return NextResponse.json(
-      { user },
+      { user, messagingEnabled: process.env.TWO_MESSAGING_ENABLED === "1" },
       {
         headers: { "Cache-Control": "no-store" },
       }

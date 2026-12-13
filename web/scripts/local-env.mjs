@@ -25,6 +25,7 @@ export async function createLocalIntegrationEnv() {
   const vapid = webpush.generateVAPIDKeys();
   const values = [
     `TWO_LOCAL_INTEGRATION_CONFIRM=${CONFIRMATION}`,
+    `TWO_LOCAL_CHAT_KEK=${randomSecret(32)}`,
     `POSTGRES_PASSWORD=${randomSecret()}`,
     `TWO_LOCAL_DB_MIGRATOR_PASSWORD=${randomSecret()}`,
     `TWO_LOCAL_DB_RUNTIME_PASSWORD=${randomSecret()}`,

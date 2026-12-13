@@ -43,8 +43,15 @@ export async function POST(request: Request) {
     // Lock the parent first, then all memberships in a stable order. Never hold one
     // member row while waiting for the couple lock; concurrent exits could deadlock.
     await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
-    const memberResult = await client.query(
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))", [coupleId]);
+    const locked = await client.query(
       "SELECT user_id, role FROM couple_members WHERE couple_id = $1 ORDER BY user_id FOR UPDATE",
+      [coupleId]
+    );
+    // FOR UPDATE is owner-only under RLS. A departing partner can read the
+    // membership under the same transaction lock used by join and chat sends.
+    const memberResult = locked.rowCount ? locked : await client.query(
+      "SELECT user_id, role FROM couple_members WHERE couple_id = $1 ORDER BY user_id",
       [coupleId]
     );
     const departure = planCoupleDeparture(memberResult.rows, user.id, confirmSoloDeletion);

@@ -46,7 +46,7 @@ async function checkLayout(page: Page, tab: string) {
         clear: panel.getBoundingClientRect().bottom + scrollY <= root.scrollHeight - nav.height + 1,
         targets: [...document.querySelectorAll(".bottom-nav button")].filter((b) => b.clientWidth >= 44 && b.clientHeight >= 44).length,
       };
-    }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 5 });
+    }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 6 });
   }
   await page.setViewportSize(viewport);
 }
@@ -489,7 +489,10 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByRole("button", { name: "Сохранить маршрут" }).click();
     await expect(page.getByText("TWO E2E edited New Year route")).toBeVisible();
     page.once("dialog", (dialog) => dialog.accept());
-    await page.getByRole("button", { name: "Удалить TWO E2E edited New Year route" }).click();
+    const removePoint=page.getByRole("button", { name: "Удалить TWO E2E edited New Year route" });
+    // Saving collapses the editor. Centre the short action above the fixed mobile bar.
+    await removePoint.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await removePoint.click();
     await expect(page.getByText("TWO E2E edited New Year route")).toHaveCount(0);
     const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
     expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
@@ -605,4 +608,113 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await otherUser.close();
     await partner.close();
   }
+});
+
+test("messaging: two independent clients, receipts, reconnect and personal archive", async ({page,browser})=>{
+  test.setTimeout(120_000);
+  const a=page.context();
+  const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  const outsider=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  const other=await b.newPage();
+  const base="/api/messaging/conversations";
+  try{
+    const first=await registerAndVerify(a,"Чат один");
+    await registerAndVerify(b,"Чат два");
+    await registerAndVerify(outsider,"Чат три");
+    const space=await api(a,"POST","/api/couples/create",{name:"Тест чата"},201);
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
+    const create=async(ctx:BrowserContext)=>String(asRecord((await api(ctx,"POST",base+"/couple",{})).data.data).id);
+    const [id,duplicate]=await Promise.all([create(a),create(b)]);
+    expect(duplicate).toBe(id);
+    const path=base+"/"+id;
+    const endpoint=path+"/messages";
+    await api(outsider,"GET",endpoint,undefined,404);
+    await api(a,"POST",base+"/couple",{kind:"direct"},400);
+    await api(a,"POST",base+"/couple",{kind:"group"},400);
+    await api(a,"POST",endpoint,{text:"x",clientMessageId:randomUUID(),sender_id:randomUUID()},400);
+    const item={text:"🌿 Привет",clientMessageId:randomUUID()};
+    const sent=await Promise.all([api(a,"POST",endpoint,item),api(a,"POST",endpoint,item)]);
+    expect(asRecord(sent[0].data.data).message).toEqual(asRecord(sent[1].data.data).message);
+    await api(a,"POST",endpoint,{...item,text:"другое"},409);
+    await page.goto(appOrigin+"/space?tab=chats");
+    await expect(page.locator(".chat-row").first()).toBeVisible();
+    await checkLayout(page,"chats");
+    await page.locator(".chat-row").first().click();
+    await expect(page.getByText("🌿 Привет",{exact:true})).toHaveCount(1);
+    await expect(page.getByText(/Принято сервером/)).toBeVisible();
+    await other.goto(appOrigin+"/space?tab=chats");
+    await expect(other.locator(".chat-row b")).toHaveText("1");
+    await other.locator(".chat-row").first().click();
+    await expect(other.getByText("🌿 Привет",{exact:true})).toBeVisible();
+    await expect(page.getByText(/Прочитано/)).toBeVisible({timeout:12000});
+    const input=page.getByRole("textbox",{name:"Сообщение"});
+    await input.fill("Текст черновика");
+    await expect(other.getByText("печатает…")).toBeVisible({timeout:9000});
+    await page.goBack();
+    await expect(page.locator(".chat-row").first()).toBeVisible();
+    await page.locator(".chat-row").first().click();
+    await expect(input).toHaveValue("Текст черновика");
+    await a.setOffline(true);
+    await page.getByRole("button",{name:"Отправить"}).click();
+    await expect(page.getByText(/Ошибка отправки/)).toBeVisible();
+    await a.setOffline(false);
+    await page.getByText(/Ошибка отправки/).click();
+    await expect(other.getByText("Текст черновика",{exact:true})).toBeVisible({timeout:10000});
+    await other.getByRole("textbox",{name:"Сообщение"}).fill("Ответ ☀");
+    await other.getByRole("button",{name:"Отправить"}).click();
+    await expect(page.getByText("Ответ ☀",{exact:true})).toBeVisible({timeout:10000});
+    for(const width of [320,375,390,430,768,1024,1440]){
+      await page.setViewportSize({width,height:800});
+      await expect.poll(()=>page.evaluate(()=>{
+        const field=document.querySelector(".chat-room textarea")!.getBoundingClientRect();
+        return document.documentElement.scrollWidth<=innerWidth && field.bottom<=document.querySelector(".bottom-nav")!.getBoundingClientRect().top+1;
+      })).toBe(true);
+    }
+    const conversationUrl=page.url();
+    await page.goto("about:blank");
+    await api(a,"POST","/api/auth/logout",{});
+    await api(a,"POST","/api/auth/login",first);
+    await page.goto(conversationUrl);
+    await expect(page.getByText("Ответ ☀",{exact:true})).toBeVisible();
+    if(test.info().project.name==="chromium-desktop"){
+      await expect.poll(async()=>asRecord((await api(a,"GET",path)).data.data).unread).toBe(0);
+      const long="🌿".repeat(8000);
+      await api(a,"POST",endpoint,{clientMessageId:randomUUID(),text:long});
+      for(let group=0;group<6;group++)await Promise.all(Array.from({length:7},(_,i)=>
+        api(a,"POST",endpoint,{clientMessageId:randomUUID(),text:"Строка "+(group*7+i)})));
+      await page.reload();
+      const history=page.locator(".chat-history");
+      await expect(history.locator("article")).toHaveCount(40);
+      const marker=history.locator("article").first().locator("p");
+      const label=await marker.innerText();
+      await history.evaluate(el=>{el.scrollTop=0;});
+      await expect(history.locator("article")).toHaveCount(46);
+      await expect(history.getByText(label,{exact:true})).toBeInViewport();
+      expect(await history.locator("article p").nth(3).textContent()).toBe(long);
+      await expect(page.getByText("Текст черновика",{exact:true})).toHaveCount(1);
+    }
+    const [race]=await Promise.all([
+      a.request.post(appOrigin+endpoint,{headers:{origin:appOrigin!},data:{text:"Параллельная отправка",clientMessageId:randomUUID()}}),
+      api(b,"POST","/api/couples/leave",{})
+    ]);
+    expect([200,409]).toContain(race.status());
+    const archived=asRecord((await api(b,"GET",endpoint)).data.data).messages as JsonRecord[];
+    expect(archived.some(m=>m.text==="Параллельная отправка")).toBe(race.status()===200);
+    await expect(page.getByText(/Только чтение/)).toBeVisible({timeout:12000});
+    await expect(input).toHaveCount(0);
+    await api(b,"POST",endpoint,{text:"x",clientMessageId:randomUUID()},409);
+    await api(a,"PATCH",path+"/settings",{hidden:true});
+    const list=async(ctx:BrowserContext)=>asRecord((await api(ctx,"GET",base)).data.data).items as JsonRecord[];
+    expect(await list(a)).toHaveLength(0);
+    expect(await list(b)).toHaveLength(1);
+    for(const next of [b,outsider]){
+      const invite=await api(a,"POST","/api/couples/invite",{});
+      await api(next,"POST","/api/couples/join",{token:new URL(String(invite.data.link)).pathname.split("/").at(-1)});
+      const fresh=await create(next);
+      expect(fresh).not.toBe(id);
+      expect(asRecord((await api(next,"GET",base+"/"+fresh+"/messages")).data.data).messages).toEqual([]);
+      if(next===b) await api(b,"POST","/api/couples/leave",{});
+    }
+    await api(outsider,"GET",endpoint,undefined,404);
+  }finally{await b.close();await outsider.close();}
 });

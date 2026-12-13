@@ -5,7 +5,8 @@ import test from "node:test";
 const page = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 const css = await readFile(new URL("../src/app/globals.css", import.meta.url), "utf8");
 
-test("the authorized shell exposes all five navigation tabs after access, without waiting for profile data", () => {
+test("the authorized shell includes chats between collection and profile without waiting for profile data", () => {
+  assert.match(page,/id: "collection"[\s\S]*id: "chats"[\s\S]*id: "profile"/u);
   const expectedTabs = [
     '{ id: "home", icon: "⌂", label: "Главная" }',
     '{ id: "calendar", icon: "▦", label: "Календарь" }',

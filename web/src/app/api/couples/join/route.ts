@@ -113,6 +113,7 @@ export async function POST(request: Request) {
       [coupleId]
     );
 
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))", [coupleId]);
     const existingMembership = await client.query(
       "SELECT couple_id FROM couple_members WHERE user_id = $1",
       [user.id]

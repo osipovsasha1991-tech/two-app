@@ -8,6 +8,7 @@ import RetryablePhotoImage from "@/components/retryable-photo-image";
 import CoupleEntries from "@/app/space/couple-entries";
 import CollectionWorkspace from "@/app/space/collection-workspace";
 import InvitePanel from "@/app/space/invite-panel";
+import Messenger from "./messenger";
 import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
@@ -23,6 +24,7 @@ const tabs = [
   { id: "calendar", icon: "▦", label: "Календарь" },
   { id: "memories", icon: "♡", label: "Воспоминания" },
   { id: "collection", icon: "◇", label: "Коллекция" },
+  { id: "chats", icon: <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 11a9 8 0 0 1-9 8l-4-.7L3 21l1.5-5A9 8 0 1 1 21 11Z"/><path d="M8 10h8m-8 4h5"/></svg>, label: "Чаты" },
   { id: "profile", icon: "∞", label: "Профиль" },
 ];
 
@@ -68,6 +70,8 @@ export default function Home() {
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [chatAccount,setChatAccount]=useState("");
+  const [unread,setUnread]=useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
   const [couple, setCouple] = useState<CoupleData | null>(null);
@@ -192,6 +196,12 @@ export default function Home() {
         throw new Error("Не удалось выйти из аккаунта.");
       }
 
+      setChatAccount("");
+      if (typeof BroadcastChannel==="function") {
+        const channel=new BroadcastChannel("two-session");
+        channel.postMessage("logout");
+        channel.close();
+      }
       router.replace("/auth");
       router.refresh();
     } catch {
@@ -383,6 +393,8 @@ export default function Home() {
           return;
         }
 
+        const account=await authResponse.json();
+        if(active && account.messagingEnabled) setChatAccount(account.user.id);
         const coupleResponse = await fetch("/api/couples/mine", {
           cache: "no-store",
         });
@@ -544,6 +556,9 @@ export default function Home() {
       </header>
 
       <div className="content">
+        {chatAccount && !signingOut && <Messenger key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
+          invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
+        {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             <div className="home-overview">
               <section className="welcome">
@@ -712,7 +727,7 @@ export default function Home() {
       </div>
 
       <nav className="bottom-nav" aria-label="Основная навигация">
-        {tabs.map((tab) => (
+        {tabs.filter(tab=>tab.id!=="chats" || chatAccount).map((tab) => (
           <button
             type="button"
             key={tab.id}
@@ -721,7 +736,7 @@ export default function Home() {
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={() => activateTab(tab.id)}
           >
-            <span className="nav-icon">{tab.icon}</span>
+            <span className="nav-icon">{tab.icon}{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
             <span>{tab.label}</span>
           </button>
         ))}

@@ -7,7 +7,16 @@ export default function PwaRuntime() {
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
 
   useEffect(() => {
-    const updateStatus = () => setOffline(!navigator.onLine);
+    let active=true;
+    let revision=0;
+    const updateStatus = () => {
+      const current=++revision;
+      if(navigator.onLine){setOffline(false);return;}
+      // Private networks may have access to TWO without Internet connectivity.
+      void fetch("/api/health",{cache:"no-store",signal:AbortSignal.timeout(4000)})
+        .then(response=>response.status===204,()=>false)
+        .then(ok=>{if(active && current===revision)setOffline(!ok);});
+    };
     window.addEventListener("online", updateStatus);
     window.addEventListener("offline", updateStatus);
     updateStatus();
@@ -26,6 +35,7 @@ export default function PwaRuntime() {
     }
 
     return () => {
+      active=false;
       window.removeEventListener("online", updateStatus);
       window.removeEventListener("offline", updateStatus);
     };

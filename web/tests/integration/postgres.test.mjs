@@ -3,6 +3,8 @@ import { randomUUID, createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
+import { randomBytes } from "node:crypto";
+import { encrypt, keyring, wrap } from "../../src/lib/messaging/crypto.mjs";
 import { runMigrationQueueOnClient, sortMigrationFiles } from "../../scripts/migration-queue-core.mjs";
 import { processObjectDeletionBatch } from "../../src/lib/storage-cleanup-core.mjs";
 
@@ -295,6 +297,37 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     ]);
     assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
     const partnerIndex = joined[0] ? 1 : 2;
+    const chatId=randomUUID();
+    const chat=await runtimePool.connect();
+    try {
+      await chat.query("BEGIN");
+      await setContext(chat,fixtureUsers[0],firstCoupleId,{owner:true});
+      const policies=await chat.query("SELECT relrowsecurity AND relforcerowsecurity secure FROM pg_class WHERE relnamespace='messaging'::regnamespace AND relkind='r'");
+      assert.equal(policies.rows.length,5);
+      assert.ok(policies.rows.every(r=>r.secure));
+      const seats=(await chat.query("SELECT user_id,membership_id FROM couple_members WHERE couple_id=$1 ORDER BY user_id",[firstCoupleId])).rows;
+      const [a,b]=seats;
+      await chat.query("INSERT INTO messaging.conversations(id,couple_id,first_user,second_user,first_join,second_join) VALUES($1,$2,$3,$4,$5,$6)",
+        [chatId,firstCoupleId,a.user_id,b.user_id,a.membership_id,b.membership_id]);
+      const ring=keyring({TWO_MESSAGING_KEK:randomBytes(32).toString("base64url")});
+      const dek=randomBytes(32), mid=randomUUID(), text="synthetic-"+randomUUID();
+      await chat.query("INSERT INTO messaging.conversation_keys(conversation_id,kek_version,wrapped) VALUES($1,1,$2)",[chatId,wrap(ring,chatId,dek)]);
+      await chat.query("UPDATE messaging.conversations SET last_seq=1 WHERE id=$1",[chatId]);
+      const insert="INSERT INTO messaging.messages(id,conversation_id,sender_id,client_message_id,seq,sealed) VALUES($1,$2,$3,$4,1,$5)";
+      const bytes=encrypt(dek,chatId,mid,fixtureUsers[0],"1",text);
+      await chat.query("SAVEPOINT spoof");
+      await assert.rejects(chat.query(insert,[mid,chatId,fixtureUsers[partnerIndex],randomUUID(),bytes]),{code:"42501"});
+      await chat.query("ROLLBACK TO spoof");
+      await chat.query(insert,[mid,chatId,fixtureUsers[0],randomUUID(),bytes]);
+      for (const [index,couple,count] of [[0,firstCoupleId,1],[partnerIndex,firstCoupleId,1],[3,coupleIds[1],0],[3,firstCoupleId,0]]) {
+        await setContext(chat,fixtureUsers[index],couple);
+        const history=await chat.query("SELECT * FROM messaging.messages WHERE conversation_id=$1",[chatId]);
+        assert.equal(history.rowCount,count);
+        if(count) assert.equal(history.rows[0].sealed.includes(Buffer.from(text)),false);
+        assert.equal((await chat.query("SELECT * FROM messaging.conversation_keys WHERE conversation_id=$1",[chatId])).rowCount,count);
+      }
+      await chat.query("COMMIT");
+    } finally {await chat.query("ROLLBACK");chat.release();}
     for (let index = 0; index < fixtureUsers.length; index += 1) {
       const profile = await runtimePool.connect();
       let destroy = false;
@@ -568,6 +601,12 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     const transferredAccess = await runtimePool.connect();
     try {
       await transferredAccess.query("BEGIN");
+      for(const index of [0,partnerIndex,3]){
+        await setContext(transferredAccess,fixtureUsers[index]);
+        const expected=index===3?0:1;
+        assert.equal((await transferredAccess.query("SELECT id FROM messaging.conversations WHERE id=$1 AND closed_at IS NOT NULL",[chatId])).rowCount,expected);
+        assert.equal((await transferredAccess.query("SELECT id FROM messaging.messages WHERE conversation_id=$1",[chatId])).rowCount,expected);
+      }
       await setContext(transferredAccess, fixtureUsers[partnerIndex], firstCoupleId, { owner: true });
       const retained = await transferredAccess.query("SELECT title FROM couple_entries ORDER BY title");
       assert.deepEqual(retained.rows.map((row) => row.title), ["Collection date idea", "Private A"], "the remaining partner must retain shared data after ownership transfer");
