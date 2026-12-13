@@ -1,6 +1,6 @@
 const STAGES = new Set([
   "request_validation", "database_connect", "begin_transaction", "verify_upload_context", "create_upload", "read_pending_object", "read_source_head", "read_source_object", "normalize_image", "decode_image",
-  "create_thumbnail", "store_image", "verify_stored_image", "persist_metadata",
+  "create_thumbnail", "store_image", "verify_stored_image", "persist_metadata", "verify_rls_context",
   "persist_photo_row", "persist_album_link", "persist_calendar_link", "delete_upload_row",
   "enqueue_pending_photo_cleanup", "commit_metadata", "remove_image", "unknown",
 ]);
@@ -19,6 +19,7 @@ const SAFE_ERROR_TYPES = new Set([
   "Error", "TypeError", "RangeError", "DatabaseError", "S3ServiceException", "TimeoutError",
   "AbortError", "CredentialsProviderError", "FetchError",
 ]);
+const SAFE_DATABASE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_$]{0,62}$/u;
 
 function read(object, key) {
   try { return object?.[key]; } catch { return undefined; }
@@ -42,7 +43,7 @@ function errorGraph(root) {
 }
 
 /** Return a log-safe summary. Never includes an exception message, stack, request, or response. */
-export function diagnoseImageFailure(error, stage, requestId) {
+export function diagnoseImageFailure(error, stage, requestId, rlsContext) {
   const errors = errorGraph(error);
   const stageValue = errors.map((item) => read(item, "imageStage")).find((value) => STAGES.has(value));
   const codes = errors.map((item) => read(item, "code")).filter((value) => typeof value === "string");
@@ -54,6 +55,10 @@ export function diagnoseImageFailure(error, stage, requestId) {
   const statusValue = errors.map((item) => read(item, "$metadata")?.httpStatusCode ?? read(item, "statusCode") ?? read(item, "status"))
     .find((value) => Number.isInteger(value) && value >= 400 && value <= 599);
   const constraintValue = errors.map((item) => read(item, "constraint")).find((value) => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,62}$/u.test(value));
+  const databaseFields = Object.fromEntries(["schema", "table", "routine"].flatMap((field) => {
+    const value = errors.map((item) => read(item, field)).find((candidate) => typeof candidate === "string" && SAFE_DATABASE_IDENTIFIER.test(candidate));
+    return value ? [[field, value]] : [];
+  }));
   const typeValues = errors.map((item) => read(item, "name")).filter((value) => typeof value === "string" && SAFE_ERROR_TYPES.has(value));
   const typeValue = typeValues.find((value) => value !== "Error") ?? typeValues[0];
 
@@ -77,6 +82,10 @@ export function diagnoseImageFailure(error, stage, requestId) {
     ...(transportCode ? { transportCode } : {}),
     ...(pgCode ? { pgCode } : {}),
     ...(constraintValue ? { constraint: constraintValue } : {}),
+    ...(pgCode && Object.keys(databaseFields).length ? { databaseObject: databaseFields } : {}),
+    ...(pgCode && rlsContext && typeof rlsContext.userMatches === "boolean" && typeof rlsContext.coupleMatches === "boolean"
+      ? { rlsContext: { userMatches: rlsContext.userMatches, coupleMatches: rlsContext.coupleMatches } }
+      : {}),
     ...(s3Code ? { s3Code } : {}),
     ...(statusValue ? { httpStatusCode: statusValue } : {}),
   };

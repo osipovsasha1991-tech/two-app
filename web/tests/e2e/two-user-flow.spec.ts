@@ -446,6 +446,25 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("button", { name: "Добавить фото" })).toBeVisible();
     const tripAlbumId = String(savedTrip?.albumId ?? "");
     expect(/^[0-9a-f-]{36}$/iu.test(tripAlbumId)).toBe(true);
+    const tripPhotoBytes = await sharp({ create: { width: 96, height: 64, channels: 3, background: "#456" } }).png().toBuffer();
+    const tripPhotoId = await uploadPhoto(owner, {
+      albumId: tripAlbumId, confirmShare: true, bytes: tripPhotoBytes, name: "two-e2e-trip-photo.png",
+    });
+    const tripPhotos = await api(owner, "GET", `/api/couples/photos?tripId=${encodeURIComponent(tripId)}&tripOnly=1`, undefined, 200);
+    const tripPhoto = (tripPhotos.data.photos as JsonRecord[]).find((item) => item.id === tripPhotoId);
+    expect(tripPhoto).toBeTruthy();
+    expect((tripPhoto?.tripIds as string[]).includes(tripId)).toBe(true);
+    const decodedTripThumbnail = await page.evaluate(async (photoId) => {
+      const image = new Image();
+      image.src = `/api/couples/photos/${photoId}?variant=thumbnail`;
+      await image.decode();
+      return { width: image.naturalWidth, height: image.naturalHeight };
+    }, tripPhotoId);
+    expect(decodedTripThumbnail.width).toBeGreaterThan(0);
+    expect(decodedTripThumbnail.height).toBeGreaterThan(0);
+    const partnerTripPhoto = await partner.request.get(`${appOrigin}/api/couples/photos/${tripPhotoId}`);
+    expect(partnerTripPhoto.status(), "shared trip album photo must be available to the partner").toBe(200);
+    expect(partnerTripPhoto.headers()["content-type"]).toMatch(/^image\//u);
     await page.getByRole("button", { name: "Добавить фото", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Новая загрузка" })).toBeVisible();
     await expect(page.getByLabel("Альбом")).toHaveValue(tripAlbumId);

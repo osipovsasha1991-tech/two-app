@@ -502,7 +502,7 @@ test("API logs contain only fixed messages and never exception values", async ()
       }
     }
     if (diagnosticRoutes.has(route) && route !== "../src/app/api/calendar/events/route.ts") {
-      assert.match(source, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
+      assert.match(source, /diagnoseImageFailure\(error, failureStage, requestId(?:, rlsContextStatus \?\? undefined)?\)/u);
     }
   }
 });

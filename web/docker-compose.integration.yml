@@ -267,6 +267,7 @@ services:
       - ./scripts:/app/scripts:ro
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ../TWO-production-diagnostic.txt:/TWO-production-diagnostic.txt:ro
       - ../.gitignore:/workspace/repository.gitignore:ro
     networks: [two-integration]
     depends_on:

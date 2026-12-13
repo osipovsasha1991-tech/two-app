@@ -53,3 +53,65 @@ Docker-стенд оставлен запущенным. Основные лок
 - Тесты не являются подтверждением production-готовности.
 
 SHA локального коммита приведён в итоговом сообщении после фиксации изменений.
+
+## Финальная проверка диагностического изменения
+
+В фото-маршрут после открытия транзакции добавлена read-only сверка transaction-local `app.user_id` и `app.couple_id` с уже авторизованным пользователем и выбранной парой. В диагностике сохраняются только два результата сравнения (`userMatches` / `coupleMatches`), сами значения GUC, идентификаторы пользователя и пары не логируются. Дополнительно ошибки этапов записи фото различаются по точным SQL-операциям; для PostgreSQL допускаются только безопасные типизированные сведения об объекте, без текста исключения, SQL, параметров и stack trace. Тесты проверяют и допустимую, и недопустимую диагностику.
+
+Standalone production diagnostic синхронизирован с исходником: текст поясняет, что каталоговая проверка не наблюдает GUC конкретного HTTP-запроса, а advisory privilege отображается как `pg_catalog.pg_advisory_xact_lock(bigint)`. Локальный Docker test-runner получает этот внешний файл отдельным read-only mount; конфигурация проверена через `docker compose config`.
+
+В E2E добавлена фактическая загрузка синтетического общего фото в альбом путешествия, проверка `tripId`/связи альбома, декодирование миниатюры и доступа второго участника. Существующие браузерные сценарии также проверяют личное фото, общие и личные альбомы, приватный отказ второму участнику и декодирование JPEG, PNG, WebP, HEIC и HEIF.
+
+Финальный `npm.cmd run local:release-gate` на текущем коде завершился успешно: Docker-сборка приложения на Node.js 22 прошла; интеграционный набор — **350 PASS, 0 FAIL, 1 SKIP**; схема локальной PostgreSQL 19 прошла read-only state check (**26 миграций зарегистрированы, 0 применено, 26 пропущено**); E2E — **16/16 PASS** в Chromium desktop, Chromium iPhone 15 Pro Max, WebKit iPhone 16 Pro Max и компактном WebKit. Единственный пропуск — внешний Timeweb S3 integration test, который намеренно не запускался; локальная проверка использовала только RustFS. Стенд пересобран и оставлен запущенным.
+
+Эта диагностика не устанавливает причину или исправление production SQLSTATE `42501`: производственная база не проверялась, а локальные PASS не подтверждают рабочие права или политики production. Новый GUC-лог даст ограниченный контекст только при последующем воспроизведении ошибки на опубликованном коде. Перед публикацией остаются read-only preflight production, контролируемое применение отсутствующих production-миграций и отдельная проверка фото-пути после публикации.
+
+В эту финальную итерацию входят диагностические изменения в `TWO-production-diagnostic.txt`, `scripts/diagnose-production-photo-permissions.mjs`, `src/app/api/couples/photos/route.ts`, `src/lib/image-diagnostics.mjs`; регрессии в `tests/image-diagnostics.test.mjs`, `tests/production-photo-diagnostics.test.mjs`, `tests/memories.test.mjs`, `tests/security-core.test.mjs`, `tests/e2e/two-user-flow.spec.ts`; а также read-only mount в `docker-compose.integration.yml`. Production, Git remote и deployment не затрагивались.
+
+После финального gate отдельно повторены `npx.cmd tsc --noEmit`, `npm.cmd run lint`, стандартный `npm.cmd run build` и `git diff --check` — все PASS.
+
+## План контролируемой публикации
+
+Ниже — команды для будущего ручного запуска, не выполнявшиеся в этой итерации.
+
+Из `C:\Two` после проверки удалённого `main`:
+
+```powershell
+git switch main
+git pull --ff-only origin main
+git merge --ff-only codex/two-3-3-2-travel
+git diff --check
+git push origin main
+```
+
+Если fast-forward невозможен или `main` изменился неожиданно — остановиться и пересмотреть план; не применять reset/force-push. После публикации выбрать в Timeweb точный новый коммит, поставить команду запуска `npm run maintenance`, выполнить deployment в техническом режиме и убедиться, что `/api/health` отвечает 204, а пользовательские маршруты — 503.
+
+Перед миграцией открыть консоль целевого контейнера и выполнить read-only проверку:
+
+```sh
+ALLOW_PRODUCTION_READONLY_PREFLIGHT=1 npm run db:preflight:production
+```
+
+Продолжать только если guard подтвердил `default_db`, ledger показывает ожидаемые 24 уже применённые версии до `2026120919`, а pending list содержит ровно `2026121201_trip_booking_attachments.sql` и `2026121202_outbox_conflict_visibility.sql`. Затем применить очередь:
+
+```sh
+ALLOW_PRODUCTION_MIGRATIONS=1 npm run db:migrate:production
+```
+
+Runner применяет только отсутствующие версии в сортированном порядке, пропускает ledger-версии и фиксирует каждую миграцию в отдельной транзакции. При ошибке очередь останавливается; транзакция неуспешной версии откатывается, maintenance остаётся включённым. После успеха повторить read-only preflight с одноразовым флагом и проверить 26 версий и отсутствие pending migrations. Затем вернуть штатную команду `npm run start:production`, сохранить health check `/api/health` и проверить `/api/health/readiness`, вход, фото-метаданные/фактическую загрузку и чтение общего и личного фото, альбом путешествия, календарь и уведомления. Не считать HTTP 200 планировщика доказательством доставки Push.
+
+### Переменные для production
+
+- Приложение и PostgreSQL: `NODE_ENV=production` (Timeweb), `APP_URL`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`; CA-файл `certs/root.crt` должен присутствовать в собранном приложении. DB client и migration runner используют TLS с `rejectUnauthorized: true`; отдельная переменная для отключения TLS не предусмотрена.
+- Mail: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`.
+- Приватное файловое хранилище: `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `STORAGE_CLEANUP_SECRET`.
+- Если включены уведомления: `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, `WEB_PUSH_CONTACT`, `NOTIFICATION_WORKER_SECRET`, `NOTIFICATION_SUBSCRIPTION_SECRET`. `SERVICE_DIAGNOSTICS_SECRET` — отдельный необязательный bearer secret только для закрытой read-only диагностики.
+- Одноразовые точные DB цели: `PRODUCTION_DB_TARGETS` — JSON-массив `{host,port,database}`; для read-only preflight `PRODUCTION_OPERATION_DB_HOST`, `PRODUCTION_OPERATION_DB_PORT`, `PRODUCTION_OPERATION_DB_NAME`; для очереди миграций `PRODUCTION_MIGRATIONS_DB_HOST`, `PRODUCTION_MIGRATIONS_DB_PORT`, `PRODUCTION_MIGRATIONS_DB_NAME`. Во всех тройках должны совпадать точные фактические host/port/database. `NONPRODUCTION_DB_ALLOWLIST` может отсутствовать для production-режима; если задан, должен быть корректным JSON-списком без совпадений с production целью.
+- `ALLOW_PRODUCTION_READONLY_PREFLIGHT=1` и `ALLOW_PRODUCTION_MIGRATIONS=1` задаются только перед соответствующей ручной командой в её процессе. Не сохранять их в постоянных переменных приложения. Для миграции используются production migration credentials через `DB_USER`/`DB_PASSWORD`; read-only preflight не доказывает наличие у этой роли всех прав DDL.
+- `TRUST_PROXY_IP_HEADER` необязателен: задавать только если подтверждено, что доверенный edge proxy переписывает `X-Real-IP`. Без него IP-ограничение пропускается, остальные ограничения rate limiting сохраняются.
+
+### Откат приложения
+
+Если после включения штатной версии проверки не проходят, сначала вернуть приложение в `npm run maintenance`, затем переключить Timeweb на известный коммит `bca3159` и запустить `npm run start:production`. Миграции вниз не запускать. По коду `2026121201` добавляет поля и отдельную RLS-таблицу вложений, сохраняет старые поля бронирований и расширяет допустимые типы; `2026121202` сохраняет сигнатуры cleanup-функций и меняет только конфликтную идемпотентную вставку. Старый маршрут `bca3159` продолжает использовать прежние поля `trip_bookings` и прежние допустимые типы; новые столбцы имеют defaults, а таблица вложений старым кодом не используется. Поэтому приложение можно откатить, оставив новую схему на месте. Созданные новой версией вложения и записи при откате не удаляются, но старый интерфейс может их не показывать. Если 1201 зафиксировалась, а 1202 нет, оставить maintenance, устранить причину и повторить штатный queue runner: он продолжит с первой незарегистрированной версии. Database restore/down migration не входит в этот план; владелец отдельно принял решение не создавать новую резервную копию.
+
+Production `42501` всё ещё не доказана устранённой: известный catalog preflight проверяет права/политики, но не значения GUC внутри живой транзакции фото-запроса. Новые безопасные логи дают только этап, SQLSTATE, допустимое имя объекта и два boolean-сравнения контекста при повторном сбое. Для подтверждения после релиза требуется контролируемо повторить фотооперацию и проверить request ID в логах; при несовпадении контекста или новом отказе оставить публикацию в maintenance/откатить код согласно процедуре выше и разбирать конкретный объект без отключения RLS.

@@ -152,6 +152,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const requestId = randomUUID();
   let failureStage = "request_validation";
+  let rlsContextStatus: { userMatches: boolean; coupleMatches: boolean } | null = null;
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers: noStore });
   try {
     const user = await getCurrentUser();
@@ -302,6 +303,15 @@ export async function POST(request: Request) {
       try {
         failureStage = "begin_transaction";
         await client.query("BEGIN");
+        failureStage = "verify_rls_context";
+        const contextCheck = await client.query(`SELECT
+          COALESCE(NULLIF(current_setting('app.user_id', true), '') = $1::text, false) AS user_matches,
+          COALESCE(NULLIF(current_setting('app.couple_id', true), '') = $2::text, false) AS couple_matches`,
+        [user.id, coupleId]);
+        rlsContextStatus = {
+          userMatches: contextCheck.rows[0]?.user_matches === true,
+          coupleMatches: contextCheck.rows[0]?.couple_matches === true,
+        };
         failureStage = "read_pending_object";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         const member = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1 FOR UPDATE", [user.id]);
@@ -333,7 +343,7 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: "Файл не прошёл проверку типа или размера." }, { status: 400, headers: noStore });
         }
         if (image.thumbnailKey !== thumbnailKey) throw new Error("Normalized thumbnail path did not match the requested photo.");
-        failureStage = "persist_metadata";
+        failureStage = "persist_photo_row";
         const effectiveTakenAt = takenAt ?? (image.takenAt ? new Date(image.takenAt) : null);
         await client.query(`INSERT INTO couple_photos (id,couple_id,entry_id,calendar_event_id,object_key,thumbnail_key,content_type,byte_size,caption,taken_at,created_by,owner_user_id,visibility)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12)`,
@@ -366,7 +376,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ error: "Неизвестное действие." }, { status: 400, headers: noStore });
   } catch (error) {
-    const diagnostic = diagnoseImageFailure(error, failureStage, requestId);
+    const diagnostic = diagnoseImageFailure(error, failureStage, requestId, rlsContextStatus ?? undefined);
     console.error("Couple photo operation failed.", diagnostic);
     return NextResponse.json({ error: `${imageFailureMessage(diagnostic.category)} Код: ${requestId}`, requestId }, { status: 500, headers: noStore });
   }

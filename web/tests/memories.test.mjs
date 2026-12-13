@@ -107,7 +107,7 @@ test("profile and wishlist uploads share the verified HEIC-aware pipeline and re
   assert.match(avatarApi, /validateAndPromoteImage\(pendingKey, objectKey, MAX_IMAGE_BYTES\)/u);
   assert.match(wishlistImageApi, /validateAndPromoteImage\(pendingKey, objectKey, MAX_IMAGE_BYTES\)/u);
   for (const route of [photoApi, avatarApi, wishlistImageApi]) {
-    assert.match(route, /diagnoseImageFailure\(error, failureStage, requestId\)/u);
+    assert.match(route, /diagnoseImageFailure\(error, failureStage, requestId(?:, rlsContextStatus \?\? undefined)?\)/u);
     assert.doesNotMatch(route, /console\.error\([^\n]*error\b/u);
   }
 });

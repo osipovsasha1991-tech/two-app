@@ -41,12 +41,30 @@ test("known S3 credential and signature errors map to safe user messages", () =>
 });
 
 test("photo metadata diagnostics identify the exact insert that failed without exposing SQL data", () => {
-  const error = Object.assign(new Error("user email, SQL values and token must stay private"), { code: "42501", constraint: "photo_visibility_policy" });
-  const diagnostic = diagnoseImageFailure(error, "persist_album_link", "81c70dea-6f88-474c-a0f3-ef1957c9c965");
+  const error = Object.assign(new Error("user email, SQL values and token must stay private"), {
+    code: "42501", constraint: "photo_visibility_policy", schema: "public", table: "couple_album_photos", routine: "ExecWithCheckOptions",
+  });
+  const diagnostic = diagnoseImageFailure(error, "persist_album_link", "81c70dea-6f88-474c-a0f3-ef1957c9c965", {
+    userMatches: true, coupleMatches: false,
+  });
   assert.equal(diagnostic.stage, "persist_album_link");
   assert.equal(diagnostic.pgCode, "42501");
   assert.equal(diagnostic.constraint, "photo_visibility_policy");
+  assert.deepEqual(diagnostic.databaseObject, { schema: "public", table: "couple_album_photos", routine: "ExecWithCheckOptions" });
+  assert.deepEqual(diagnostic.rlsContext, { userMatches: true, coupleMatches: false });
   assert.doesNotMatch(JSON.stringify(diagnostic), /email|SQL values|token/iu);
+});
+
+test("unsafe PostgreSQL object fields and request identities are excluded from photo diagnostics", () => {
+  const error = Object.assign(new Error("private details"), {
+    code: "42501", schema: "private schema", table: "users@example.test", routine: "select * from users",
+  });
+  const diagnostic = diagnoseImageFailure(error, "persist_photo_row", "81c70dea-6f88-474c-a0f3-ef1957c9c965", {
+    userMatches: true, coupleMatches: true, userId: "sensitive-user-id", coupleId: "sensitive-couple-id",
+  });
+  assert.equal(Object.hasOwn(diagnostic, "databaseObject"), false);
+  assert.deepEqual(diagnostic.rlsContext, { userMatches: true, coupleMatches: true });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private details|sensitive-user-id|sensitive-couple-id|example\.test/iu);
 });
 
 test("pending object cleanup diagnostics identify its separate database write stage", () => {

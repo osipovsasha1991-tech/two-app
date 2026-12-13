@@ -377,7 +377,7 @@ async function main() {
     if (!/(^|,\s*)public(\s*,|$)/u.test(searchPath.replaceAll('"', ""))) fail("application search_path", "public schema is not present; unqualified application SQL may resolve differently");
     else safeLine("Application schema", "PASS public is present in effective search_path");
 
-    safeLine("API RLS context", "request session token -> verified users.user_id -> couple_members.couple_id; app.user_id/app.couple_id are set transaction-locally before API SQL");
+    safeLine("API RLS context", "static code-path description only; catalog preflight does not inspect a live request's transaction-local app.user_id/app.couple_id values");
     const roleResult = await run("runtime_role", "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user");
     const role = roleResult.rows[0];
     if (!role || role.rolsuper || role.rolbypassrls) fail("runtime role", "SUPERUSER or BYPASSRLS is enabled or role metadata is unavailable");
@@ -445,8 +445,8 @@ async function main() {
     }
 
     const advisory = await run("advisory_lock_execute", `SELECT has_function_privilege(current_user, 'pg_catalog.pg_advisory_xact_lock(bigint)', 'EXECUTE') AS can_execute`);
-    if (advisory.rows[0]?.can_execute !== true) fail("query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(integer) operation=EXECUTE");
-    else safeLine("PASS query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(integer) operation=EXECUTE");
+    if (advisory.rows[0]?.can_execute !== true) fail("query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(bigint) operation=EXECUTE");
+    else safeLine("PASS query=photo.persist.advisory_transaction_lock", "object=pg_catalog.pg_advisory_xact_lock(bigint) operation=EXECUTE");
     const hashtext = await run("advisory_hashtext_execute", `SELECT has_function_privilege(current_user, 'pg_catalog.hashtext(text)', 'EXECUTE') AS can_execute`);
     if (hashtext.rows[0]?.can_execute !== true) fail("query=photo.persist.advisory_transaction_lock", "object=pg_catalog.hashtext(text) operation=EXECUTE");
     else safeLine("PASS query=photo.persist.advisory_transaction_lock", "object=pg_catalog.hashtext(text) operation=EXECUTE");

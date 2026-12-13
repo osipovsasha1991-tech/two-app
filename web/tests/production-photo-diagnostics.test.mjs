@@ -4,8 +4,10 @@ import test from "node:test";
 import { assertLocalReadOnlyTarget, permissionResult, policyMatches, unsafePermissivePolicies } from "../scripts/diagnose-production-photo-permissions.mjs";
 
 const script = await readFile(new URL("../scripts/diagnose-production-photo-permissions.mjs", import.meta.url), "utf8");
+const standaloneDiagnostic = await readFile(new URL("../../TWO-production-diagnostic.txt", import.meta.url), "utf8");
 const notifications = await readFile(new URL("../src/app/api/notifications/route.ts", import.meta.url), "utf8");
 const notificationData = await readFile(new URL("../src/lib/notification-data.ts", import.meta.url), "utf8");
+const photosRoute = await readFile(new URL("../src/app/api/couples/photos/route.ts", import.meta.url), "utf8");
 
 test("production permission diagnostic is self-contained and guards the exact target before connecting", () => {
   const guardPosition = script.indexOf("assertProductionReadOnlyTarget(process.env)");
@@ -72,7 +74,12 @@ test("production diagnostic only queries catalogs and fixed read-only metadata",
   assert.match(script, /relationReferences\(functionRow\.source/u);
   assert.match(script, /required_sequence_privileges/u);
   assert.match(script, /pg_advisory_xact_lock\(bigint\)/u);
+  assert.match(script, /pg_advisory_xact_lock\(bigint\) operation=EXECUTE/u);
+  assert.doesNotMatch(script, /pg_advisory_xact_lock\(integer\)/u);
+  assert.match(standaloneDiagnostic, /pg_advisory_xact_lock\(bigint\) operation=EXECUTE/u);
+  assert.doesNotMatch(standaloneDiagnostic, /pg_advisory_xact_lock\(integer\)/u);
   assert.match(script, /API RLS context/u);
+  assert.match(script, /does not inspect a live request's transaction-local app\.user_id\/app\.couple_id/u);
   assert.match(script, /schema_migrations_select_precheck/u);
   assert.match(script, /SKIP schema_migrations/u);
   assert.match(script, /schema_usage !== true \|\|/u);
@@ -80,6 +87,15 @@ test("production diagnostic only queries catalogs and fixed read-only metadata",
   assert.match(script, /photo\.visibility\.update_photo/u);
   assert.match(script, /trigger\.two_sync_legacy_photo_album\.update/u);
   assert.doesNotMatch(script, /console\.log\([^\n]*source|console\.log\([^\n]*password|console\.log\([^\n]*process\.env/iu);
+});
+
+test("photo completion separates live RLS context from each metadata write stage", () => {
+  assert.match(photosRoute, /current_setting\('app\.user_id', true\)[\s\S]*current_setting\('app\.couple_id', true\)/u);
+  assert.match(photosRoute, /failureStage = "verify_rls_context"/u);
+  assert.match(photosRoute, /failureStage = "persist_photo_row"[\s\S]*INSERT INTO couple_photos/u);
+  assert.match(photosRoute, /failureStage = "persist_album_link"[\s\S]*INSERT INTO couple_album_photos/u);
+  assert.match(photosRoute, /failureStage = "persist_calendar_link"[\s\S]*INSERT INTO couple_photo_calendar_links/u);
+  assert.match(photosRoute, /failureStage = "delete_upload_row"[\s\S]*DELETE FROM couple_photo_uploads/u);
 });
 
 test("permission diagnostics fail with a precise missing object operation and accept column grants", () => {
