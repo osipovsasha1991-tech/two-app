@@ -1,4 +1,4 @@
-name: TWO iOS Simulator
+name: TWO Native iOS Simulator
 
 on:
   workflow_dispatch:
@@ -6,91 +6,136 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: two-native-simulator-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   simulator:
-    runs-on: xcode-27
-    timeout-minutes: 45
+    runs-on: macos-26
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
-        working-directory: mobile
+        working-directory: ios
     env:
-      CAPACITOR_TELEMETRY_DISABLED: '1'
-      NEXT_TELEMETRY_DISABLED: '1'
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      PROJECT: TWO.xcodeproj
+      SCHEME: TWO-Mock
+      OUT: ${{ github.workspace }}/ios/results
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            mobile/package-lock.json
-      - name: Check Apple toolchain and simulator SDK
+
+      - name: Check Xcode, Swift and simulator SDK
         run: |
           set -euo pipefail
-          mkdir -p artifacts
+          mkdir -p "$OUT"
           {
             sw_vers
-            node --version
-            npm --version
             xcodebuild -version
             xcrun swift --version
             xcrun --sdk iphonesimulator --show-sdk-version
-          } | tee artifacts/toolchain.log
-          grep -Eq '^Xcode 27([.]|$)' artifacts/toolchain.log
-          grep -Eq 'Swift version 6\.[4-9]' artifacts/toolchain.log
-          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
-          test "${sdk%%.*}" -ge 27
-      - name: Install locked dependencies and build local React resources
+            xcodebuild -list -project "$PROJECT"
+            plutil -lint "$PROJECT/project.pbxproj" TWO/Resources/Info.plist \
+              TWO/Resources/PrivacyInfo.xcprivacy TWO/Resources/TWO.entitlements \
+              Widgets/Info.plist Widgets/Widgets.entitlements
+          } 2>&1 | tee "$OUT/versions.log"
+          grep -Eq '^Xcode 26[.]6([.]|$)' "$OUT/versions.log"
+          grep -Eq 'Swift version 6[.]3' "$OUT/versions.log"
+
+      - name: Resolve packages and run Foundation XCTest
         run: |
           set -euo pipefail
-          {
-            npm ci --prefix ../web --no-audit --no-fund
-            npm ci --no-audit --no-fund
-            npm run typecheck
-            npm run lint
-            npm run ios:sync
-            npm test
-          } 2>&1 | tee artifacts/client.log
-      - name: Check both Xcode targets and plists
+          swift package resolve 2>&1 | tee "$OUT/resolve.log"
+          xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "$SCHEME" \
+            2>&1 | tee -a "$OUT/resolve.log"
+          swift test 2>&1 | tee "$OUT/unit.log"
+
+      - name: Select and start an available iPhone
         run: |
           set -euo pipefail
-          {
-            plutil -lint ios/App/App/{Info.plist,App.entitlements,PrivacyInfo.xcprivacy} \
-              ios/App/Widgets/{Info.plist,Widgets.entitlements}
-            xcodebuild -list -project ios/App/App.xcodeproj
-            xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' -showBuildSettings |
-              grep -E ' (IPHONEOS_DEPLOYMENT_TARGET|SWIFT_VERSION|PRODUCT_BUNDLE_IDENTIFIER) = '
-          } 2>&1 | tee artifacts/project.log
-          grep -q 'TwoWidgets' artifacts/project.log
-          grep -q 'IPHONEOS_DEPLOYMENT_TARGET = 17.0' artifacts/project.log
-      - name: Compile the shared Swift package and run XCTest
+          xcrun simctl list devices available --json > "$OUT/devices.json"
+          python3 - "$OUT/devices.json" <<'PY' | tee "$OUT/selection.log"
+          import json, os, re, sys
+          devices = json.load(open(sys.argv[1]))["devices"]
+          preferred = ["iPhone 16 Pro Max", "iPhone 15 Pro Max"]
+          options = []
+          for runtime, entries in devices.items():
+              match = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
+              if not match or int(match[1]) < 17:
+                  continue
+              for d in entries:
+                  if not d.get("isAvailable") or not d["name"].startswith("iPhone"):
+                      continue
+                  rank = preferred.index(d["name"]) if d["name"] in preferred else 2
+                  options.append((rank, -int(match[1]), -int(match[2]), d["name"], d["udid"], d["state"]))
+          if not options:
+              sys.exit("No iOS 17+ iPhone simulator installed")
+          rank, major, minor, model, udid, state = min(options)
+          print(model, -major, -minor, state)
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print("UDID=" + udid, file=out)
+              print("SIM_STATE=" + state, file=out)
+          PY
+
+      - name: Boot iOS Simulator
         run: |
           set -euo pipefail
-          xcrun swift test --package-path ios/App/Shared 2>&1 | tee artifacts/swift-tests.log
-      - name: Build App and embedded WidgetKit extension without signing
+          if [[ "$SIM_STATE" != "Booted" ]]; then xcrun simctl boot "$UDID"; fi
+          xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot.log"
+
+      - name: Compile app, embedded widgets and UI tests without signing
         run: |
           set -euo pipefail
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -resultBundlePath "$PWD/artifacts/Simulator.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
-            2>&1 | tee artifacts/xcodebuild.log
-          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
-          test -x "$app/App"
-          test -x "$app/PlugIns/TwoWidgets.appex/TwoWidgets"
-          test -f "$app/public/index.html"
-          ditto -c -k --keepParent "$app" artifacts/TWO-simulator.zip
-      - name: Retain logs, result bundle and unsigned simulator app
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$OUT/Build.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build-for-testing 2>&1 | tee "$OUT/build.log"
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
+          test -x "$APP/TWO"
+          test -x "$APP/PlugIns/TwoWidgets.appex/TwoWidgets"
+          test -f "$APP/PrivacyInfo.xcprivacy"
+          ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
+
+      - name: Run XCUITest on synthetic data
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -parallel-testing-enabled NO -resultBundlePath "$OUT/Smoke.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            test-without-building 2>&1 | tee "$OUT/ui.log"
+          xcrun xcresulttool get test-results summary --path "$OUT/Smoke.xcresult" > "$OUT/summary.json"
+          python3 - "$OUT/summary.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1]))
+          if result["passedTests"] < 3 or result["failedTests"] != 0:
+              sys.exit("Not all three smoke tests passed")
+          PY
+
+      - name: Export screenshots and diagnostics
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -d "$OUT/Smoke.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$OUT/Smoke.xcresult" \
+              --output-path "$OUT/screenshots" 2>&1 | tee "$OUT/export.log"
+            python3 - "$OUT/screenshots" <<'PY'
+          import pathlib, sys
+          images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
+          if len(images) < 13:
+              sys.exit(f"Expected 13 screenshots, found {len(images)}")
+          PY
+          fi
+
+      - name: Save logs, xcresult bundles, simulator app and screenshots
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: two-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
-          path: mobile/artifacts/
+          name: TWO-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/results/
           if-no-files-found: warn
           retention-days: 7
