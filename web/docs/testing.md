@@ -15,10 +15,10 @@ npm.cmd run local:release-gate
 
 1. запускает только фиксированный локальный Compose stack;
 2. создаёт приватный локальный bucket;
-3. запускает unit/source тесты, PostgreSQL, S3 и Mailpit integrations, API smoke;
-4. инициализирует пустую локальную БД и применяет полную очередь миграций;
-5. проверяет состояние схемы;
-6. запускает production build и supervisor в Linux Node.js 22, проверяет health/readiness;
+3. запускает unit/source тесты, PostgreSQL, S3 и Mailpit. На чистой БД PostgreSQL-тест проверяет обновление предыдущей версии схемы;
+4. завершает инициализацию локальной БД и сверяет журнал миграций;
+5. запускает приложение в Linux Node.js 22 и ждёт готовности контейнера;
+6. из test-runner ждёт HTTP 204 от `https://two.test:13443/api/health` через Caddy с проверкой TLS (до 60 секунд), затем один раз выполняет API smoke;
 7. выполняет двухпользовательский E2E в Chromium desktop, Chromium iPhone 15 Pro Max, WebKit iPhone 16 Pro Max и компактном WebKit mobile.
 
 Для отдельных операций:

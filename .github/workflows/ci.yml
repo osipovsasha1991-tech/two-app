@@ -37,3 +37,6 @@ jobs:
         run: npm run local:env
       - name: Run isolated PostgreSQL, S3, SMTP, API and browser release gate
         run: npm run local:release-gate
+      - name: Summarize local container failures without raw logs
+        if: failure()
+        run: node scripts/local-ci-diagnostics.mjs

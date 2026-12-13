@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { isLocalIntegrationMode } from "../scripts/local-integration.mjs";
+import { waitForLocalApp } from "../scripts/local-readiness.mjs";
+import { summarizeLogs } from "../scripts/local-ci-diagnostics.mjs";
 import {
   assertLocalIntegrationAppConfig,
   assertLocalIntegrationTestTarget,
@@ -17,6 +19,28 @@ const production = [
   { host: "b2ab9b1dbde9d9c638ae785a.twc1.net", port: 5432, database: "default_db" },
   { host: "104.171.139.181", port: 5432, database: "default_db" },
 ];
+
+test("readiness waits for the proxied HTTPS health endpoint, only accepting 204", async () => {
+  const statuses = [502, 200, 204];
+  const urls = [];
+  await waitForLocalApp({ pause: async () => {}, request: async (url, options) => {
+    urls.push([url, options.redirect, options.signal instanceof AbortSignal]);
+    return new Response(null, { status: statuses.shift() });
+  } });
+  assert.deepEqual(urls, Array(3).fill(["https://two.test:13443/api/health", "error", true]));
+});
+
+test("readiness has a hard deadline and container diagnostics never echo raw input", async () => {
+  let time = 0;
+  await assert.rejects(waitForLocalApp({
+    now: () => time, timeout: 1500, pause: async (ms) => { time += ms; },
+    request: async () => { throw new Error("sensitive-example", { cause: { code: "ENOTFOUND" } }); },
+  }), (error) => !error.message.includes("sensitive-example") && /attempts=2, last=ENOTFOUND/.test(error.message));
+  assert.equal(time, 1500);
+  const summary = summarizeLogs('{"status":502,"msg":"lookup app","header":"sensitive-example"}');
+  assert.match(summary, /upstreamDns=1.*badGateway=1/);
+  assert.doesNotMatch(summary, /sensitive-example|header/);
+});
 
 test("the fixed local release gate is an accepted orchestration mode", () => {
   assert.equal(isLocalIntegrationMode("release-gate"), true);

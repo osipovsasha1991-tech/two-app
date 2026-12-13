@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { createLocalIntegrationEnv } from "./local-env.mjs";
@@ -8,12 +8,14 @@ const COMPOSE_FILE = "docker-compose.integration.yml";
 const ENV_FILE = ".env.integration.local";
 const RESET_CONFIRMATION = "DELETE_ONLY_TWO332_LOCAL_TEST_VOLUMES";
 const commands = Object.freeze({
-  up: [["build", "app", "playwright"], ["up", "-d", "--wait", "--wait-timeout", "180", "postgres", "rustfs", "mailpit", "push-sink", "caddy"], ["restart", "caddy"]],
+  up: [["build", "app", "playwright"], ["up", "-d", "--wait", "--wait-timeout", "180", "postgres", "rustfs", "mailpit", "push-sink", "caddy"]],
   app: [["up", "-d", "--build", "--wait", "--wait-timeout", "180", "app"]],
   init: [["run", "--rm", "test-runner", "node", "scripts/local-db-init.mjs"]],
   state: [["run", "--rm", "test-runner", "node", "scripts/local-db-state.mjs"]],
   s3init: [["run", "--rm", "test-runner", "node", "scripts/local-s3-init.mjs"]],
-  integration: [["run", "--rm", "test-runner", "npm", "test"]],
+  integration: [],
+  readiness: [["run", "--rm", "test-runner", "node", "scripts/local-readiness.mjs"]],
+  smoke: [["run", "--rm", "test-runner", "node", "--test", "tests/integration/api-smoke.test.mjs"]],
   postgres: [["run", "--rm", "test-runner", "npm", "run", "test:integration:postgres"]],
   s3: [["run", "--rm", "test-runner", "npm", "run", "test:integration:local-s3"]],
   mailpit: [["run", "--rm", "test-runner", "npm", "run", "test:integration:mailpit"]],
@@ -53,13 +55,26 @@ async function confirmReset() {
 
 export async function runLocalIntegration(mode) {
   if (mode === "env") return createLocalIntegrationEnv();
-  if (!isLocalIntegrationMode(mode)) throw new Error("Choose one fixed local operation: env, up, app, init, state, s3init, integration, postgres, s3, mailpit, e2e, stop, reset, release-gate.");
+  if (!isLocalIntegrationMode(mode)) throw new Error("Choose one fixed local operation: env, up, app, init, state, s3init, integration, postgres, s3, mailpit, readiness, smoke, e2e, stop, reset, release-gate.");
   await ensureEnv();
   if (mode === "reset") await confirmReset();
-  if (mode === "release-gate") {
-    for (const step of ["up", "s3init", "integration", "init", "state", "app", "e2e"]) {
+  if (mode === "release-gate" || mode === "integration") {
+    // Let PostgreSQL tests exercise the clean baseline before starting the supervisor.
+    const steps = ["integration", "init", "state", "app", "readiness", "smoke"];
+    if (mode === "release-gate") {
+      steps.unshift("up", "s3init");
+      steps.push("e2e");
+    }
+    for (const step of steps) {
       console.info(`[LOCAL_RELEASE_GATE] START ${step}`);
-      for (const args of commands[step]) runCompose(args);
+      if (step === "integration") {
+        const suites = (await readdir("tests/integration"))
+          .filter((name) => name.endsWith(".test.mjs") && name !== "api-smoke.test.mjs")
+          .map((name) => `tests/integration/${name}`);
+        runCompose(["run", "--rm", "test-runner", "node", "--test", "tests/*.test.mjs", ...suites]);
+      } else {
+        for (const args of commands[step]) runCompose(args);
+      }
       console.info(`[LOCAL_RELEASE_GATE] PASS ${step}`);
     }
     return;
