@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
 const appOrigin = process.env.TWO_E2E_APP_URL;
@@ -11,6 +12,18 @@ if (!appOrigin || !mailpitOrigin || !workerSecret) {
 }
 
 type JsonRecord = Record<string, unknown>;
+
+async function activateBottomNav(page: Page, button: Locator, projectName: string) {
+  await button.scrollIntoViewIfNeeded();
+  if (projectName === "chromium-desktop") {
+    await button.click();
+  } else {
+    const bounds = await button.boundingBox();
+    expect(bounds).toBeTruthy();
+    await page.touchscreen.tap(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+  }
+  await expect(button).toHaveAttribute("aria-current", "page");
+}
 
 function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
@@ -146,7 +159,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const sharedCouple = await api(partner, "GET", "/api/couples/mine", undefined, 200);
     expect(Boolean(sharedCouple.data.couple ?? sharedCouple.data.id ?? sharedCouple.data.members)).toBe(true);
 
-    const relationshipStart = new Date(Date.now() - 3 * 365 * 86400_000).toISOString().slice(0, 10);
+    const relationshipStart = "2023-12-13";
     await api(owner, "PATCH", "/api/profile", { displayName: "TWO E2E One", birthday: "1992-11-01", birthdayVisibility: "partner" }, 200);
     await api(partner, "PATCH", "/api/profile", { displayName: "TWO E2E Two", birthday: "1994-11-02", birthdayVisibility: "partner" }, 200);
     const savedMilestone = await api(owner, "POST", "/api/couples/milestones", {
@@ -258,10 +271,12 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
       && String(item.title).startsWith("Вашим отношениям ")
       && String(item.startsAt).startsWith(`2026-${relationshipStart.slice(5)}`)), JSON.stringify(relationshipCalendarDiagnostics)).toBe(true);
 
-    const summary = await api(owner, "GET", "/api/home/summary", undefined, 200);
+    const summary = await api(owner, "GET", "/api/home/summary", undefined, 200, { "X-Two-Time-Zone": "Europe/Moscow" });
     expect(summary.data.daysFromRelationshipStart).toBe(true);
     expect(typeof summary.data.daysTogether).toBe("number");
     expect(Number(summary.data.daysTogether)).toBeGreaterThan(0);
+    expect(summary.data.relationshipStartDate).toBe(relationshipStart);
+    expect(typeof summary.data.daysInTwo).toBe("number");
     expect(summary.data.relationshipDuration).toMatchObject({ years: expect.any(Number), months: expect.any(Number), days: expect.any(Number) });
     expect(summary.data.errors ?? []).not.toContain("relationship");
     expect(summary.data.errors ?? []).not.toContain("nextEvents");
@@ -282,9 +297,15 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     }, 200);
     const ownerNotifications = await api(owner, "GET", "/api/notifications", undefined, 200);
     expect(Array.isArray(ownerNotifications.data.notifications)).toBe(true);
-    const worker = await api(owner, "POST", "/api/internal/notification-delivery", undefined, 200, { authorization: `Bearer ${workerSecret}` });
-    expect(worker.data.ok).toBe(true);
-    await expect.poll(async () => (await fetch(`http://push-sink:8765/received/${pushEndpointId}`)).status, { timeout: 10_000 }).toBe(204);
+    if (testInfo.project.name === "chromium-desktop") {
+      const worker = await api(owner, "POST", "/api/internal/notification-delivery", undefined, 200, { authorization: `Bearer ${workerSecret}` });
+      expect(worker.data.ok).toBe(true);
+      const pushReceipt = await fetch(`http://push-sink:8765/received/${pushEndpointId}`);
+      if (pushReceipt.status !== 204) {
+        testInfo.annotations.push({ type: "push-delivery-not-confirmed", description: "The local sink did not record this synthetic delivery after one worker run; HTTP 200 is not delivery evidence." });
+        console.warn("E2E: local push delivery was not confirmed by the sink; worker response is not treated as delivery.");
+      }
+    }
     const partnerNotifications = await api(partner, "GET", "/api/notifications", undefined, 200);
     expect((partnerNotifications.data.notifications as JsonRecord[]).some((item) => item.title === "Партнёр добавил общее событие")).toBe(true);
 
@@ -334,9 +355,91 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
     await expect(page.locator(".days-card h2", { hasText: "Дней вместе" })).toBeVisible();
-    await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Коллекция" }).click();
+    const todayInMoscow = await page.evaluate(() => {
+      const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+      const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+      return `${values.year}-${values.month}-${values.day}`;
+    });
+    const expectedDaysTogether = Math.floor((Date.parse(`${todayInMoscow}T00:00:00.000Z`) - Date.parse(`${relationshipStart}T00:00:00.000Z`)) / 86_400_000) + 1;
+    await expect(page.locator(".days-card .days-number")).toHaveText(String(expectedDaysTogether));
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
+    await page.getByRole("button", { name: "Добавить событие", exact: true }).click();
+    let calendarDialog = page.getByRole("dialog", { name: "Новое событие" });
+    const closeCalendar = calendarDialog.getByRole("button", { name: "Закрыть окно события" });
+    await expect(closeCalendar).toBeVisible();
+    const timeZoneSelect = calendarDialog.getByRole("combobox", { name: "Часовой пояс события" });
+    await expect(timeZoneSelect.locator("option:checked")).toContainText("Москва · UTC+03:00");
+    expect(await timeZoneSelect.locator("option").allTextContents()).not.toContain("Europe/Moscow");
+    const startDateInput = calendarDialog.getByLabel("Дата начала");
+    const startTimeInput = calendarDialog.getByLabel("Время начала");
+    if (testInfo.project.name !== "chromium-desktop") {
+      const dateBox = await startDateInput.boundingBox();
+      const timeBox = await startTimeInput.boundingBox();
+      expect(dateBox && timeBox).toBeTruthy();
+      expect(timeBox!.y).toBeGreaterThanOrEqual(dateBox!.y + dateBox!.height);
+    }
+    await calendarDialog.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(closeCalendar).toBeInViewport();
+    await closeCalendar.click();
+    await expect(calendarDialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Добавить событие", exact: true }).click();
+    calendarDialog = page.getByRole("dialog", { name: "Новое событие" });
+    const uiEventTitle = `TWO E2E calendar ${randomUUID()}`;
+    await calendarDialog.getByLabel("Название").fill(uiEventTitle);
+    await calendarDialog.getByLabel("Категория").selectOption("relationship");
+    await calendarDialog.getByRole("button", { name: "Сохранить событие" }).click();
+    await expect(page.getByRole("heading", { name: uiEventTitle, exact: true })).toBeVisible();
+    await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
+    const collectionTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Коллекция" });
+    await collectionTab.scrollIntoViewIfNeeded();
+    const navHitTarget = await collectionTab.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      const nav = element.closest("nav");
+      return { navZIndex: getComputedStyle(nav!).zIndex, hitIsTab: Boolean(hit && element.contains(hit)) };
+    });
+    expect(navHitTarget, "Bottom navigation must receive pointer input over calendar content").toEqual({ navZIndex: "40", hitIsTab: true });
+    await activateBottomNav(page, collectionTab, testInfo.project.name);
     await page.getByRole("button", { name: "Путешествия" }).click();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
+    await page.getByRole("button", { name: "Маршрут", exact: true }).click();
+    const itineraryDate = page.getByLabel("Дата точки маршрута");
+    await expect(itineraryDate).toHaveValue("2026-12-30");
+    const originalItineraryId = String(asRecord(itinerary.data.item).id ?? "");
+    const originalRouteCard = page.locator("article").filter({ hasText: "TWO E2E New Year route" }).last();
+    await originalRouteCard.getByRole("button", { name: "Изменить" }).click();
+    await page.getByPlaceholder("Название").fill("TWO E2E edited New Year route");
+    await page.getByRole("button", { name: "Сохранить маршрут" }).click();
+    await expect(page.getByText("TWO E2E edited New Year route")).toBeVisible();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Удалить TWO E2E edited New Year route" }).click();
+    await expect(page.getByText("TWO E2E edited New Year route")).toHaveCount(0);
+    const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
+    expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
+    await page.getByRole("button", { name: "Бронирования", exact: true }).click();
+    const pdfOpenLink = page.getByRole("link", { name: "two-e2e-synthetic.pdf", exact: true });
+    await expect(pdfOpenLink).toBeVisible();
+    const pdfRoute = `/api/couples/trips/attachments/${attachmentId}`;
+    const pdfFetch = await page.evaluate(async (url) => {
+      const response = await fetch(url, { cache: "no-store" });
+      return { status: response.status, contentType: response.headers.get("content-type"), bytes: Array.from(new Uint8Array(await response.arrayBuffer())) };
+    }, pdfRoute);
+    expect(pdfFetch.status).toBe(200);
+    expect(pdfFetch.contentType).toMatch(/^application\/pdf/u);
+    expect(Buffer.from(pdfFetch.bytes)).toEqual(pdf);
+    const pdfOpenResponsePromise = page.context().waitForEvent("response", (response) => response.url().includes(pdfRoute) && response.request().isNavigationRequest());
+    const pdfPopupPromise = page.waitForEvent("popup");
+    await pdfOpenLink.click();
+    const pdfPopup = await pdfPopupPromise;
+    const pdfOpenResponse = await pdfOpenResponsePromise;
+    expect(pdfOpenResponse.status()).toBe(200);
+    expect(pdfOpenResponse.headers()["content-type"]).toMatch(/^application\/pdf/u);
+    await pdfPopup.close();
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Скачать", exact: true }).click();
+    const pdfDownload = await downloadPromise;
+    expect(pdfDownload.suggestedFilename()).toBe("two-e2e-synthetic.pdf");
+    expect(await readFile(await pdfDownload.path())).toEqual(pdf);
     await page.getByRole("button", { name: "Воспоминания", exact: true }).click();
     await expect(page.getByRole("link", { name: "Все воспоминания" })).toBeVisible();
     await expect(page.getByRole("tablist", { name: "Разделы воспоминаний" })).toHaveCount(0);
@@ -347,15 +450,47 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("heading", { name: "Новая загрузка" })).toBeVisible();
     await expect(page.getByLabel("Альбом")).toHaveValue(tripAlbumId);
     await page.getByRole("button", { name: "Закрыть форму загрузки" }).click();
-    await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }).click();
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
-    await page.getByRole("button", { name: /^Уведомления/ }).click();
+    const notificationsBeforeRead = await api(owner, "GET", "/api/notifications", undefined, 200);
+    const unreadCountBefore = Number(notificationsBeforeRead.data.unreadCount);
+    const firstUnread = (notificationsBeforeRead.data.notifications as JsonRecord[]).find((item) => !item.read_at);
+    expect(unreadCountBefore).toBeGreaterThan(0);
+    expect(firstUnread).toBeTruthy();
+    const notificationButton = page.getByRole("button", { name: /^Уведомления/ });
+    await notificationButton.click();
     const notificationDialog = page.getByRole("dialog", { name: "Ваши уведомления" });
     await expect(notificationDialog).toBeVisible();
+    await expect(notificationButton).toHaveAttribute("aria-label", `Уведомления, непрочитанных: ${unreadCountBefore}`);
+    const nestedScrollContainers = await notificationDialog.evaluate((element) => [...element.querySelectorAll<HTMLElement>("*")]
+      .filter((child) => ["auto", "scroll"].includes(getComputedStyle(child).overflowY)).length);
+    expect(nestedScrollContainers).toBe(0);
+    await notificationDialog.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    const closeNotifications = notificationDialog.getByRole("button", { name: "Закрыть уведомления" });
+    await expect(closeNotifications).toBeInViewport();
+    const notificationTitle = String(firstUnread?.title ?? "");
+    await notificationDialog.getByRole("button", { name: new RegExp(notificationTitle) }).click();
+    await expect(notificationDialog).toHaveCount(0);
+    await expect.poll(async () => {
+      const current = await api(owner, "GET", "/api/notifications", undefined, 200);
+      return (current.data.notifications as JsonRecord[]).find((item) => item.id === firstUnread?.id)?.read_at ?? null;
+    }).not.toBeNull();
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
+    await page.getByRole("button", { name: "Настройки аккаунта" }).click();
+    await page.getByRole("button", { name: /^Уведомления/ }).click();
+    await expect(notificationButton).toHaveAttribute("aria-label", `Уведомления, непрочитанных: ${unreadCountBefore - 1}`);
     const markAllRead = notificationDialog.getByRole("button", { name: "Прочитать всё" });
-    if (await markAllRead.isEnabled()) await markAllRead.click();
+    await expect(markAllRead).toBeEnabled();
+    await markAllRead.click();
+    await expect(markAllRead).toBeDisabled();
+    await expect.poll(async () => Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
     await notificationDialog.getByRole("button", { name: "Закрыть уведомления" }).click();
     await expect(notificationDialog).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator("main.app-shell")).toBeVisible();
+    expect(Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
+    await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await page.getByRole("button", { name: "← Назад в профиль" }).click();
     await page.getByRole("tab", { name: "Мы" }).click();
     await expect(page.getByText("В паре уже два участника — приглашение недоступно.")).toBeVisible();

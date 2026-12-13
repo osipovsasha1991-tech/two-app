@@ -108,12 +108,17 @@ test("home summary isolates section failures and exposes explicit section diagno
 
 test("home relationship counter uses the profile relationship date and falls back to couple creation", () => {
   assert.match(summaryApi, /kind='relationship_start' AND show_on_home=TRUE/u);
-  assert.match(summaryApi, /daysTogether: daysInclusive\(startDate, todayDate\), daysFromRelationshipStart: true/u);
-  assert.match(summaryApi, /createdDate \? daysInclusive\(createdDate, todayDate\) : null, daysFromRelationshipStart: false/u);
+  assert.match(summaryApi, /dateInTimeZone\(now, timeZone\)/u);
+  assert.match(summaryApi, /daysTogether: daysInclusive\(startDate, todayDate\), daysInTwo, daysFromRelationshipStart: true/u);
+  assert.match(summaryApi, /daysTogether: daysInTwo, daysInTwo, daysFromRelationshipStart: false/u);
+  assert.match(summaryApi, /relationshipStartDate: relationship\.startDate/u);
   assert.match(summaryApi, /return Math\.max\(1, Math\.floor\(\(today - start\) \/ 86400000\) \+ 1\)/u);
   assert.match(home, /homeSummary\.daysTogether \?\? "—"/u);
   assert.match(home, /homeSummary\?\.daysFromRelationshipStart \? "Дней вместе" : "Дней в TWO"/u);
   assert.match(home, /russianDuration\(homeSummary\.relationshipDuration\)/u);
+  assert.match(home, /X-Two-Time-Zone/u);
+  assert.match(home, /homeSummary\.daysInTwo/u);
+  assert.match(home, /russianDayCount\(/u);
   assert.match(home, /Не удалось обновить счётчик\.[\s\S]*retryHomeSummary/u);
 });
 

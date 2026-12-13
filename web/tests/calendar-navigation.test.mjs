@@ -4,6 +4,9 @@ import test from "node:test";
 import {
   CALENDAR_MAX_YEAR,
   CALENDAR_MIN_YEAR,
+  calendarCategoryLabel,
+  calendarTimeZoneLabel,
+  calendarTimeZoneOptions,
   getCalendarGridDays,
   selectCalendarMonth,
   selectCalendarYear,
@@ -62,4 +65,19 @@ test("calendar UI has independent selected month and year dropdowns plus working
   assert.match(calendarUi, /onClick=\{goToday\}[^>]*>Сегодня/u);
   assert.match(calendarUi, /onClick=\{\(\) => selectDay\(day\)\}/u);
   assert.match(calendarUi, /setEvents\(expandCalendarEvents\(result\.events as CalendarEvent\[\], from, to\)\)/u);
+});
+
+test("calendar labels internal categories in Russian and shows friendly time zones while storing IANA values", () => {
+  assert.equal(calendarCategoryLabel("RELATIONSHIP"), "Отношения");
+  assert.equal(calendarCategoryLabel("DATE"), "Свидание");
+  assert.equal(calendarCategoryLabel("relationship_start"), "Памятная дата");
+  assert.equal(calendarCategoryLabel("unknown_internal_value"), "Событие");
+  assert.equal(calendarTimeZoneLabel("Europe/Moscow", "2026-12-13"), "Москва · UTC+03:00");
+  const options = calendarTimeZoneOptions("Europe/Moscow", "2026-12-13");
+  assert.ok(options.some((item) => item.value === "Europe/Moscow" && item.label === "Москва · UTC+03:00"));
+  assert.ok(options.every((item) => !item.label.includes("Europe/Moscow") && !item.label.includes("/")));
+  assert.match(calendarUi, /calendarCategoryLabel\(event\.category\)/u);
+  assert.match(calendarUi, /calendarTimeZoneOptions\(timeZone, new Date\(`\$\{eventDate\}T12:00:00\.000Z`\)\)/u);
+  assert.match(calendarUi, /stickyHeader showCloseButton closeButtonLabel="Закрыть окно события"/u);
+  assert.doesNotMatch(calendarUi, /Укажите зону IANA/u);
 });

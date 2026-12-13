@@ -64,6 +64,60 @@ export function isValidIanaTimeZone(value) {
   catch { return false; }
 }
 
+const CALENDAR_CATEGORY_LABELS = Object.freeze({
+  relationship: "Отношения", relationship_start: "Памятная дата", anniversary: "Годовщина",
+  date: "Свидание", birthday: "День рождения", holiday: "Праздник", trip: "Путешествие",
+  travel: "Путешествие", family: "Семья", task: "Дела", shopping: "Покупки", other: "Событие",
+  first_kiss: "Памятная дата", first_sex: "Памятная дата", wedding: "Годовщина",
+});
+
+export function calendarCategoryLabel(value) {
+  if (typeof value !== "string") return "Событие";
+  return CALENDAR_CATEGORY_LABELS[value.trim().toLowerCase()] ?? "Событие";
+}
+
+const CALENDAR_TIME_ZONES = [
+  "UTC", "Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Omsk",
+  "Asia/Krasnoyarsk", "Asia/Irkutsk", "Asia/Yakutsk", "Asia/Vladivostok", "Asia/Magadan", "Asia/Kamchatka",
+  "Europe/London", "Europe/Paris", "Europe/Istanbul", "Asia/Dubai", "Asia/Tbilisi", "Asia/Almaty", "Asia/Tokyo",
+  "America/New_York", "America/Los_Angeles",
+];
+
+const CALENDAR_TIME_ZONE_CITIES = Object.freeze({
+  UTC: "Всемирное время", "Europe/Kaliningrad": "Калининград", "Europe/Moscow": "Москва",
+  "Europe/Samara": "Самара", "Asia/Yekaterinburg": "Екатеринбург", "Asia/Omsk": "Омск",
+  "Asia/Krasnoyarsk": "Красноярск", "Asia/Irkutsk": "Иркутск", "Asia/Yakutsk": "Якутск",
+  "Asia/Vladivostok": "Владивосток", "Asia/Magadan": "Магадан", "Asia/Kamchatka": "Камчатка",
+  "Europe/London": "Лондон", "Europe/Paris": "Париж", "Europe/Istanbul": "Стамбул",
+  "Asia/Dubai": "Дубай", "Asia/Tbilisi": "Тбилиси", "Asia/Almaty": "Алматы", "Asia/Tokyo": "Токио",
+  "America/New_York": "Нью-Йорк", "America/Los_Angeles": "Лос-Анджелес",
+});
+
+function timeZoneReferenceDate(value) {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value;
+  if (typeof value === "string" && DATE_ONLY.test(value)) return new Date(`${value}T12:00:00.000Z`);
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : new Date();
+}
+
+/** Human-friendly city and offset; the IANA identifier remains the stored value. */
+export function calendarTimeZoneLabel(timeZone, date = new Date()) {
+  const zone = isValidIanaTimeZone(timeZone) ? timeZone : "UTC";
+  const instant = timeZoneReferenceDate(date);
+  const city = CALENDAR_TIME_ZONE_CITIES[zone]
+    ?? new Intl.DateTimeFormat("ru-RU", { timeZone: zone, timeZoneName: "longGeneric" }).formatToParts(instant).find((part) => part.type === "timeZoneName")?.value
+    ?? "Местное время";
+  const rawOffset = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" }).formatToParts(instant).find((part) => part.type === "timeZoneName")?.value ?? "GMT";
+  const offset = rawOffset === "GMT" ? "UTC+00:00" : rawOffset.replace(/^GMT/u, "UTC");
+  return `${city} · ${offset}`;
+}
+
+export function calendarTimeZoneOptions(currentZone, date = new Date()) {
+  const zones = [...CALENDAR_TIME_ZONES];
+  if (isValidIanaTimeZone(currentZone) && !zones.includes(currentZone)) zones.unshift(currentZone);
+  return zones.map((value) => ({ value, label: calendarTimeZoneLabel(value, date) }));
+}
+
 function zonedParts(date, timeZone) {
   const parts = new Intl.DateTimeFormat("en-US-u-nu-latn", {
     timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",

@@ -85,3 +85,10 @@ export function deferDuringQuietHours(instantValue, settings) {
 export function normalizeTimeZone(value, fallback = "UTC") {
   return isValidTimeZone(value) ? value : fallback;
 }
+
+/** Return the user's current calendar date without converting it through UTC. */
+export function dateInTimeZone(value, timeZone) {
+  const instant = new Date(value);
+  if (!Number.isFinite(instant.getTime())) return null;
+  return localParts(instant, normalizeTimeZone(timeZone)).date;
+}

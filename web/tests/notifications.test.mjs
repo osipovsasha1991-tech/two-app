@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { buildNotificationCandidates, normalizeNotificationSettings } from "../src/lib/notification-core.mjs";
+import { buildNotificationCandidates, formatNotificationBody, normalizeNotificationSettings } from "../src/lib/notification-core.mjs";
 
 const migration = await readFile(new URL("../database/migrations/2026120911_notifications.sql", import.meta.url), "utf8");
 const pushMigration = await readFile(new URL("../database/migrations/2026120918_notification_web_push.sql", import.meta.url), "utf8");
@@ -68,6 +68,29 @@ test("candidate generation is bounded, validates dates, and uses stable deduplic
   });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].dedupeKey, "calendar:event-1:2026-12-11");
+});
+
+test("relative notification dates use the user's local calendar day instead of UTC", () => {
+  const now = new Date("2026-12-12T21:15:00.000Z"); // 00:15 on Dec 13 in Moscow
+  const date = (day) => ({ id: `00000000-0000-4000-8000-${String(day).padStart(12, "0")}`, title: `Date ${day}`, category: "date", occurrenceStart: `2026-12-${String(day).padStart(2, "0")}T12:00:00.000Z`, timeZone: "Europe/Moscow", reminders: [] });
+  const rows = buildNotificationCandidates({
+    now,
+    settings: { timeZone: "Europe/Moscow" },
+    events: [date(13), date(14), date(20)],
+  });
+  assert.equal(rows.find((item) => item.targetDate === "2026-12-13")?.body, "Сегодня");
+  assert.equal(rows.find((item) => item.targetDate === "2026-12-14")?.body, "Завтра");
+  assert.equal(rows.find((item) => item.targetDate === "2026-12-20")?.body, "Через 7 дн.");
+  assert.equal(formatNotificationBody("Завтра", "2026-12-13", "Europe/Moscow", now), "Сегодня");
+  assert.equal(formatNotificationBody("Через 2 дн.", "2026-12-14", "Europe/Moscow", now), "Завтра");
+  assert.equal(formatNotificationBody("Через 8 дн.", "2026-12-20", "Europe/Moscow", now), "Через 7 дн.");
+  assert.equal(formatNotificationBody("Срок задачи · Через 2 дн.", "2026-12-14", "Europe/Moscow", now), "Срок задачи · Завтра");
+});
+
+test("relative notification labels handle past dates and recalculate after local midnight", () => {
+  assert.equal(formatNotificationBody("Сегодня", "2026-12-13", "Europe/Moscow", "2026-12-13T21:30:00.000Z"), "Вчера");
+  assert.equal(formatNotificationBody("Вчера", "2026-12-12", "Europe/Moscow", "2026-12-15T00:30:00.000Z"), "Прошло 3 дн.");
+  assert.equal(formatNotificationBody("Завтра", "2026-12-14", "Europe/Moscow", "2026-12-13T21:01:00.000Z"), "Сегодня");
 });
 
 test("recent shared partner actions create private generic inbox items without exposing record contents", () => {
@@ -150,5 +173,9 @@ test("API keeps notification responses private and only updates rows through own
   assert.match(ui, /Системные уведомления/u);
   assert.match(ui, /Notification\.requestPermission\(\)/u);
   assert.match(ui, /formatTripDate\(item\.target_date, "short"\)/u);
-  assert.match(ui, /aria-label="Закрыть уведомления"/u);
+  assert.match(ui, /closeButtonLabel="Закрыть уведомления"/u);
+  assert.match(ui, /stickyHeader showCloseButton/u);
+  assert.match(ui, /formatNotificationBody\(item\.body, item\.target_date, settings\.timeZone/u);
+  assert.doesNotMatch(ui, /max-h-\[72dvh\].*overflow-y-auto/u);
+  assert.match(ui, /Прочитать всё/u);
 });

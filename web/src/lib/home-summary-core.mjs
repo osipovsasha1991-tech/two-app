@@ -75,3 +75,11 @@ export function russianDuration(duration) {
   const parts = units.filter(([value]) => value > 0).map(([value, forms]) => `${value} ${plural(value, forms)}`);
   return parts.join(" ") || "меньше дня";
 }
+
+export function russianDayCount(value) {
+  if (!Number.isSafeInteger(value) || value < 0) return "—";
+  const lastTwo = value % 100;
+  const last = value % 10;
+  const noun = lastTwo >= 11 && lastTwo <= 14 ? "дней" : last === 1 ? "день" : last >= 2 && last <= 4 ? "дня" : "дней";
+  return `${value} ${noun}`;
+}

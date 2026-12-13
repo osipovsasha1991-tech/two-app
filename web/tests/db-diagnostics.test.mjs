@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { safeDatabaseDiagnostic } from "../src/lib/db-diagnostics-core.mjs";
-import { collectHomeSections, relationshipDuration, russianDuration } from "../src/lib/home-summary-core.mjs";
+import { collectHomeSections, relationshipDuration, russianDayCount, russianDuration } from "../src/lib/home-summary-core.mjs";
 
 const requestId = "d3e95a2b-76c6-4a65-9234-ab75bc2efc31";
 
@@ -77,4 +77,14 @@ test("relationship duration handles month boundaries and leap-day anniversaries"
   assert.deepEqual(relationshipDuration("2024-01-31", "2024-03-01"), { years: 0, months: 1, days: 1 });
   assert.equal(relationshipDuration("2026-01-02", "2026-01-01"), null);
   assert.equal(russianDuration({ years: 2, months: 1, days: 3 }), "2 года 1 месяц 3 дня");
+});
+
+test("Russian day counters use correct singular and plural forms", () => {
+  assert.equal(russianDayCount(1), "1 день");
+  assert.equal(russianDayCount(2), "2 дня");
+  assert.equal(russianDayCount(5), "5 дней");
+  assert.equal(russianDayCount(21), "21 день");
+  assert.equal(russianDayCount(22), "22 дня");
+  assert.equal(russianDayCount(111), "111 дней");
+  assert.equal(russianDayCount(-1), "—");
 });

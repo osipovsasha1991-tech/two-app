@@ -184,6 +184,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
   padding-bottom: calc(76px + env(safe-area-inset-bottom));
   background: var(--ivory);
   position: relative;
+  pointer-events: none;
 }
 
 .topbar {
@@ -219,7 +220,12 @@ a:focus-visible:not([data-button-variant="primary"]) {
 }
 
 .content {
+  pointer-events: none;
   padding: 16px var(--page-gutter) 24px;
+}
+
+.content :is(button, a, input, select, textarea, summary, [role="button"], [role="dialog"], [aria-modal="true"], .two-dialog-backdrop, [tabindex]:not([tabindex="-1"])) {
+  pointer-events: auto;
 }
 
 .welcome {
@@ -356,7 +362,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
 
 .bottom-nav {
   position: fixed;
-  z-index: 10;
+  z-index: 40;
   bottom: 0;
   left: 0;
   right: 0;
@@ -371,6 +377,12 @@ a:focus-visible:not([data-button-variant="primary"]) {
   border-top: 1px solid var(--line);
   background: rgba(255, 254, 250, 0.97);
   backdrop-filter: blur(14px);
+  pointer-events: none;
+}
+
+.app-shell :is(button, a, input, select, textarea, summary, [role="button"], [role="dialog"], [aria-modal="true"], .two-dialog-backdrop, [tabindex]:not([tabindex="-1"])),
+.bottom-nav button {
+  pointer-events: auto;
 }
 
 .nav-item {

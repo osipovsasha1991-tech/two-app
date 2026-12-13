@@ -15,7 +15,7 @@ import NotificationCenter from "@/app/space/notification-center";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
-import { russianDuration } from "@/lib/home-summary-core.mjs";
+import { russianDayCount, russianDuration } from "@/lib/home-summary-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 
 const tabs = [
@@ -43,8 +43,10 @@ type CoupleData = {
 type HomeSummary = {
   couple: { id: string; name: string; role: string; coverPhotoUrl: string | null } | null;
   daysTogether?: number | null;
+  daysInTwo?: number | null;
   daysFromRelationshipStart?: boolean;
   relationshipDuration?: { years: number; months: number; days: number } | null;
+  relationshipStartDate?: string | null;
   nextEvents?: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
   nextTrip?: { id: string; tripId: string; calendarEventId: string | null; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
   nextTasks?: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
@@ -62,7 +64,6 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState("home");
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
-  const [daysTogether, setDaysTogether] = useState<number | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
@@ -467,21 +468,12 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!couple?.created_at) return;
-    const now = new Date();
-    const created = new Date(couple.created_at);
-    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    const startDay = Date.UTC(created.getFullYear(), created.getMonth(), created.getDate());
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDaysTogether(Math.max(1, Math.floor((today - startDay) / 86400000) + 1));
-  }, [couple]);
-
-  useEffect(() => {
     if (checkingAuth) return;
     let active = true;
     const refresh = async () => {
       try {
-        const response = await fetch("/api/home/summary", { cache: "no-store" });
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        const response = await fetch("/api/home/summary", { cache: "no-store", headers: { "X-Two-Time-Zone": timeZone } });
         const result = await response.json();
         if (!response.ok) throw new Error("home_summary_unavailable");
         if (active) {
@@ -536,7 +528,8 @@ export default function Home() {
                   <p className="eyebrow light">ВАША ИСТОРИЯ</p>
                   <div className="days-number">{homeSummary && Object.hasOwn(homeSummary, "daysTogether") ? homeSummary.daysTogether ?? "—" : "—"}</div>
                   <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
-                  <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С даты начала отношений${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
+                  <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
+                  {homeSummary?.daysFromRelationshipStart && homeSummary.daysInTwo !== null && homeSummary.daysInTwo !== undefined && <p className="mt-1 text-xs text-white/75">Пространству TWO — {russianDayCount(homeSummary.daysInTwo)}</p>}
                   {homeSummary?.errors?.includes("relationship") && <button type="button" onClick={retryHomeSummary} className="mt-2 text-sm text-white underline">Повторить</button>}
                   <div className="card-decoration">TWO</div>
                 </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
@@ -659,7 +652,8 @@ export default function Home() {
                   <div className="member-profile-grid" aria-label="Участники пары">{members.map((member) => <article className="member-profile" key={member.user_id}>{member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}<h2>{member.display_name || "Участник TWO"}</h2><p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p></article>)}</div>
                   <div className="couple-names"><h2>{coupleNames || couple.name}</h2><p>{couple.name}</p></div>
                   {couple.role === "owner" && <form onSubmit={handleCoupleNameChange} className="grid gap-2 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><label className="grid gap-1 text-sm">Название пространства<input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><button data-button-variant="primary" disabled={savingCoupleName} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем…" : "Сохранить название"}</button>{coupleNameMessage && <p role="status" className="text-sm text-[var(--forest)]">{coupleNameMessage}</p>}</form>}
-                  <div className="couple-counter"><p className="eyebrow light">КАЖДЫЙ ДЕНЬ — ВАШ</p><div className="couple-number">{daysTogether ?? "—"}</div><h3>дней в TWO</h3><p>С {coupleCreatedDate}</p></div>
+                  <div className="couple-counter"><p className="eyebrow light">{homeSummary?.daysFromRelationshipStart ? "ВАШЕ ВРЕМЯ ВМЕСТЕ" : "КАЖДЫЙ ДЕНЬ — ВАШ"}</p><div className="couple-number">{russianDayCount(homeSummary?.daysFromRelationshipStart ? homeSummary.daysTogether ?? -1 : homeSummary?.daysInTwo ?? -1)}</div><h3>{homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h3><p>{homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p></div>
+                  {homeSummary?.daysFromRelationshipStart && <div className="couple-counter"><p className="eyebrow light">ВРЕМЯ В TWO</p><div className="couple-number">{russianDayCount(homeSummary.daysInTwo ?? -1)}</div><h3>своё пространство</h3><p>Создано {coupleCreatedDate}</p></div>}
                   <ProfilePanels hasCouple gender={profileGender} initialTab="shared" showTabs={false} />
                   {couple.role === "owner" && (members.length < 2 ? <InvitePanel /> : <p className="rounded-xl bg-[var(--ivory)] p-4 text-sm text-[var(--muted)]">В паре уже два участника — приглашение недоступно.</p>)}
                   <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[var(--color-error)] px-4 py-3 text-sm text-[var(--color-error)] disabled:opacity-60">Выйти из пары</button>{leaveMessage && <p role="alert" className="mt-3 text-sm text-[var(--color-error)]">{leaveMessage}</p>}</section>

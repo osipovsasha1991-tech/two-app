@@ -1,5 +1,5 @@
 import { isValidDateOnly } from "./calendar-core.mjs";
-import { isValidTimeZone } from "./notification-time-core.mjs";
+import { dateInTimeZone, isValidTimeZone } from "./notification-time-core.mjs";
 
 const DAY = 86400000;
 const KINDS = new Set(["event", "birthday", "anniversary", "trip", "task"]);
@@ -26,7 +26,30 @@ function dateLabel(date, today) {
   if (days === 0) return "Сегодня";
   if (days === 1) return "Завтра";
   if (days > 1) return `Через ${days} дн.`;
-  return "Скоро";
+  if (days === -1) return "Вчера";
+  return `Прошло ${Math.abs(days)} дн.`;
+}
+
+function addCalendarDays(date, days) {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * DAY).toISOString().slice(0, 10);
+}
+
+function eventDateOnly(event, fallbackTimeZone) {
+  if (event.allDay === true || typeof event.occurrenceStart === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(event.occurrenceStart)) {
+    return dateOnly(event.occurrenceStart);
+  }
+  return dateInTimeZone(event.occurrenceStart, event.timeZone || fallbackTimeZone);
+}
+
+/** Format the date-relative part at read time so a stored inbox row never goes stale. */
+export function formatNotificationBody(body, targetDate, timeZone = "UTC", now = new Date()) {
+  const date = dateOnly(targetDate);
+  if (!date) return typeof body === "string" ? body : "";
+  const today = dateInTimeZone(now, timeZone) ?? new Date(now).toISOString().slice(0, 10);
+  const prefix = typeof body === "string" && body.startsWith("Путешествие ·") ? "Путешествие"
+    : typeof body === "string" && body.startsWith("Срок задачи ·") ? "Срок задачи" : "";
+  const label = dateLabel(date, today);
+  return prefix ? `${prefix} · ${label}` : label;
 }
 
 function candidate({ key, kind, title, body, date, calendarEventId = null, entryId = null }) {
@@ -49,13 +72,14 @@ function candidate({ key, kind, title, body, date, calendarEventId = null, entry
 export function buildNotificationCandidates({ events = [], automaticEvents = [], entries = [], partnerActivities = [], now = new Date(), settings = {} }) {
   const instant = new Date(now);
   if (!Number.isFinite(instant.getTime())) return [];
-  const today = instant.toISOString().slice(0, 10);
-  const limit = new Date(Date.parse(`${today}T00:00:00.000Z`) + 31 * DAY).toISOString().slice(0, 10);
+  const timeZone = isValidTimeZone(settings.timeZone) ? settings.timeZone : "UTC";
+  const today = dateInTimeZone(instant, timeZone) ?? instant.toISOString().slice(0, 10);
+  const limit = addCalendarDays(today, 31);
   const output = new Map();
 
   for (const event of events) {
     if (event.automatic === true) continue;
-    const date = dateOnly(event.occurrenceStart);
+    const date = eventDateOnly(event, timeZone);
     if (!date || date < today || date > limit) continue;
     const category = String(event.category || "").toLowerCase();
     const kind = ["trip", "travel", "holiday"].includes(category) ? "trip"

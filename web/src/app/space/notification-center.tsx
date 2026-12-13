@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import AppDialog from "@/components/app-dialog";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
+import { formatNotificationBody } from "@/lib/notification-core.mjs";
 
 type Settings = {
   eventsEnabled: boolean;
@@ -47,6 +48,7 @@ export default function NotificationCenter() {
   const [pushAvailable, setPushAvailable] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
+  const [relativeNow, setRelativeNow] = useState(() => new Date());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -81,6 +83,18 @@ export default function NotificationCenter() {
   // The fetch synchronizes the unread badge with server state; it is not derived from local props.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); void loadPushConfig(); }, [load, loadPushConfig]);
+
+  useEffect(() => {
+    const refresh = () => setRelativeNow(new Date());
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   async function send(action: string, extra: Record<string, unknown> = {}) {
     const response = await fetch("/api/notifications", {
@@ -211,15 +225,15 @@ export default function NotificationCenter() {
   }
 
   return <>
-    <button type="button" onClick={() => setOpen(true)} aria-label={unreadCount ? `Уведомления, непрочитанных: ${unreadCount}` : "Уведомления"}
+    <button type="button" onClick={() => { setOpen(true); void load(); }} aria-label={unreadCount ? `Уведомления, непрочитанных: ${unreadCount}` : "Уведомления"}
       className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-xl text-[var(--ink)] shadow-sm transition hover:border-[var(--gold)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
       <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></svg>
       {unreadCount > 0 && <span aria-hidden="true" className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--forest)] px-1 text-[10px] font-semibold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}
     </button>
-    {open && <AppDialog title="Ваши уведомления" description="Важное о датах, путешествиях и общих делах." onClose={() => setOpen(false)}>
-      <div className="grid max-h-[72dvh] gap-5 overflow-y-auto pr-1">
+    {open && <AppDialog title="Ваши уведомления" description="Важное о датах, путешествиях и общих делах." onClose={() => setOpen(false)} stickyHeader showCloseButton closeButtonLabel="Закрыть уведомления">
+      <div className="grid gap-4 pr-1">
         <section aria-label="Настройки уведомлений" className="rounded-2xl bg-[var(--ivory)] p-4">
-          <div className="flex items-center justify-between gap-3"><h3 className="font-serif text-lg">Напоминать о</h3><div className="flex items-center gap-3"><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button><button type="button" onClick={() => setOpen(false)} aria-label="Закрыть уведомления" className="flex size-9 items-center justify-center rounded-full border border-[var(--line)] text-lg text-[var(--muted)] hover:bg-white">×</button></div></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
           <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
           <div className="mt-4 border-t border-[var(--line)] pt-3">
             <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>
@@ -237,15 +251,18 @@ export default function NotificationCenter() {
           </div>
         </section>
         {message && <p role="status" className="text-sm text-[var(--color-error)]">{message}</p>}
+        <section aria-label="Уведомления" className="grid gap-3 border-t border-[var(--line)] pt-4">
+        <h3 className="font-serif text-lg">Последние уведомления</h3>
         {loading ? <p className="py-4 text-sm text-[var(--muted)]">Загружаем…</p> : items.length ? <ul className="grid gap-2" aria-label="Список уведомлений">
           {items.map((item) => <li key={item.id}>
             <article className={`rounded-2xl border p-4 ${item.read_at ? "border-[var(--line)] bg-[var(--paper)]" : "border-[var(--gold)]/50 bg-[var(--ivory)]"}`}>
               <button type="button" onClick={() => { if (!item.read_at) void markRead(item.id); openTarget(item); }} className="block w-full text-left">
-                <span className="flex items-start gap-2"><span aria-hidden="true" className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.read_at ? "bg-transparent" : "bg-[var(--gold)]"}`} /><span className="min-w-0"><span className="block break-words text-sm font-medium text-[var(--ink)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--muted)]">{item.body}{item.target_date ? ` · ${formatTripDate(item.target_date, "short")}` : ""}</span></span></span>
+                <span className="flex items-start gap-2"><span aria-hidden="true" className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.read_at ? "bg-transparent" : "bg-[var(--gold)]"}`} /><span className="min-w-0"><span className="block break-words text-sm font-medium text-[var(--ink)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--muted)]">{formatNotificationBody(item.body, item.target_date, settings.timeZone, relativeNow)}{item.target_date ? ` · ${formatTripDate(item.target_date, "short")}` : ""}</span></span></span>
               </button>
             </article>
           </li>)}
         </ul> : <div className="rounded-2xl border border-dashed border-[var(--line)] px-5 py-8 text-center"><p className="font-serif text-lg">Пока всё спокойно</p><p className="mt-2 text-sm text-[var(--muted)]">Ближайшие напоминания появятся здесь.</p></div>}
+        </section>
         <p className="text-xs leading-5 text-[var(--muted)]">Системные уведомления отправляются только после вашего согласия и содержат нейтральный текст без личных подробностей. Доступность зависит от настроек сервера и браузера.</p>
       </div>
     </AppDialog>}

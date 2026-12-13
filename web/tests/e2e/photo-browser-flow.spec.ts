@@ -211,7 +211,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     const privateDenied = await partner.request.get(`${appOrigin}/api/couples/photos/${privateId}`);
     expect(privateDenied.status()).toBe(404);
 
-    const failingThumbnail = `**/api/couples/photos/${sharedIds[0]}?variant=thumbnail*`;
+    const failingThumbnail = (url: URL) => url.pathname === `/api/couples/photos/${sharedIds[0]}` && url.searchParams.get("variant") === "thumbnail";
     expectedPhotoFailurePath = `/api/couples/photos/${sharedIds[0]}`;
     await page.route(failingThumbnail, async (route) => {
       intentionallyAbortedStorageRequests.add(route.request());
@@ -219,6 +219,10 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     });
     await page.goto(`${appOrigin}/space`);
     await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
+    const failingPhotoCard = page.locator("article").filter({ hasText: "two-photo-jpeg.jpg" }).first();
+    await expect(failingPhotoCard).toBeVisible();
+    await failingPhotoCard.scrollIntoViewIfNeeded();
+    await expect.poll(() => intentionalPhotoFailureCount).toBe(1);
     const retry = page.getByRole("button", { name: "Повторить загрузку: two-photo-jpeg.jpg" });
     await expect(retry).toBeVisible();
     await retry.scrollIntoViewIfNeeded();

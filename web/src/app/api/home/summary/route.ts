@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue } from "@/lib/calendar-core.mjs";
 import { collectHomeSections, relationshipDuration } from "@/lib/home-summary-core.mjs";
+import { dateInTimeZone, normalizeTimeZone } from "@/lib/notification-time-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
 export const dynamic = "force-dynamic";
@@ -25,13 +26,19 @@ function dateOnly(value: unknown): string | null {
   return null;
 }
 
+function dateAtTimeZone(value: unknown, timeZone: string): string | null {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)) return value;
+  if (value instanceof Date || typeof value === "string") return dateInTimeZone(value, timeZone) ?? dateOnly(value);
+  return null;
+}
+
 function daysInclusive(startDate: string, todayDate: string) {
   const start = new Date(`${startDate}T00:00:00.000Z`).getTime();
   const today = new Date(`${todayDate}T00:00:00.000Z`).getTime();
   return Math.max(1, Math.floor((today - start) / 86400000) + 1);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const requestId = randomUUID();
   let failureStage = "authenticate";
   try {
@@ -43,7 +50,11 @@ export async function GET() {
     const membership = await queryAtStage("load_couple", `SELECT c.id, c.name, c.created_at, c.cover_photo_id, cm.role FROM couple_members cm
       JOIN couples c ON c.id=cm.couple_id WHERE cm.user_id=$1 LIMIT 1`, [user.id]);
     const couple = membership.rows[0] ?? null;
+    const timeZone = normalizeTimeZone(request.headers.get("x-two-time-zone"));
     const now = new Date();
+    const todayDate = dateInTimeZone(now, timeZone) ?? now.toISOString().slice(0, 10);
+    const createdDate = dateAtTimeZone(couple?.created_at, timeZone);
+    const daysInTwo = createdDate ? daysInclusive(createdDate, todayDate) : null;
     const rangeEnd = new Date(now.getTime() + 120 * 86400000);
     const sections = await collectHomeSections({
       nextEvents: async () => {
@@ -87,12 +98,10 @@ export async function GET() {
         const result = await queryAtStage("load_relationship_dates", `SELECT event_date FROM relationship_dates
           WHERE kind='relationship_start' AND show_on_home=TRUE ORDER BY event_date LIMIT 1`);
         const startDate = normalizeDateOnlyValue(result.rows[0]?.event_date);
-        const todayDate = now.toISOString().slice(0, 10);
         if (startDate) {
-          return { daysTogether: daysInclusive(startDate, todayDate), daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate) };
+          return { daysTogether: daysInclusive(startDate, todayDate), daysInTwo, daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate), startDate };
         }
-        const createdDate = dateOnly(couple?.created_at);
-        return { daysTogether: createdDate ? daysInclusive(createdDate, todayDate) : null, daysFromRelationshipStart: false, duration: null };
+        return { daysTogether: daysInTwo, daysInTwo, daysFromRelationshipStart: false, duration: null, startDate: null };
       },
       nextTrip: async () => {
         const result = await queryAtStage("load_trips", `SELECT t.id AS "tripId", t.title, t.starts_on, t.ends_on, e.id AS "calendarEventId"
@@ -103,7 +112,6 @@ export async function GET() {
         if (!trip) return null;
         const startsOn = normalizeDateOnlyValue(trip.starts_on);
         if (!startsOn) return null;
-        const todayDate = now.toISOString().slice(0, 10);
         const daysUntil = Math.max(0, Math.ceil((new Date(`${startsOn}T00:00:00.000Z`).getTime() - new Date(`${todayDate}T00:00:00.000Z`).getTime()) / 86400000));
         return { id: trip.calendarEventId ?? trip.tripId, tripId: trip.tripId, calendarEventId: trip.calendarEventId ?? null,
           title: trip.title, startsAt: `${startsOn}T00:00:00.000Z`, allDay: true, category: "trip", daysUntil };
@@ -135,13 +143,13 @@ export async function GET() {
     });
 
     const data = sections.data as Record<string, unknown>;
-    const relationship = data.relationship as { daysTogether: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null } | undefined;
+    const relationship = data.relationship as { daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
     return NextResponse.json({
       couple: couple ? {
         id: couple.id, name: couple.name, role: couple.role,
         coverPhotoUrl: couple.cover_photo_id ? `/api/couples/photos/${couple.cover_photo_id}` : null,
       } : null,
-      ...(relationship ? { daysTogether: relationship.daysTogether, daysFromRelationshipStart: relationship.daysFromRelationshipStart, relationshipDuration: relationship.duration } : {}),
+      ...(relationship ? { daysTogether: relationship.daysTogether, daysInTwo: relationship.daysInTwo, daysFromRelationshipStart: relationship.daysFromRelationshipStart, relationshipDuration: relationship.duration, relationshipStartDate: relationship.startDate } : {}),
       ...(Object.hasOwn(data, "nextEvents") ? { nextEvents: data.nextEvents } : {}),
       ...(Object.hasOwn(data, "nextTrip") ? { nextTrip: data.nextTrip } : {}),
       ...(Object.hasOwn(data, "nextTasks") ? { nextTasks: data.nextTasks } : {}),

@@ -27,4 +27,6 @@ export function buildNotificationCandidates(input: {
   settings?: Partial<NotificationSettings>;
 }): NotificationCandidate[];
 
+export function formatNotificationBody(body: string, targetDate: string | null, timeZone?: string, now?: Date | string): string;
+
 export function normalizeNotificationSettings(input: unknown): NotificationSettings | null;

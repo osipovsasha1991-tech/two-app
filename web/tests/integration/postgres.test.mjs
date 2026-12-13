@@ -93,7 +93,9 @@ async function joinUsingInvite(pool, userId, inviteHash) {
     await client.query("COMMIT");
     return true;
   } catch (error) {
-    try { await client.query("ROLLBACK"); } catch { destroy = true; }
+    let rolledBack = true;
+    try { await client.query("ROLLBACK"); } catch { destroy = true; rolledBack = false; }
+    if (rolledBack && error?.code === "23514" && error?.message === "A TWO space can have at most two members") return false;
     throw error;
   } finally { client.release(destroy); }
 }
