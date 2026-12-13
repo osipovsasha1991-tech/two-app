@@ -40,49 +40,57 @@ private enum Kind: String {
     }
 }
 
-private struct TwoWidget: Widget {
-    let type: Kind
-
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "ru.only-two.app." + type.rawValue, provider: Dates()) { entry in
-            VStack(alignment: .leading, spacing: 8) {
-                Text("TWO").tracking(3).font(.caption)
-                Spacer()
-                Group {
-                    if let data = entry.snapshot, data.valid(at: entry.date) {
-                        if type == .together, let days = data.days(at: entry.date) {
-                            Text(String(days))
-                        } else if type == .nextEvent, let date = data.event, date > entry.date {
-                            Text(date, format: .dateTime.day().month(.abbreviated).hour().minute())
-                        } else if type == .anniversary, let date = data.anniversary,
-                                  Calendar.current.startOfDay(for: date) >= Calendar.current.startOfDay(for: entry.date) {
-                            Text(date, format: .dateTime.day().month(.wide))
-                        } else {
-                            Text("Нет даты")
-                        }
+@MainActor private func configuration(_ type: Kind) -> some WidgetConfiguration {
+    StaticConfiguration(kind: "ru.only-two.app." + type.rawValue, provider: Dates()) { entry in
+        VStack(alignment: .leading, spacing: 8) {
+            Text("TWO").tracking(3).font(.caption)
+            Spacer()
+            Group {
+                if let data = entry.snapshot, data.valid(at: entry.date) {
+                    if type == .together, let days = data.days(at: entry.date) {
+                        Text(String(days))
+                    } else if type == .nextEvent, let date = data.event, date > entry.date {
+                        Text(date, format: .dateTime.day().month(.abbreviated).hour().minute())
+                    } else if type == .anniversary, let date = data.anniversary,
+                              Calendar.current.startOfDay(for: date) >= Calendar.current.startOfDay(for: entry.date) {
+                        Text(date, format: .dateTime.day().month(.wide))
                     } else {
-                        Text("Откройте TWO")
+                        Text("Нет даты")
                     }
+                } else {
+                    Text("Откройте TWO")
                 }
-                .font(.system(.title2, design: .serif)).minimumScaleFactor(0.7).privacySensitive()
-                Text(type.title).font(.footnote)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(Color(red: 0.1, green: 0.26, blue: 0.19))
-            .containerBackground(Color(red: 0.98, green: 0.97, blue: 0.94), for: .widget)
-            .widgetURL(URL(string: type == .nextEvent ? "two://space?tab=calendar" : "two://space"))
+            .font(.system(.title2, design: .serif)).minimumScaleFactor(0.7).privacySensitive()
+            Text(type.title).font(.footnote)
         }
-        .configurationDisplayName(type.title)
-        .description("Разрешите показ дат в настройках TWO.")
-        .supportedFamilies([.systemSmall])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(Color(red: 0.1, green: 0.26, blue: 0.19))
+        .containerBackground(Color(red: 0.98, green: 0.97, blue: 0.94), for: .widget)
+        .widgetURL(URL(string: type == .nextEvent ? "two://space?tab=calendar" : "two://space"))
     }
+    .configurationDisplayName(type.title)
+    .description("Разрешите показ дат в настройках TWO.")
+    .supportedFamilies([.systemSmall])
+}
+
+private struct TogetherWidget: Widget {
+    var body: some WidgetConfiguration { configuration(.together) }
+}
+
+private struct EventWidget: Widget {
+    var body: some WidgetConfiguration { configuration(.nextEvent) }
+}
+
+private struct AnniversaryWidget: Widget {
+    var body: some WidgetConfiguration { configuration(.anniversary) }
 }
 
 @main
 struct TwoWidgets: WidgetBundle {
     var body: some Widget {
-        TwoWidget(type: .together)
-        TwoWidget(type: .nextEvent)
-        TwoWidget(type: .anniversary)
+        TogetherWidget()
+        EventWidget()
+        AnniversaryWidget()
     }
 }

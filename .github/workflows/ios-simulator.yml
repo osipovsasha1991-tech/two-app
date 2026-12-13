@@ -25,7 +25,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
     # Both choices are standard images. A dispatch cannot inject arbitrary runner labels.
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 40
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -106,13 +106,15 @@ jobs:
                   print("COMPACT=" + small[4], file=out)
           PY
 
-      - name: Boot iOS Simulator
+      - name: Begin simulator startup while Xcode builds
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           if [[ "$SIM_STATE" != "Booted" ]]; then xcrun simctl boot "$UDID"; fi
-          xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot.log"
 
       - name: Compile app, embedded widgets and UI tests without signing
+        id: build
+        if: ${{ !cancelled() && env.UDID != '' }}
         run: |
           set -euo pipefail
           xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
@@ -127,6 +129,7 @@ jobs:
           ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
 
       - name: Compile other configurations for Simulator without installing or launching them
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           for config in Staging Production; do
@@ -138,10 +141,14 @@ jobs:
             test -x "$RUNNER_TEMP/DerivedData/Build/Products/$config-iphonesimulator/TWO.app/PlugIns/TwoWidgets.appex/TwoWidgets"
           done
 
-      - name: Install and launch the Mock app twice
+      - name: Wait for SpringBoard, install and launch the Mock app twice
+        id: launch
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
+          xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot.log"
           xcrun simctl install "$UDID" "$APP"
           for phase in cold repeat; do
             xcrun simctl launch "$UDID" ru.only-two.app --light 2>&1 | tee "$OUT/launch-$phase.log"
@@ -151,6 +158,7 @@ jobs:
           done
 
       - name: Run XCUITest on synthetic data
+        if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
           set -euo pipefail
           xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
@@ -167,7 +175,7 @@ jobs:
           PY
 
       - name: Repeat UI tests on compact iPhone when available
-        if: env.COMPACT != ''
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.COMPACT != '' }}
         run: |
           set -euo pipefail
           xcrun simctl shutdown "$UDID"
