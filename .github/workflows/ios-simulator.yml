@@ -203,8 +203,8 @@ jobs:
             python3 - "$OUT/screenshots" <<'PY'
           import pathlib, sys
           images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
-          if len(images) < 25:
-              sys.exit(f"Expected 25 screenshots, found {len(images)}")
+          if len(images) < 27:
+              sys.exit(f"Expected 27 screenshots, found {len(images)}")
           PY
           fi
 
