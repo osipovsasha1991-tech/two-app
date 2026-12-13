@@ -76,7 +76,7 @@ struct Skeleton: View {
                     .frame(height: CGFloat(height))
             }
         }
-        .padding(Ink.gutter).accessibilityElement(children: .ignore).accessibilityLabel("Загрузка")
+        .padding(Ink.gutter).accessibilityElement(children: .ignore).accessibilityLabel("Загрузка").accessibilityIdentifier("loading")
         .onAppear {
             if !reduced { withAnimation(.easeInOut(duration: 0.85).repeatForever()) { pulse = true } }
         }
@@ -128,25 +128,37 @@ struct Editor<Content: View>: View {
             Form {
                 content()
                 if let problem { Text(problem).foregroundStyle(.red).accessibilityLabel("Ошибка. \(problem)") }
-                Button {
-                    guard !saving else { return }
-                    saving = true
-                    problem = nil
-                    Task {
-                        defer { saving = false }
-                        do { try await save(); dismiss() }
-                        catch { problem = Failure.message(error) }
-                    }
-                } label: {
+                Button(action: submit) {
                     if saving { ProgressView().tint(.white) } else { Text(action) }
                 }
-                .buttonStyle(ForestButton()).disabled(!valid || saving)
+                .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .disabled(saving).paper().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(saving) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }.disabled(saving).accessibilityIdentifier("editor.cancel")
+                }
+                if action == "Сохранить" {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(action, systemImage: "checkmark", action: submit)
+                            .disabled(!valid || saving).accessibilityIdentifier("editor.done")
+                    }
+                }
+            }
         }.interactiveDismissDisabled(saving)
+    }
+
+    private func submit() {
+        guard valid, !saving else { return }
+        saving = true
+        problem = nil
+        Task {
+            defer { saving = false }
+            do { try await save(); dismiss() }
+            catch { problem = Failure.message(error) }
+        }
     }
 }
 

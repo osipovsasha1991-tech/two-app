@@ -38,7 +38,7 @@ struct SignIn: View {
                         .accessibilityIdentifier("auth.email")
                     if step == .register {
                         Divider()
-                        TextField("Ваше имя", text: $name).textContentType(.givenName)
+                        TextField("Ваше имя", text: $name).textContentType(.givenName).accessibilityIdentifier("auth.name")
                     }
                     if step == .signIn || step == .register {
                         Divider()
@@ -46,7 +46,7 @@ struct SignIn: View {
                             .textContentType(step == .register ? .newPassword : .password)
                             .focused($focus, equals: 1).accessibilityIdentifier("auth.password")
                     }
-                    if !status.isEmpty { Text(status).font(.callout).accessibilityLabel(status) }
+                    if !status.isEmpty { Text(status).font(.callout).accessibilityLabel(status).accessibilityIdentifier("auth.status") }
                     Button(step == .signIn ? "Войти" : step == .register ? "Зарегистрироваться" : "Отправить письмо") {
                         Task { await submit() }
                     }
@@ -58,7 +58,7 @@ struct SignIn: View {
                 }.card()
                 Button(step == .signIn ? "Создать аккаунт" : "Вернуться ко входу") {
                     select(step == .signIn ? .register : .signIn)
-                }.frame(maxWidth: .infinity, minHeight: 44)
+                }.frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("auth.mode")
                 NavigationLink("Конфиденциальность") { PrivacyPage() }.font(.footnote)
             }
             .disabled(busy).overlay { if busy { ProgressView() } }
@@ -155,8 +155,8 @@ struct Setup: View {
                     Text("Создайте пространство для двоих или примите приглашение.")
                 }
                 Section("Новое пространство") {
-                    TextField("Название пары", text: $name)
-                    Button("Создать") { join(false) }.disabled(name.isEmpty)
+                    TextField("Название пары", text: $name).accessibilityIdentifier("setup.name")
+                    Button("Создать") { join(false) }.disabled(name.isEmpty).accessibilityIdentifier("setup.create")
                 }
                 Section("У меня есть приглашение") {
                     if store.pendingInvite == nil {

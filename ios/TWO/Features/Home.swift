@@ -50,6 +50,7 @@ struct Home: View {
             if let day = data.relationshipStartDate { Text("С " + Dates.label(day)).font(.subheadline) }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("home.days")
         .foregroundStyle(.white).padding(24).frame(maxWidth: .infinity, minHeight: 244, alignment: .bottomLeading)
         .background {
             ZStack {

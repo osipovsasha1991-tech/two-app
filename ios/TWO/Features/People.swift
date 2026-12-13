@@ -36,9 +36,9 @@ struct People: View {
                     Divider()
                     link(.dates, "calendar.badge.clock", "Памятные даты")
                     Divider()
-                    link(.pair, "person.2", "Наше пространство")
+                    link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
                 }.card()
-                link(.settings, "gearshape", "Настройки").card()
+                link(.settings, "gearshape", "Настройки").card().accessibilityIdentifier("profile.settings")
             }
         }.navigationTitle("Мы")
         .sheet(item: $edit) { ProfileEditor(profile: $0) }
@@ -116,7 +116,7 @@ struct PairScreen: View {
                 Row(icon: "person", title: member.display_name ?? "Профиль", detail: member.role == "owner" ? "Владелец" : "Участник")
             }
             if store.membership.owner {
-                TextField("Название пары", text: $name).textFieldStyle(.roundedBorder)
+                TextField("Название пары", text: $name).accessibilityIdentifier("pair.name").textFieldStyle(.roundedBorder)
                 Button("Сохранить название") {
                     Task { await store.perform {
                         try await store.change(.mine,.patch,["name":.s(name)])
@@ -429,6 +429,7 @@ struct SettingsScreen: View {
                 NavigationLink("Конфиденциальность") { PrivacyPage() }
             }
             Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
+                .accessibilityIdentifier("settings.logout")
             if store.offline {
                 Button("Удалить вход с этого устройства", role:.destructive) { forget = true }
             }

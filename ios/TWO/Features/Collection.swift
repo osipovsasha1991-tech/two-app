@@ -122,7 +122,7 @@ struct Entries: View {
                                 ForEach(names.lists) { Text($0.name).tag($0.id) }
                             }
                         }
-                        Button("Управление списками", systemImage: "list.bullet") { lists = true }
+                        Button("Управление списками", systemImage: "list.bullet") { lists = true }.accessibilityIdentifier("lists.manage")
                         if module == .shopping && !listID.isEmpty {
                             DeleteButton(title: "Очистить купленное") {
                                 try await store.change(.entries, .patch, ["action":"clear-shopping-completed", "shoppingListId":.s(listID)])
@@ -130,7 +130,7 @@ struct Entries: View {
                         }
                     }
                     if module == .habit { DatePicker("Отметки", selection: $date, in: ...Date(), displayedComponents: .date) }
-                    if filtered.isEmpty { ContentUnavailableView("Здесь пока пусто", systemImage: module.symbol) }
+                    if filtered.isEmpty { ContentUnavailableView("Здесь пока пусто", systemImage: module.symbol).accessibilityIdentifier("entries.empty") }
                     ForEach(filtered) { item in card(item, response).id(item.id) }
                 }.onChange(of: nav.entryID, initial: true) { _, id in
                     if let id, response.entries.contains(where: { $0.id == id }) {
@@ -281,7 +281,7 @@ private struct ListManager: View {
         Editor(title: "Списки", valid: !name.isEmpty, save: {
             try await store.change(resource, id.isEmpty ? .post : .patch, ["id":.optional(id), "name":.s(name)])
         }) {
-            TextField(id.isEmpty ? "Новый список" : "Новое название", text: $name)
+            TextField(id.isEmpty ? "Новый список" : "Новое название", text: $name).accessibilityIdentifier("lists.name")
             Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { data in
                 ForEach(data.lists) { list in
                     Button(list.name, systemImage: "pencil") { id = list.id; name = list.name }

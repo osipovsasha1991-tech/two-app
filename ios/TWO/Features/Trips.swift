@@ -14,7 +14,7 @@ struct Trips: View {
                 ForEach(trips) { trip in
                     NavigationLink(value: Destination.trip(trip.id)) {
                         Row(icon: "map", title: trip.title, detail: trip.dates).card()
-                    }
+                    }.accessibilityIdentifier("trip." + trip.id)
                 }
             }
         }.navigationTitle("Путешествия")
@@ -101,7 +101,7 @@ struct TripDetail: View {
                             NavigationLink("Альбом", value: Destination.gallery(album))
                         } else if trip.calendarEventId != nil { Button("Создать альбом") { album = true } }
                         Spacer()
-                        NavigationLink("Бюджет", value: Destination.finance(id))
+                        NavigationLink("Бюджет", value: Destination.finance(id)).accessibilityIdentifier("trip.budget")
                     }.card()
                     Picker("Раздел", selection: $part) {
                         ForEach(Part.allCases) { Text($0.name).tag($0) }

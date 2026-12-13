@@ -76,6 +76,7 @@ struct Gallery: View {
                                     if photo.isFavorite { Image(systemName: "heart.fill").foregroundStyle(.white).shadow(radius: 3).padding(8) }
                                 }
                         }.accessibilityLabel(photo.caption.isEmpty ? "Фотография" : photo.caption)
+                        .accessibilityIdentifier("photo." + photo.id)
                     }
                 }
                 if cursor != nil { Button("Показать ещё") { Task { await reload(more: true) } }.disabled(loading) }
@@ -132,7 +133,7 @@ struct Gallery: View {
                                 Label(album.title, systemImage: album.visibility == "private" ? "lock" : "person.2")
                                     .font(.subheadline).lineLimit(2)
                             }.frame(width: 142, alignment: .leading)
-                        }
+                        }.accessibilityIdentifier("album." + album.id)
                     }
                 }
             }.scrollIndicators(.hidden)
@@ -355,7 +356,7 @@ struct PhotoViewer: View {
                     }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.offline)
                 }
             }.background(Color.black).preferredColorScheme(.dark)
-            .toolbar { Button("Готово") { dismiss() } }
+            .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
             .onAppear { if current.isEmpty { current = initial } }
             .sheet(item: $edited) { item in PhotoEdit(photo: item, close: { dismiss() }) }
             .confirmationDialog("Изменить доступ к снимку?", isPresented: $confirm, titleVisibility: .visible) {

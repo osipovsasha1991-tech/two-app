@@ -52,6 +52,165 @@ final class SmokeTests: XCTestCase {
         app.terminate()
     }
 
+    @MainActor private func element(_ app: XCUIApplication, _ key: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: key).firstMatch
+    }
+
+    @MainActor private func tap(_ app: XCUIApplication, _ key: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let control = element(app, key)
+        for _ in 0..<4 {
+            if control.waitForExistence(timeout: 1), control.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(control.isHittable, "Control not reachable: \(key)", file: file, line: line)
+        control.tap()
+    }
+
+    @MainActor private func home(_ app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["home.title"].waitForExistence(timeout: 15))
+        XCTAssertTrue(element(app,"home.days").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app,"home.days").label.contains("вместе"))
+    }
+
+    @MainActor private func back(_ app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.44))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.44))
+        start.press(forDuration: 0.08, thenDragTo: end)
+    }
+
+    @MainActor func testRegistrationValidationAndRecovery() {
+        let app = launch(["--light"])
+        tap(app,"auth.submit")
+        XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 4))
+        XCTAssertEqual(element(app,"auth.status").label,"Введите email.")
+        tap(app,"auth.mode")
+        let name = app.textFields["auth.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        capture("registration")
+        let email = app.textFields["auth.email"]
+        email.tap()
+        email.typeText("new@example.invalid")
+        name.tap()
+        name.typeText("Anna")
+        let password = app.secureTextFields["auth.password"]
+        password.tap()
+        password.typeText("12345678\n")
+        XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 6))
+        XCTAssertTrue(element(app,"auth.status").label.contains("письма не отправляются"))
+        XCTAssertFalse(name.exists)
+        app.buttons["Забыли пароль?"].tap()
+        tap(app,"auth.submit")
+        XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 6))
+        XCTAssertTrue(element(app,"auth.status").label.contains("письма не отправляются"))
+    }
+
+    @MainActor func testNewSpaceBackgroundSettingsAndLogout() {
+        let app = launch(["--setup"])
+        signIn(app)
+        let field = app.textFields["setup.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Together")
+        tap(app,"setup.create")
+        home(app)
+        app.tabBars.buttons["Мы"].tap()
+        tap(app,"profile.pair")
+        XCTAssertTrue(app.textFields["pair.name"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["pair.name"].value as? String,"Together")
+        capture("space")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.textFields["pair.name"].waitForExistence(timeout: 10))
+        back(app)
+        XCTAssertTrue(element(app,"profile.edit").waitForExistence(timeout: 6))
+        tap(app,"profile.settings")
+        XCTAssertTrue(element(app,"settings.logout").waitForExistence(timeout: 6))
+        capture("settings")
+        tap(app,"settings.logout")
+        XCTAssertTrue(app.textFields["auth.email"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+    }
+
+    @MainActor func testCreateAndEditEvent() {
+        let app = launch(["--light"])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Планы"].tap()
+        tap(app,"event.new")
+        let name = app.textFields["event.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Weekend")
+        capture("event-keyboard")
+        tap(app,"editor.done")
+        let created = app.staticTexts["Weekend"]
+        for _ in 0..<3 {
+            if created.waitForExistence(timeout: 2), created.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(created.exists)
+        tap(app,"event.more")
+        tap(app,"event.edit")
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Weekend")
+        name.tap()
+        name.typeText(" trip")
+        tap(app,"editor.done")
+        XCTAssertTrue(app.staticTexts["Weekend trip"].waitForExistence(timeout: 8))
+        capture("event-updated")
+    }
+
+    @MainActor func testGalleryListsTravelFinanceAndStackRestoration() {
+        let app = launch(["--light"])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Фото"].tap()
+        tap(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf")
+        XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout: 8))
+        tap(app,"photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b")
+        XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout: 8))
+        capture("photo-viewer")
+        tap(app,"photo.close")
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.shopping")
+        tap(app,"lists.manage")
+        let name = app.textFields["lists.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Market")
+        tap(app,"editor.done")
+        tap(app,"lists.manage")
+        XCTAssertTrue(app.buttons["Market"].waitForExistence(timeout: 5))
+        capture("shopping-list")
+        tap(app,"editor.cancel")
+        back(app)
+        tap(app,"module.trips")
+        tap(app,"trip.79080b14-c30b-4a12-a153-e67c84fd1244")
+        capture("trip")
+        tap(app,"trip.budget")
+        XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 8))
+        capture("finance")
+        app.tabBars.buttons["Фото"].tap()
+        XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Коллекция"].tap()
+        XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testLoadingEmptyAndLargeText() {
+        let app = launch(["--slow-home","--light","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryXXXL"])
+        signIn(app)
+        XCTAssertTrue(element(app,"loading").waitForExistence(timeout: 8))
+        capture("loading")
+        home(app)
+        capture("large-text-home")
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.recipe")
+        XCTAssertTrue(element(app,"entries.empty").waitForExistence(timeout: 6))
+        capture("empty-recipes")
+    }
+
     @MainActor func testMainScreensInLightMode() { screens("light") }
     @MainActor func testMainScreensInDarkMode() { screens("dark") }
 

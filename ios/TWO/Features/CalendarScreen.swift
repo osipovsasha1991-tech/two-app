@@ -25,7 +25,10 @@ struct CalendarScreen: View {
             }
         }
         .navigationTitle("Планы")
-        .toolbar { Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true } }
+        .toolbar {
+            Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
+                .accessibilityIdentifier("event.new").disabled(store.offline)
+        }
         .onChange(of: nav.date) { _, _ in nav.eventID = nil }
         .onChange(of: nav.newEvent, initial: true) { _, value in
             if value { nav.newEvent = false; editing = nil; showEditor = true }
@@ -62,9 +65,10 @@ struct CalendarScreen: View {
                 Spacer()
                 if event.editable {
                     Menu {
-                        Button("Изменить") { editing = event }
+                        Button("Изменить") { editing = event }.accessibilityIdentifier("event.edit")
                         Button("Удалить", role: .destructive) { clearing = event }
                     } label: { Label("Действия", systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(width: 44, height: 44) }
+                    .accessibilityIdentifier("event.more")
                 }
             }
         }.card()
@@ -106,7 +110,7 @@ struct EventEditor: View {
     var body: some View {
         Editor(title: event == nil ? "Новое событие" : "Событие", valid: !name.isEmpty, save: save) {
             Section {
-                TextField("Название", text: $name)
+                TextField("Название", text: $name).accessibilityIdentifier("event.name")
                 TextField("Описание", text: $notes, axis: .vertical)
                 TextField("Место", text: $location)
                 TextField("Ссылка", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)

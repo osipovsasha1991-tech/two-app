@@ -8,13 +8,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: two-native-simulator-${{ github.ref }}
+  group: two-native-simulator-${{ github.ref }}-macos-15
   cancel-in-progress: false
 
 jobs:
   simulator:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 40
     defaults:
       run:
@@ -33,10 +33,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
-          if [[ -d /Applications/Xcode_26.6.app/Contents/Developer ]]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          fi
+          for release in 26.6 26.5 26.4 26.3 26.2 26.1.1 26.0.1; do
+            candidate="/Applications/Xcode_$release.app/Contents/Developer"
+            if [[ -d "$candidate" ]]; then
+              export DEVELOPER_DIR="$candidate"
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              break
+            fi
+          done
           {
             sw_vers
             xcodebuild -version
@@ -147,8 +151,8 @@ jobs:
           python3 - "$OUT/summary.json" <<'PY'
           import json, sys
           result = json.load(open(sys.argv[1]))
-          if result["passedTests"] < 3 or result["failedTests"] != 0:
-              sys.exit("Not all three smoke tests passed")
+          if result["passedTests"] < 8 or result["failedTests"] != 0:
+              sys.exit("Not all eight smoke tests passed")
           PY
 
       - name: Repeat UI tests on compact iPhone when available

@@ -18,7 +18,8 @@ enum Platform {
         let environment = ServiceEnvironment.current
         #if TWO_MOCK
         let args = ProcessInfo.processInfo.arguments
-        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork())
+        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(),
+                                 slowHome: args.contains("--slow-home"))
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
         #else

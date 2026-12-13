@@ -39,7 +39,7 @@ struct Finance: View {
                     Text("Месяц").tag("month")
                     Text("Год").tag("year")
                     Text("Всё время").tag("all")
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).accessibilityIdentifier("finance.period")
                 Kicker("Баланс")
                 ForEach(book.balances.indices, id: \.self) { i in
                     let b = book.balances[i]

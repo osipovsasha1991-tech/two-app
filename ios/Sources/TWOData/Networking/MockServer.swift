@@ -10,6 +10,7 @@ actor MockServer: Transport {
     private var solo = false
     private var paired: Bool
     private var signedIn = false
+    private var slowHome = false
     private var tables: [String: [Fields]] = [:]
     private var images: [String: MediaFile] = [:]
     private var demoImage: Data?
@@ -26,7 +27,8 @@ actor MockServer: Transport {
     private let journey = "79080b14-c30b-4a12-a153-e67c84fd1244"
     private let event = "0b4b12b1-e0f3-490c-ac72-739198c24a34"
 
-    init(offline: Bool = false, paired: Bool = true, image: Data? = nil) {
+    init(offline: Bool = false, paired: Bool = true, image: Data? = nil, slowHome: Bool = false) {
+        self.slowHome = slowHome
         self.offline = offline
         self.paired = paired
         demoImage = image
@@ -150,6 +152,10 @@ actor MockServer: Transport {
         }
         if r.anonymous { return try answer(["success":.flag(true)]) }
         guard signedIn && request.value(forHTTPHeaderField: "Cookie") != nil else { return try answer([:], 401) }
+        if r == .home && slowHome {
+            slowHome = false
+            try await Task.sleep(nanoseconds: 4_000_000_000)
+        }
         if method == "GET" { return try read(r, params: params) }
         switch r {
         case .logout: signedIn = false
