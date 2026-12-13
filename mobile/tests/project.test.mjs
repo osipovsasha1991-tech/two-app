@@ -12,7 +12,7 @@ test("Xcode can be parsed, Swift sources and privacy resource belong to App", ()
   const objects = app.hash.project.objects;
   const phases = app.getFirstTarget().firstTarget.buildPhases.map(phase => phase.value);
   for (const [phase, names] of [
-    ["PBXSourcesBuildPhase", ["SessionStore.swift", "TwoAPI.swift", "CapacitorView.swift"]],
+    ["PBXSourcesBuildPhase", ["SessionStore.swift", "ImageTransfer.swift", "TwoAPI.swift", "CapacitorView.swift"]],
     ["PBXResourcesBuildPhase", ["PrivacyInfo.xcprivacy", "public", "capacitor.config.json", "LaunchScreen.storyboard"]],
   ]) {
     const build = phases.map(ref => objects[phase][ref]).find(Boolean);

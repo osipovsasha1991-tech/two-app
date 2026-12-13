@@ -35,10 +35,14 @@
 			</array>
 		</dict>
 	</array>
+	<key>UIUserInterfaceStyle</key>
+	<string>Light</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Сделайте фото для профиля или общего альбома TWO.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Выберите фотографии для профиля, желаний или альбомов TWO.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Сохраните выбранное фото TWO в медиатеку по вашему запросу.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Подтвердите личность, чтобы открыть личное пространство TWO.</string>
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>

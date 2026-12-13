@@ -1,5 +1,6 @@
 node_modules/
 dist/
+artifacts/
 test-results/
 playwright-report/
 *.tsbuildinfo
@@ -9,4 +10,6 @@ playwright-report/
 *.ipa
 *.xcarchive/
 DerivedData/
+.build/
+.swiftpm/
 ios/App/CapApp-SPM/symlinks/

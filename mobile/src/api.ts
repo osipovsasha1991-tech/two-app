@@ -4,7 +4,16 @@ export const ios = Capacitor.getPlatform() === "ios";
 type RequestData = { path: string; method: string; body?: string; timeZone?: string; multipart?: string };
 type Reply = { status: number; json?: string; imageURL?: string };
 
-const api = registerPlugin<{
+export type Privacy = { face: boolean; widgets: boolean; revision: string };
+export const api = registerPlugin<{
+  transfer(options: { id: string; action: "cancel" | "send" }
+    | { id: string; action: "start"; url: string; type: string; size: number }
+    | { id: string; action: "append"; data: string }): Promise<void>;
+  addListener(name: "transferProgress", handler: (data: { id: string; percent: number }) => void):
+    Promise<{ remove(): Promise<void> }>;
+  endRefresh(): Promise<void>;
+  privacy(options: { action: "status" | "clearWidgets" } | { action: "face"; enabled: boolean }
+    | ({ action: "publish"; revision: string } & import("./widgets").WidgetDates)): Promise<Privacy>;
   environment(): Promise<{ origin: string }>;
   request(options: RequestData): Promise<Reply>;
   exportFile(options: { path: string }): Promise<void>;
@@ -51,8 +60,26 @@ export function nativeFetch(request: typeof api.request, base: string): typeof f
 }
 
 export function installTransport() {
+  const send = ios ? nativeFetch(options => api.request(options), location.href) : window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const path = String(input).split("?")[0];
+    const core = ["/api/auth/me", "/api/couples/mine", "/api/auth/login", "/api/home/summary"].includes(path);
+    try {
+      const response = await send(input, init);
+      if (core && response.status >= 500) window.dispatchEvent(new Event("two:unavailable"));
+      if (response.ok && init?.method && init.method !== "GET") {
+        if (["/api/auth/login", "/api/auth/change-password", "/api/auth/delete-account",
+          "/api/calendar/events", "/api/couples/milestones", "/api/couples/create"].includes(path)) {
+          window.dispatchEvent(new Event("two:saved"));
+        }
+      }
+      return response;
+    } catch (error) {
+      if (core && !init?.signal?.aborted) window.dispatchEvent(new Event("two:unavailable"));
+      throw error;
+    }
+  };
   if (!ios) return;
-  window.fetch = nativeFetch(options => api.request(options), location.href);
   document.addEventListener("click", event => {
     const link = event.target instanceof Element && event.target.closest("a");
     const href = link && link.getAttribute("href");

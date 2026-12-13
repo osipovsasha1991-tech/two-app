@@ -30,7 +30,7 @@ function dateTimeFields(value?: string | null) {
   return Number.isFinite(date.getTime()) ? { date: `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`, time: `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}` } : { date: "", time: "" };
 }
 
-export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserId, members }: { focusEntryId?: string | null; focusTripId?: string | null; currentUserId?: string; members: Array<{ user_id: string; display_name: string | null }> }) {
+export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserId, members, onBackToCollection }: { focusEntryId?: string | null; focusTripId?: string | null; currentUserId?: string; members: Array<{ user_id: string; display_name: string | null }>; onBackToCollection?: () => void }) {
   const [data, setData] = useState<Payload>({});
   const [places,setPlaces]=useState<Place[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,7 +62,11 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     ?? trips.find((trip) => focusEntryId && focusEntryId !== dismissedFocusId && trip.sourceEntryId === focusEntryId)
     ?? null;
   useEffect(() => {
-    const syncTripSelection = () => setSelectedId(new URLSearchParams(window.location.search).get("trip") || "");
+    const syncTripSelection = () => {
+      const params = new URLSearchParams(window.location.search);
+      setSelectedId(params.get("trip") || "");
+    };
+    syncTripSelection();
     window.addEventListener("popstate", syncTripSelection);
     return () => window.removeEventListener("popstate", syncTripSelection);
   }, []);
@@ -91,9 +95,18 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     window.history.pushState({ ...(window.history.state ?? {}), twoTab: "collection", twoTripId: tripId }, "", `/space?${params.toString()}`);
   }
   function returnToTripList() {
-    setSelectedId("");
     setDismissedFocusId(focusTripId || focusEntryId || "");
-    window.history.pushState({ ...(window.history.state ?? {}), twoTab: "collection", twoTripId: null }, "", "/space?tab=collection");
+    const state = window.history.state;
+    if (selected && state && typeof state === "object" && (state as Record<string, unknown>).twoTripId === selected.id) {
+      window.history.back();
+      return;
+    }
+    setSelectedId("");
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "collection");
+    params.delete("trip");
+    params.delete("entry");
+    window.history.replaceState({ ...(state ?? {}), twoTab: "collection", twoTripId: null }, "", `/space?${params.toString()}`);
   }
   useEffect(() => {
     document.querySelector<HTMLElement>(`[data-trip-tab="${activeTab}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -177,6 +190,7 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
   function editPacking(item:Packing){setEditingItem({type:"packing",id:item.id});setItemDraft((current)=>({...current,title:item.title,category:item.category,quantity:item.quantity,assigneeId:item.assigneeId??"both"}));}
 
   return <section className="mt-8 grid gap-5">
+    {!selected && onBackToCollection && <button type="button" onClick={onBackToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>}
     <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ МАРШРУТЫ · ДЛЯ ДВОИХ</p><div className="mt-2 flex flex-wrap items-end justify-between gap-3"><div><h1 className="font-serif text-3xl text-[var(--ink)]">Путешествия</h1><p className="mt-2 max-w-xl text-sm text-[var(--muted)]">Маршрут, бронирования, общие расходы и воспоминания — в одном месте.</p></div><button data-button-variant="primary" type="button" onClick={() => setCreating(true)} className={buttonClass}>＋ Новая поездка</button></div></header>
     {message && <p role="status" className="rounded-xl bg-[var(--paper)] p-3 text-sm text-[var(--forest)]">{message}</p>}
     {loading ? <p className="py-8 text-sm text-[var(--muted)]">Загружаем ваши путешествия…</p> : <>

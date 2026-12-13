@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { DeviceActionsContext } from "@/components/device-actions";
+import { useContext, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
@@ -22,6 +23,7 @@ const preferenceCategories = [
 ];
 
 export default function ProfilePanels({ hasCouple, gender, initialTab = "preferences", showTabs = true, panelId, labelId, focusWishlistItemId = null }: { hasCouple: boolean; gender: string; initialTab?: "preferences" | "wishlist" | "shared"; showTabs?: boolean; panelId?: string; labelId?: string; focusWishlistItemId?: string | null }) {
+  const device = useContext(DeviceActionsContext);
   const [tab, setTab] = useState<"preferences" | "wishlist" | "shared">(initialTab);
   const [preferences, setPreferences] = useState<Preference[]>([]);
   const [items, setItems] = useState<WishlistItem[]>([]);
@@ -174,7 +176,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       const upload = await start.json();
       if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку изображения.");
       uploadId = upload.id as string;
-      await uploadPresignedImage(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setWishlistImageProgress });
+      await (device?.uploadImage ?? uploadPresignedImage)(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setWishlistImageProgress });
       setWishlistImageStage("processing");
       const complete = await fetch("/api/profile/wishlist/image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", itemId, id: upload.id }) });
       const result = await complete.json();

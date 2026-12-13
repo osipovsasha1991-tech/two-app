@@ -144,10 +144,15 @@ test("notifications and sign-out are reachable from profile settings, not the ho
   assert.ok(headerStart >= 0 && headerEnd > headerStart);
   assert.doesNotMatch(page.slice(headerStart, headerEnd), /Выйти/u);
   assert.equal((page.match(/<NotificationCenter \/>/gu) ?? []).length, 1);
-  const homeStart = page.indexOf('activeTab === "home" ?');
-  const calendarStart = page.indexOf(') : activeTab === "calendar"', homeStart);
-  assert.ok(homeStart >= 0 && calendarStart > homeStart);
+  for (const tab of ["home", "calendar", "memories", "collection", "profile"]) {
+    assert.match(page, new RegExp(`visitedTabs\\.includes\\("${tab}"\\) && <div data-space-tab="${tab}" hidden=\\{activeTab !== "${tab}"\\}>`, "u"));
+  }
+  const homeStart = page.indexOf('data-space-tab="home"');
+  const calendarStart = page.indexOf('data-space-tab="calendar"', homeStart);
+  const profileStart = page.indexOf('data-space-tab="profile"');
+  assert.ok(homeStart >= 0 && calendarStart > homeStart && profileStart > calendarStart);
   assert.doesNotMatch(page.slice(homeStart, calendarStart), /NotificationCenter/u);
+  assert.match(page.slice(profileStart), /settings-notifications[\s\S]*?<NotificationCenter \/>/u);
   assert.match(page, /settings-notifications[\s\S]*?<NotificationCenter \/>/u);
   assert.match(page, /settings-signout[\s\S]*?handleSignOut\(\)/u);
   assert.match(page, /navigator\.serviceWorker\.getRegistration\(\)[\s\S]*?subscription\.unsubscribe\(\)/u);

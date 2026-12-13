@@ -215,7 +215,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
     const category = kind === "collection" && activeCategory ? `&category=${encodeURIComponent(activeCategory)}` : "";
     const response = await fetch(`/api/couples/entries?kind=${kind}${category}`, { cache: "no-store" });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Не удалось загрузить записи.");
+    if (!response.ok || !Array.isArray(result?.entries)) throw new Error(result?.error || "Не удалось загрузить записи.");
     setEntries(result.entries);
     setHabitCompletions(Array.isArray(result.habitCompletions) ? result.habitCompletions : []);
     if (kind === "collection" && (fixedCategory === "shopping" || fixedCategory === "recipe")) await loadShoppingLists();

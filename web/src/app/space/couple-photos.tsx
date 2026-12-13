@@ -6,7 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
 import AppDialog from "@/components/app-dialog";
-import { imageContentType } from "@/lib/image-upload-client.mjs";
+import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 
 type Photo = { id: string; entryId: string | null; albumId: string | null; albumIds: string[]; tripIds: string[]; albumSortOrder?: number; calendarLinks: Array<{ eventId: string; occurrenceStart: string | null }>; sortOrder: number; calendarEventId: string | null; isFavorite: boolean; visibility: "shared" | "private"; isMine: boolean; contentType: string; caption: string; takenAt: string | null; createdAt: string; url: string; thumbnailUrl: string };
@@ -15,6 +15,7 @@ type EventOption = { id: string; title: string; startsAt: string; seriesOccurren
 type RecipeOption = { id: string; title: string; category: "recipe" | "place" };
 const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 120 * 1024 * 1024;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -23,7 +24,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const [recipes, setRecipes] = useState<RecipeOption[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const uploadIds = useRef(new WeakMap<File, string>());
-  const activeXhr = useRef<XMLHttpRequest | null>(null);
+  const activeXhr = useRef<Pick<XMLHttpRequest, "abort"> | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ fileName: string; filePercent: number; totalPercent: number; fileIndex: number; completedCount: number; totalFiles: number; phase?: "uploading" | "processing" } | null>(null);
   const [failedPreviews, setFailedPreviews] = useState<Set<File>>(() => new Set());
   const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
@@ -66,6 +67,44 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
 
   useEffect(() => () => { for (const preview of previewUrls) if (preview.url) URL.revokeObjectURL(preview.url); }, [previewUrls]);
 
+  useEffect(() => {
+    const syncAlbumRoute = () => {
+      const params = new URLSearchParams(window.location.search);
+      const requestedAlbum = params.get("album");
+      const routeTab = params.get("albumTab");
+      if (routeTab === "shared" || routeTab === "personal" || routeTab === "trips" || routeTab === "all") setGalleryTab(routeTab);
+      setSelectedAlbumId(requestedAlbum && UUID_PATTERN.test(requestedAlbum) ? requestedAlbum : initialAlbumId ?? "");
+    };
+    syncAlbumRoute();
+    window.addEventListener("popstate", syncAlbumRoute);
+    return () => window.removeEventListener("popstate", syncAlbumRoute);
+  }, [initialAlbumId]);
+
+  function openAlbum(album: Album) {
+    setSelectedAlbumId(album.id);
+    setAlbumId(album.id);
+    setVisibility(album.visibility);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "memories");
+    params.set("album", album.id);
+    params.set("albumTab", galleryTab);
+    window.history.pushState({ ...(window.history.state ?? {}), twoTab: "memories", twoPhotoAlbumId: album.id }, "", `/space?${params.toString()}`);
+  }
+
+  function returnToAlbums() {
+    const state = window.history.state;
+    if (!tripScoped && state && typeof state === "object" && (state as Record<string, unknown>).twoPhotoAlbumId === selectedAlbumId) {
+      window.history.back();
+      return;
+    }
+    setSelectedAlbumId(tripScoped ? initialAlbumId ?? "" : "");
+    setAlbumId(tripScoped ? initialAlbumId ?? "" : "");
+    const params = new URLSearchParams(window.location.search);
+    params.delete("album");
+    params.delete("albumTab");
+    window.history.replaceState({ ...(state ?? {}), twoPhotoAlbumId: null }, "", `/space?${params.toString()}`);
+  }
+
   const load = useCallback(async (cursor?: string, append = false) => {
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);
@@ -99,8 +138,8 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   useEffect(() => {
     let active = true;
     const now = new Date();
-    const from = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()).toISOString();
-    const to = new Date(now.getFullYear() + 1, now.getMonth(), now.getDate()).toISOString();
+    const from = new Date(now.getFullYear(), now.getMonth() - 6, now.getDate()).toISOString();
+    const to = new Date(now.getFullYear(), now.getMonth() + 6, now.getDate()).toISOString();
     void fetch(`/api/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { cache: "no-store" }).then((response) => response.json()).then((body) => {
       if (active && Array.isArray(body.events)) setEvents(body.events);
     }).catch(() => undefined);
@@ -184,21 +223,16 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
           continue;
         }
         setActiveUploadId(uploadId);
-        const form = new FormData();
-        for (const [key, value] of Object.entries(upload.fields as Record<string, string>)) form.append(key, value);
-        form.append("file", currentFile);
-        await new Promise<void>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          activeXhr.current = xhr;
-          xhr.open("POST", upload.url as string);
-          xhr.upload.onprogress = (progress) => {
-            if (progress.lengthComputable) setUploadProgress({ fileName: currentFile.name, filePercent: Math.round(progress.loaded / progress.total * 100), totalPercent: Math.round((completedBytes + currentFile.size * progress.loaded / progress.total) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length, phase: "uploading" });
-          };
-          xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error("Хранилище не приняло файл. Проверьте CORS bucket."));
-          xhr.onerror = () => reject(new Error("Не удалось передать файл в хранилище. Проверьте подключение к сети."));
-          xhr.onabort = () => reject(new Error("Загрузка отменена."));
-          xhr.send(form);
+        const uploadFile = device?.uploadImage ?? uploadPresignedImage;
+        await uploadFile(upload.url, upload.fields, currentFile, {
+          onXhr: (request) => { activeXhr.current = request; },
+          onProgress: (percent) => setUploadProgress({
+            fileName: currentFile.name, filePercent: percent,
+            totalPercent: Math.round((completedBytes + currentFile.size * percent / 100) / totalBytes * 100),
+            fileIndex, completedCount, totalFiles: files.length, phase: "uploading",
+          }),
         });
+        activeXhr.current = null;
         setUploadProgress({ fileName: currentFile.name, filePercent: 100, totalPercent: Math.round((completedBytes + currentFile.size) / totalBytes * 100), fileIndex, completedCount, totalFiles: files.length, phase: "processing" });
         const completed = await fetch("/api/couples/photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: uploadId, caption, takenAt: takenAt ? new Date(`${takenAt}T12:00:00`).toISOString() : null }) });
         const result = await completed.json();
@@ -223,7 +257,21 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
     } finally { activeXhr.current = null; setActiveUploadId(null); setUploadProgress(null); setBusy(false); }
   }
 
-  function chooseFiles(fileList: FileList | null) {
+  async function pick(source: "camera" | "gallery") {
+    if (!device) return;
+    try {
+      const selection = await device.pickPhotos(source);
+      if (selection.length) {
+        const input = document.getElementById("couple-photo-file") as HTMLInputElement | null;
+        if (input) input.value = "";
+        chooseFiles(selection);
+      }
+    } catch {
+      setMessage("Не удалось выбрать фото. Проверьте доступ или выберите файл вручную.");
+    }
+  }
+
+  function chooseFiles(fileList: FileList | File[] | null) {
     const selected = Array.from(fileList ?? []);
     if (selected.length > 5) { setFiles([]); setMessage("За один раз можно загрузить не больше пяти фотографий."); return; }
     if (selected.some((file) => !imageContentType(file))) { setFiles([]); setMessage("Выберите изображение JPEG, PNG, WebP, HEIC или HEIF."); return; }
@@ -528,21 +576,25 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
       <div className="mb-4 flex items-center justify-between gap-3"><div><p className="eyebrow">{galleryTab === "shared" ? "ВМЕСТЕ" : galleryTab === "personal" ? "ТОЛЬКО ДЛЯ ВАС" : "МАРШРУТЫ"}</p><h3 className="mt-1 font-serif text-2xl">{galleryTab === "shared" ? "Общие альбомы" : galleryTab === "personal" ? "Личные альбомы" : "Альбомы путешествий"}</h3></div>{galleryTab !== "trips" && <button type="button" onClick={() => { setAlbumVisibility(galleryTab === "shared" ? "shared" : "private"); beginAlbumEdit(); }} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Создать</button>}</div>
       {visibleAlbums.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {visibleAlbums.map((album) => <article key={album.id} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]">
-          <button type="button" onClick={() => { setSelectedAlbumId(album.id); setAlbumId(album.id); setVisibility(album.visibility); }} className="group block w-full text-left">
+          <button type="button" onClick={() => openAlbum(album)} className="group block w-full text-left">
             <div className="relative aspect-[1.45] overflow-hidden bg-[#e9e6dc]">{album.coverUrl ? <Image src={album.coverUrl} alt="" width={900} height={620} unoptimized loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#e7e2d5] to-[#d7dfd7]"><span className="font-serif text-5xl text-[var(--forest)]/40">T</span></div>}<span className="absolute bottom-3 left-3 rounded-full bg-[#1f3028]/75 px-3 py-1 text-[11px] text-white">{album.visibility === "shared" ? "Общий альбом" : "Личный альбом"}</span></div>
             <div className="p-4"><div className="flex items-start justify-between gap-3"><h4 className="font-serif text-xl">{album.title}</h4><span className="shrink-0 rounded-full bg-[#efece3] px-3 py-1 text-xs text-[var(--forest)]">{album.photoCount} фото</span></div>{album.tripTitle && <p className="mt-1 text-xs uppercase tracking-wide text-[var(--gold)]">{album.tripTitle}</p>}{album.description && <p className="mt-2 line-clamp-2 text-sm leading-5 text-[var(--muted)]">{album.description}</p>}{(album.startsOn || album.endsOn) && <p className="mt-2 text-xs text-[var(--muted)]">{album.startsOn ? formatTripDate(album.startsOn) : "Без даты"}{album.endsOn ? " — " + formatTripDate(album.endsOn) : ""}</p>}</div>
           </button>
         </article>)}
       </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-10 text-center"><p className="font-serif text-xl">{search ? "Ничего не найдено" : galleryTab === "shared" ? "Общих альбомов пока нет" : galleryTab === "personal" ? "Личных альбомов пока нет" : "Фото из путешествий появятся здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search ? "Попробуйте изменить запрос." : galleryTab === "personal" ? "Личные фотографии видны только вам. Доступ партнёру можно дать отдельно для каждого снимка." : "Создайте альбом и добавьте в него фотографии, чтобы сохранить эту часть вашей истории."}</p></div>}
     </div> : <div className="p-4 sm:p-7">      {selectedAlbum && !tripScoped && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--paper)] p-4">
-        <div className="min-w-0"><button type="button" onClick={() => { setSelectedAlbumId(""); setAlbumId(""); }} className="min-h-9 text-xs text-[var(--forest)] underline">← Назад к альбомам</button><h3 className="mt-1 truncate font-serif text-2xl">{selectedAlbum.title}</h3><p className="mt-1 text-xs text-[var(--muted)]">{selectedAlbum.visibility === "shared" ? "Общий доступ для участников пары" : "Видите только вы"} · {selectedAlbum.photoCount} фото{selectedAlbum.tripTitle ? " · " + selectedAlbum.tripTitle : ""}</p></div>
+        <div className="min-w-0"><button type="button" onClick={returnToAlbums} className="min-h-11 rounded-full px-3 text-sm text-[var(--forest)] underline">← Назад к альбомам</button><h3 className="mt-1 truncate font-serif text-2xl">{selectedAlbum.title}</h3><p className="mt-1 text-xs text-[var(--muted)]">{selectedAlbum.visibility === "shared" ? "Общий доступ для участников пары" : "Видите только вы"} · {selectedAlbum.photoCount} фото{selectedAlbum.tripTitle ? " · " + selectedAlbum.tripTitle : ""}</p></div>
         <div className="flex gap-2">{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => beginAlbumEdit(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Изменить</button>}{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => setPendingDeleteAlbum(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--color-error)]/30 px-3 text-sm text-[var(--color-error)]">Удалить</button>}</div>
       </div>}
 
       {showUploader && <form onSubmit={submit} className="mb-6 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3"><div><p className="eyebrow">ДОБАВИТЬ В ИСТОРИЮ</p><h3 className="mt-1 font-serif text-xl">Новая загрузка</h3></div><button type="button" disabled={busy} onClick={closeUploader} aria-label="Закрыть форму загрузки" className="min-h-10 rounded-full px-3 text-[var(--muted)]">Закрыть</button></div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-1 text-sm sm:col-span-2">Фотографии · до 5 файлов, JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ каждый<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required onChange={(event) => chooseFiles(event.target.files)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 py-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
+          {device && <div className="two-picker sm:col-span-2">
+            <button type="button" disabled={busy} onClick={() => void pick("gallery")}>Из медиатеки</button>
+            <button type="button" disabled={busy} onClick={() => void pick("camera")}>Снять фото</button>
+          </div>}
+          <label className="grid gap-1 text-sm sm:col-span-2">Фотографии · до 5 файлов, JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ каждый<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required={!files.length} onChange={(event) => chooseFiles(event.target.files)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 py-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
           {files.length > 0 && <div className="grid grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-5">{previewUrls.map(({ file, url }, index) => <div key={file.name + file.lastModified + file.size + index} className="overflow-hidden rounded-xl border border-[var(--line)] bg-white"><div className="relative aspect-square bg-[#e9e6dc]">{url && !failedPreviews.has(file) ? <Image src={url} alt={"Предпросмотр: " + file.name} width={320} height={320} unoptimized onError={() => setFailedPreviews((current) => new Set(current).add(file))} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--muted)]">{imageContentType(file)?.startsWith("image/he") ? "Предпросмотр будет доступен после обработки" : "Предпросмотр недоступен"}</div>}</div><p className="truncate px-2 pt-2 text-[10px]">{file.name}</p><p className="px-2 pb-2 text-[10px] text-[var(--muted)]">{uploadProgress && index < uploadProgress.completedCount ? "Готово" : uploadProgress?.fileIndex === index ? uploadProgress.phase === "processing" ? "Обрабатывается…" : uploadProgress.filePercent + "% · загружается" : "В очереди"}</p></div>)}</div>}
           {files.length > 0 && <p className="text-xs text-[var(--muted)] sm:col-span-2">Выбрано: {files.length} · общий предел 120 МБ. Успешные снимки сохранятся, а оставшиеся можно отправить повторно.</p>}
           <label className="grid gap-1 text-sm">Доступ<select disabled={Boolean(albumId)} value={activeVisibility} onChange={(event) => { const next = event.target.value as "private" | "shared"; setVisibility(next); if (albumId && activeUploadAlbum?.visibility !== next) setAlbumId(""); }} className="min-h-11 rounded-xl border border-[var(--line)] bg-white px-3"><option value="private">Личное · только для меня</option><option value="shared">Общее · видно партнёру</option></select></label>

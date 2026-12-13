@@ -1,6 +1,8 @@
 import Capacitor
 import Foundation
 import UIKit
+import QuickLook
+import UserNotifications
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -15,6 +17,9 @@ final class TwoAPI: CAPPlugin, CAPBridgedPlugin {
     let identifier = "TwoAPI"
     let jsName = "TwoAPI"
     let pluginMethods = [
+        CAPPluginMethod(name: "transfer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "privacy", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "endRefresh", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "environment", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "request", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise)
@@ -30,7 +35,72 @@ final class TwoAPI: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["origin": origin])
     }
 
-    private let sessions = SessionStore()
+    private let sessions = SessionStore.shared
+
+    private let transferQueue = ImageTransfer()
+
+    @objc func transfer(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { call.reject("Нет номера загрузки."); return }
+        Task {
+            do {
+                switch call.getString("action") {
+                case "start":
+                    guard try await sessions.current() != nil else { throw URLError(.userAuthenticationRequired) }
+                    try await transferQueue.start(id, target: call.getString("url") ?? "",
+                                                  type: call.getString("type") ?? "", size: call.getInt("size") ?? 0)
+                case "append": try await transferQueue.append(id, encoded: call.getString("data") ?? "")
+                case "cancel": await transferQueue.cancel(id)
+                case "send":
+                    guard try await sessions.current() != nil else { throw URLError(.userAuthenticationRequired) }
+                    try await transferQueue.upload(id, transport: transport) { [weak self] percent in
+                        self?.notifyListeners("transferProgress", data: ["id": id, "percent": percent])
+                    }
+                default: throw URLError(.badURL)
+                }
+                call.resolve()
+            } catch {
+                call.reject("Не удалось передать фотографию.")
+            }
+        }
+    }
+
+    @objc func endRefresh(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.bridge?.webView?.scrollView.refreshControl?.endRefreshing()
+            call.resolve()
+        }
+    }
+
+    @objc func privacy(_ call: CAPPluginCall) {
+        Task {
+            do {
+                switch call.getString("action") {
+                case "face":
+                    guard let enabled = call.getBool("enabled") else { throw URLError(.badURL) }
+                    try await sessions.setProtection(enabled)
+                case "clearWidgets":
+                    await sessions.clearWidgets()
+                    guard !WidgetSnapshot.enabled else { throw URLError(.cannotRemoveFile) }
+                case "publish":
+                    func date(_ key: String) -> Date? {
+                        guard let seconds = call.getDouble(key), seconds.isFinite else { return nil }
+                        return Date(timeIntervalSince1970: seconds)
+                    }
+                    let data = WidgetSnapshot(written: Date(), start: date("start"),
+                                              event: date("event"), anniversary: date("anniversary"))
+                    try await sessions.publish(data, revision: call.getString("revision") ?? "")
+                case "status": break
+                default: throw URLError(.badURL)
+                }
+                let (widgets, revision) = try await sessions.widgetAccess()
+                let face = try await sessions.protected()
+                call.resolve(["face": face, "widgets": widgets, "revision": revision])
+            } catch {
+                call.reject("Не удалось изменить настройки устройства.")
+            }
+        }
+    }
+
     private let transport: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -90,8 +160,19 @@ final class TwoAPI: CAPPlugin, CAPBridgedPlugin {
         guard let response = reply as? HTTPURLResponse, response.url == url else {
             throw URLError(.badServerResponse)
         }
+        guard try await sessions.current() == previous else { throw URLError(.cancelled) }
         if response.mimeType == "application/json" {
             try await sessions.update(response, previous: previous)
+            if url.path == "/api/couples/leave" && response.statusCode == 200 {
+                await sessions.clearWidgets()
+            }
+            if (url.path == "/api/auth/logout" && response.statusCode == 200)
+                || (url.path == "/api/auth/me" && response.statusCode == 401) {
+                await MainActor.run {
+                    UIApplication.shared.unregisterForRemoteNotifications()
+                    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                }
+            }
         }
         return (data, response)
     }
@@ -156,6 +237,13 @@ final class TwoAPI: CAPPlugin, CAPBridgedPlugin {
             call.reject("Закройте открытое окно.")
             return
         }
+        if file.pathExtension == "pdf", call.getString("path")?.hasSuffix("?download=1") != true {
+            let preview = DocumentPreview()
+            preview.file = file
+            preview.dataSource = preview
+            controller.present(preview, animated: true) { call.resolve() }
+            return
+        }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = controller.view
         sheet.popoverPresentationController?.sourceRect = controller.view.bounds
@@ -165,4 +253,14 @@ final class TwoAPI: CAPPlugin, CAPBridgedPlugin {
         }
         controller.present(sheet, animated: true)
     }
+}
+
+// Quick Look supplies the system PDF reader and its Share/Save to Files controls.
+private final class DocumentPreview: QLPreviewController, QLPreviewControllerDataSource {
+    var file: URL?
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { file == nil ? 0 : 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        file! as NSURL
+    }
+    deinit { if let file { try? FileManager.default.removeItem(at: file) } }
 }

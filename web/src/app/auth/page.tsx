@@ -1,7 +1,8 @@
 
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { MobileShellContext } from "@/components/device-actions";
+import { useContext, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { getEmailAuthMode } from "@/lib/auth-flow-core.mjs";
 import AppDialog from "@/components/app-dialog";
@@ -11,6 +12,7 @@ type Mode = "login" | "signup";
 type DialogKind = "message" | "recovery-confirm" | "wrong-password";
 
 export default function AuthPage() {
+  const mobile = useContext(MobileShellContext);
   const router = useRouter();
 
   const [step, setStep] = useState<Step>("email");
@@ -302,6 +304,7 @@ export default function AuthPage() {
     if (dialogKind === "recovery-confirm") setDialogKind("message");
   }, [dialogKind]);
 
+  if (checkingAuth && mobile) return mobile.loading;
   if (checkingAuth) {
     return (
       <main className="min-h-screen bg-[var(--color-background)] flex items-center justify-center px-6 text-[var(--color-text-primary)]">

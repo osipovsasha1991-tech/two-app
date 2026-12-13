@@ -3,7 +3,7 @@
 @source "../../web/src/components";
 
 /* The shared space shell already accounts for all four insets. */
-#root > main.min-h-screen {
+.two-client > main.min-h-screen {
   min-height: 100dvh;
   padding-top: max(2rem, env(safe-area-inset-top));
   padding-bottom: max(2rem, env(safe-area-inset-bottom));
@@ -35,4 +35,92 @@ input, textarea, select {
   text-decoration: underline;
   min-height: 44px;
   padding-inline: .5rem;
+}
+
+html {
+  color-scheme: light;
+  font: -apple-system-body;
+  -webkit-text-size-adjust: 100%;
+  scroll-padding: calc(12px + env(safe-area-inset-top)) 0 calc(6rem + env(safe-area-inset-bottom));
+}
+
+body, #root, .two-client { min-height: 100dvh; background: var(--ivory); }
+.two-client .app-shell { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
+.two-client .bottom-nav {
+  background: var(--paper);
+  box-shadow: 0 -3px 20px rgb(23 37 30 / 4%);
+  padding-left: max(6px, env(safe-area-inset-left));
+  padding-right: max(6px, env(safe-area-inset-right));
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+}
+.two-client .nav-item {
+  min-height: 48px;
+  padding: .3rem .1rem;
+  font-size: .65rem;
+  line-height: 1.16;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color .18s, color .18s;
+}
+.two-client .nav-item .nav-icon { font-size: 1.38rem; }
+.keyboard-open .bottom-nav { position: static; padding-bottom: 6px; }
+.keyboard-open .app-shell { padding-bottom: 0; }
+.two-dialog-backdrop {
+  padding-left: max(.75rem, env(safe-area-inset-left));
+  padding-right: max(.75rem, env(safe-area-inset-right));
+  padding-top: max(.75rem, env(safe-area-inset-top));
+}
+.two-dialog { max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 1.5rem); }
+
+.two-skeleton, .two-outage {
+  min-height: 100dvh;
+  background: var(--ivory);
+  color: var(--forest);
+  padding: calc(env(safe-area-inset-top) + 2rem) max(1.5rem, env(safe-area-inset-right))
+           calc(env(safe-area-inset-bottom) + 2rem) max(1.5rem, env(safe-area-inset-left));
+}
+.two-skeleton { width: min(100%, 38rem); margin: auto; }
+.two-skeleton i { display: block; margin-top: 1.25rem; height: 7rem; border-radius: 1.5rem; background: #eae8df; }
+.two-skeleton i:first-child { width: 65%; height: 2rem; margin-top: 3rem; }
+.two-skeleton i:nth-child(2) { height: 13rem; }
+.two-outage {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  align-items: safe center;
+  justify-items: center;
+  overflow-y: auto;
+  z-index: 1200;
+}
+.two-outage > div { max-width: 24rem; text-align: center; }
+.two-outage h1 { font: 2rem/1.1 Georgia, serif; text-wrap: balance; }
+.two-outage .brand { margin: 0 auto 2rem; color: var(--gold); }
+.two-copy { display: grid; gap: .9rem; font-size: .96rem; line-height: 1.55; }
+.two-copy h3 { font: 1.38rem/1.2 Georgia, serif; color: var(--forest); }
+.two-copy input[type=password] {
+  display: block; margin-top: .5rem; padding: .7rem; border: 1px solid var(--line); border-radius: .75rem; width: 100%;
+}
+.two-copy input[type=checkbox] { width: 1.2rem; height: 1.2rem; vertical-align: middle; accent-color: var(--forest); }
+.two-picker { display: flex; flex-wrap: wrap; gap: .65rem; }
+.two-settings { margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.two-footer { margin: auto; max-width: 30rem; text-align: center; padding: 0 1.5rem calc(1.5rem + env(safe-area-inset-bottom)); }
+.two-copy button, .two-picker button, .policy-link {
+  min-height: 44px; border-radius: .88rem; padding: .68rem .95rem; color: var(--forest); border: 1px solid var(--line);
+}
+.two-copy .two-primary, .two-picker button:first-child { background: var(--forest); color: white; }
+.two-copy .two-danger { color: var(--color-error); }
+button.policy-link { font-size: .9rem; text-decoration: underline; text-underline-offset: .22em; border: 0; }
+.two-copy button:disabled { opacity: .6; }
+:focus-visible:not(#outage-title) { outline: 2px solid var(--gold); outline-offset: 3px; }
+
+@keyframes enter-view { from { opacity: .55; translate: 0 .45rem; } }
+@keyframes breathe { to { opacity: .48; } }
+@media (prefers-reduced-motion: no-preference) {
+  [data-space-tab]:not([hidden]), .two-client > main.min-h-screen > div:first-child, .two-outage > div {
+    animation: enter-view .22s ease-out;
+  }
+  .two-skeleton i { animation: breathe .85s ease-in-out infinite alternate; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

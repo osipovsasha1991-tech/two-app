@@ -48,11 +48,19 @@ export function screen() {
 }
 
 export function back() {
-  if (document.querySelector('[role="dialog"],dialog[open]')) {
+  if (Array.isArray(history.state?.__twoDialogStack) && history.state.__twoDialogStack.length) {
+    // TWO 3.3.3 gives each dialog its own entry. Escape would close nested dialogs together.
+    history.back();
+  } else if (document.querySelector('[role="dialog"],dialog[open]')) {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   } else if (history.length > 1) {
     history.back();
   } else if (location.pathname === "/space" && location.search) {
-    router.replace("/space");
+    const params = new URLSearchParams(location.search);
+    if (params.get("trip")) router.replace("/space?tab=collection&module=trips");
+    else if ([...params.keys()].some(key => key !== "tab")) router.replace("/space?tab=" + (params.get("tab") ?? "home"));
+    else router.replace("/space");
+  } else if (location.pathname !== "/space" && location.pathname !== "/auth") {
+    router.replace("/auth");
   }
 }

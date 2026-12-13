@@ -1,7 +1,8 @@
 
 "use client";
 
-import { useState, useEffect, useCallback, useRef, type FormEvent } from "react";
+import { MobileShellContext, DeviceActionsContext } from "@/components/device-actions";
+import { useContext, useState, useEffect, useCallback, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
@@ -60,8 +61,14 @@ type HomeSummary = {
 
 export default function Home() {
   const router = useRouter();
+  const mobile = useContext(MobileShellContext);
+  const localClient = Boolean(mobile);
+  const device = useContext(DeviceActionsContext);
 
   const [activeTab, setActiveTab] = useState("home");
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const [visitedTabs, setVisitedTabs] = useState<string[]>(["home"]);
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -107,6 +114,8 @@ export default function Home() {
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
   const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
   const [calendarCreateEventRequested, setCalendarCreateEventRequested] = useState(false);
+  const tabScrollPositions = useRef(new Map<string, number>());
+  const pendingScrollRestore = useRef<number | null>(null);
 
   const clearCollectionFocus = useCallback(() => setFocusCollectionEntryId(null), []);
   const clearCalendarFocus = useCallback(() => { setFocusCalendarEventId(null); setFocusCalendarEventDate(null); }, []);
@@ -119,13 +128,26 @@ export default function Home() {
 
   function activateTab(tab: string, updateUrl = true) {
     if (!tabs.some((item) => item.id === tab)) return;
+    if (typeof window !== "undefined") {
+      tabScrollPositions.current.set(activeTabRef.current, window.scrollY);
+      pendingScrollRestore.current = tabScrollPositions.current.get(tab) ?? 0;
+    }
     if (tab !== "profile") setFocusWishlistItemId(null);
     if (tab !== "memories") setFocusPhotoId(null);
+    setProfileSettings(false);
     setActiveTab(tab);
+    setVisitedTabs((current) => current.includes(tab) ? current : [...current, tab]);
     if (updateUrl && typeof window !== "undefined") {
-      window.history.pushState({ twoTab: tab }, "", `/space?tab=${encodeURIComponent(tab)}`);
+      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: false, twoScrollY: tabScrollPositions.current.get(activeTab) ?? window.scrollY }, "", `/space?tab=${encodeURIComponent(tab)}`);
     }
   }
+
+  useEffect(() => {
+    if (pendingScrollRestore.current === null) return;
+    const scrollY = pendingScrollRestore.current;
+    pendingScrollRestore.current = null;
+    requestAnimationFrame(() => window.scrollTo({ top: scrollY, behavior: "instant" }));
+  }, [activeTab]);
 
   function openPartnerWishlistItem(itemId: string) {
     setProfileSection("wishlist");
@@ -317,7 +339,7 @@ export default function Home() {
       const upload = await start.json();
       if (!start.ok) throw new Error(upload.error || "Не удалось начать загрузку.");
       uploadId = upload.id as string;
-      await uploadPresignedImage(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setAvatarProgress });
+      await (device?.uploadImage ?? uploadPresignedImage)(upload.url as string, upload.fields as Record<string, string>, file, { onProgress: setAvatarProgress });
       setAvatarStage("processing");
       const complete = await fetch("/api/profile/avatar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", id: upload.id }) });
       const result = await complete.json();
@@ -360,7 +382,12 @@ export default function Home() {
           cache: "no-store",
         });
 
+        if (!active) return;
         if (!authResponse.ok) {
+          if (localClient && authResponse.status !== 401) {
+            window.dispatchEvent(new Event("two:unavailable"));
+            return;
+          }
           router.replace("/auth?next=/");
           return;
         }
@@ -369,7 +396,12 @@ export default function Home() {
           cache: "no-store",
         });
 
+        if (!active) return;
         if (!coupleResponse.ok) {
+          if (localClient) {
+            window.dispatchEvent(new Event("two:unavailable"));
+            return;
+          }
           router.replace("/setup");
           return;
         }
@@ -399,7 +431,8 @@ export default function Home() {
         }
       } catch {
         if (!active) return;
-        router.replace("/auth");
+        if (localClient) window.dispatchEvent(new Event("two:unavailable"));
+        else router.replace("/auth");
       }
     }
 
@@ -408,17 +441,25 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [router, localClient]);
 
   useEffect(() => {
-    const syncTab = () => {
+    const syncTab = (event?: PopStateEvent) => {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get("tab") || "home";
+      const nextTab = tabs.some((item) => item.id === tab) ? tab : "home";
+      pendingScrollRestore.current = typeof event?.state?.twoScrollY === "number"
+        ? event.state.twoScrollY
+        : tabScrollPositions.current.get(nextTab) ?? 0;
       if (tabs.some((item) => item.id === tab)) setActiveTab(tab);
+      setVisitedTabs((current) => current.includes(nextTab) ? current : [...current, nextTab]);
       setFocusCollectionEntryId(params.get("entry"));
       setFocusTripId(params.get("trip"));
       setFocusCalendarEventId(params.get("event"));
       setFocusCalendarEventDate(params.get("eventDate"));
+      setFocusPhotoId(params.get("photo"));
+      setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
+      setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
     syncTab();
     window.addEventListener("popstate", syncTab);
@@ -437,7 +478,10 @@ export default function Home() {
       const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
       const photoId = typeof data.photoId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.photoId) ? data.photoId : null;
       const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
+      tabScrollPositions.current.set(activeTabRef.current, window.scrollY);
+      pendingScrollRestore.current = 0;
       setActiveTab(tab);
+      setVisitedTabs((current) => current.includes(tab) ? current : [...current, tab]);
       setFocusPhotoId(tab === "memories" ? photoId : null);
       setFocusCollectionEntryId(entryId);
       setFocusTripId(tab === "collection" ? tripId : null);
@@ -449,7 +493,9 @@ export default function Home() {
       if (tripId && tab === "collection") params.set("trip", tripId);
       if (eventId) params.set("event", eventId);
       if (eventDate) params.set("eventDate", eventDate);
-      window.history.pushState({ twoTab: tab }, "", `/space?${params.toString()}`);
+      if (photoId && tab === "memories") params.set("photo", photoId);
+      if (data.createEvent === true && tab === "calendar") params.set("createEvent", "1");
+      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
@@ -495,6 +541,7 @@ export default function Home() {
 
   useEffect(() => () => { if (avatarPreview?.startsWith("blob:")) URL.revokeObjectURL(avatarPreview); }, [avatarPreview]);
 
+  if (checkingAuth && mobile) return mobile.loading;
   if (checkingAuth) {
     return (
       <main className="app-shell">
@@ -513,8 +560,7 @@ export default function Home() {
       </header>
 
       <div className="content">
-        {activeTab === "home" ? (
-          <>
+        {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             <div className="home-overview">
               <section className="welcome">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
@@ -586,26 +632,42 @@ export default function Home() {
               {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} записей</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
             </div>
-          </>
-        ) : activeTab === "calendar" ? (
+        </div>}
+        {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>
           <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
-        ) : activeTab === "collection" ? (
-          <>
-            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
-          </>
-        ) : activeTab === "memories" ? (
-          couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>
-        ) : activeTab === "profile" ? (
+        </div>}
+        {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
+            {couple ? <CollectionWorkspace key={mobile?.refresh.collection} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+        </div>}
+        {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
+          {couple ? <><CoupleEntries key={mobile?.refresh.memories} kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} key={mobile ? "photos-" + mobile.refresh.memories : undefined} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+        </div>}
+        {visitedTabs.includes("profile") && <div data-space-tab="profile" hidden={activeTab !== "profile"}>
           <section className="couple-page">
             <header className="flex items-start justify-between gap-4">
               <div><p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ПРОФИЛЬ"}</p><h1 className="couple-title">Ваш <em>профиль.</em></h1></div>
-              <button type="button" onClick={() => setProfileSettings(true)} aria-label="Настройки аккаунта" title="Настройки аккаунта" className="grid size-12 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] transition hover:bg-[var(--ivory)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--forest)]">
+              <button type="button" onClick={() => {
+                setProfileSettings(true);
+                const params = new URLSearchParams(window.location.search);
+                params.set("tab", "profile");
+                params.set("settings", "1");
+                window.history.pushState({ ...(window.history.state ?? {}), twoTab: "profile", twoProfileSettings: true }, "", `/space?${params.toString()}`);
+              }} aria-label="Настройки аккаунта" title="Настройки аккаунта" className="grid size-12 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] transition hover:bg-[var(--ivory)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--forest)]">
                 <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 2.94-.09-.03a1.7 1.7 0 0 0-1.78.4l-.07.07h-3.4l-.02-.1a1.7 1.7 0 0 0-1.3-1.3l-.1-.02-1.7-2.94.07-.06A1.7 1.7 0 0 0 9.6 14l-.03-.09-2.94-1.7v-.42l2.94-1.7.03-.09a1.7 1.7 0 0 0-.4-1.78L9.13 8.16l1.7-2.94.1.02a1.7 1.7 0 0 0 1.3-1.3l.02-.1h3.4l.07.07a1.7 1.7 0 0 0 1.78.4l.09-.03 1.7 2.94-.06.06A1.7 1.7 0 0 0 19.4 9l.03.09 2.94 1.7v.42l-2.94 1.7-.03.09z" transform="translate(-2 -1)"/></svg>
               </button>
             </header>
 
             {profileSettings ? <section className="settings-panel mt-4 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
-              <button type="button" onClick={() => setProfileSettings(false)} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
+              <button type="button" onClick={() => {
+                const state = window.history.state;
+                if (state && typeof state === "object" && (state as Record<string, unknown>).twoProfileSettings === true) window.history.back();
+                else {
+                  setProfileSettings(false);
+                  const params = new URLSearchParams(window.location.search);
+                  params.delete("settings");
+                  window.history.replaceState({ ...(window.history.state ?? {}), twoProfileSettings: false }, "", `/space?${params.toString()}`);
+                }
+              }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Категории, Push и непрочитанные сообщения</p></div>
@@ -620,6 +682,7 @@ export default function Home() {
               </form>
               {passwordMessage && <p role="status" className="mt-3 text-sm text-[var(--forest)]">{passwordMessage}</p>}
               </section>
+              {mobile?.settings}
               <div className="settings-signout mt-5 border-t border-[var(--line)] pt-4">
                 <button type="button" onClick={() => void handleSignOut()} disabled={signingOut} className="min-h-11 w-full rounded-xl border border-[var(--color-error)] px-4 py-2 text-sm font-medium text-[var(--color-error)] disabled:opacity-60">{signingOut ? "Выходим…" : "Выйти из аккаунта"}</button>
               </div>
@@ -662,16 +725,7 @@ export default function Home() {
               </div>}
             </>}
           </section>
-        ) : (
-          <section className="placeholder">
-            <p className="eyebrow">TWO · ВАШ ОБЩИЙ МИР</p>
-            <h1>{tabs.find((tab) => tab.id === activeTab)?.label}</h1>
-            <p>Здесь скоро появится что-то особенное.</p>
-            <button className="back-button" onClick={() => setActiveTab("home")}>
-              На главную
-            </button>
-          </section>
-        )}
+        </div>}
       </div>
 
       <nav className="bottom-nav" aria-label="Основная навигация">
@@ -684,11 +738,12 @@ export default function Home() {
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={() => activateTab(tab.id)}
           >
-            <span className="nav-icon">{tab.icon}</span>
+            <span aria-hidden="true" className="nav-icon">{mobile?.tabIcons[tab.id] ?? tab.icon}</span>
             <span>{tab.label}</span>
           </button>
         ))}
       </nav>
+      {mobile && <span className="sr-only" aria-live="polite" aria-atomic="true">{tabs.find(tab => tab.id === activeTab)?.label}</span>}
       {confirmLeave && couple && <AppDialog
         title="Выйти из пары?"
         description={members.length === 1

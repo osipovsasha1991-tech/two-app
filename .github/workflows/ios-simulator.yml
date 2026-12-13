@@ -1,0 +1,96 @@
+name: TWO iOS Simulator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    env:
+      CAPACITOR_TELEMETRY_DISABLED: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
+      - name: Check Apple toolchain and simulator SDK
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          {
+            sw_vers
+            node --version
+            npm --version
+            xcodebuild -version
+            xcrun swift --version
+            xcrun --sdk iphonesimulator --show-sdk-version
+          } | tee artifacts/toolchain.log
+          grep -Eq '^Xcode 27([.]|$)' artifacts/toolchain.log
+          grep -Eq 'Swift version 6\.[4-9]' artifacts/toolchain.log
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          test "${sdk%%.*}" -ge 27
+      - name: Install locked dependencies and build local React resources
+        run: |
+          set -euo pipefail
+          {
+            npm ci --prefix ../web --no-audit --no-fund
+            npm ci --no-audit --no-fund
+            npm run typecheck
+            npm run lint
+            npm run ios:sync
+            npm test
+          } 2>&1 | tee artifacts/client.log
+      - name: Check both Xcode targets and plists
+        run: |
+          set -euo pipefail
+          {
+            plutil -lint ios/App/App/{Info.plist,App.entitlements,PrivacyInfo.xcprivacy} \
+              ios/App/Widgets/{Info.plist,Widgets.entitlements}
+            xcodebuild -list -project ios/App/App.xcodeproj
+            xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' -showBuildSettings |
+              grep -E ' (IPHONEOS_DEPLOYMENT_TARGET|SWIFT_VERSION|PRODUCT_BUNDLE_IDENTIFIER) = '
+          } 2>&1 | tee artifacts/project.log
+          grep -q 'TwoWidgets' artifacts/project.log
+          grep -q 'IPHONEOS_DEPLOYMENT_TARGET = 17.0' artifacts/project.log
+      - name: Compile the shared Swift package and run XCTest
+        run: |
+          set -euo pipefail
+          xcrun swift test --package-path ios/App/Shared 2>&1 | tee artifacts/swift-tests.log
+      - name: Build App and embedded WidgetKit extension without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$PWD/artifacts/Simulator.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
+            2>&1 | tee artifacts/xcodebuild.log
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
+          test -x "$app/App"
+          test -x "$app/PlugIns/TwoWidgets.appex/TwoWidgets"
+          test -f "$app/public/index.html"
+          ditto -c -k --keepParent "$app" artifacts/TWO-simulator.zip
+      - name: Retain logs, result bundle and unsigned simulator app
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: two-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mobile/artifacts/
+          if-no-files-found: warn
+          retention-days: 7

@@ -85,16 +85,19 @@ test("Capacitor and both Xcode configurations package the same local-only applic
   assert.equal(config.plugins.CapacitorHttp.disabled, true);
   assert.equal(config.loggingBehavior, "none");
   const project = readFileSync("ios/App/App.xcodeproj/project.pbxproj", "utf8");
-  for (const key of ["PRODUCT_BUNDLE_IDENTIFIER = ru.only-two.app;", "MARKETING_VERSION = 1.0.0;", "CURRENT_PROJECT_VERSION = 1;"]) {
+  for (const key of ["PRODUCT_BUNDLE_IDENTIFIER = ru.only-two.app;", "PRODUCT_BUNDLE_IDENTIFIER = ru.only-two.app.widgets;"]) {
     assert.equal(project.split(key).length - 1, 2);
   }
-  assert.equal(project.split("IPHONEOS_DEPLOYMENT_TARGET = 17.0;").length - 1, 4);
+  for (const key of ["MARKETING_VERSION = 1.0.0;", "CURRENT_PROJECT_VERSION = 1;"]) {
+    assert.equal(project.split(key).length - 1, 4);
+  }
+  assert.equal(project.split("IPHONEOS_DEPLOYMENT_TARGET = 17.0;").length - 1, 6);
   assert.ok(project.includes("PrivacyInfo.xcprivacy in Resources"));
   assert.ok(project.includes("TwoAPI.swift in Sources"));
   assert.ok(project.includes("SessionStore.swift in Sources"));
   const swift = readFileSync("ios/App/CapApp-SPM/Package.swift", "utf8");
   assert.ok(swift.includes("platforms: [.iOS(.v17)]"));
-  for (const plugin of ["App", "Calendar", "Network", "Keyboard", "Share", "PushNotifications"]) {
+  for (const plugin of ["App", "Calendar", "Camera", "Haptics", "Network", "Keyboard", "Share", "PushNotifications"]) {
     assert.ok(swift.includes('.product(name: "Capacitor' + plugin + '"'));
   }
 });
