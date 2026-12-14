@@ -8,6 +8,53 @@ export type Upload={file:File;url:string;key:string;id?:string;progress:number;s
 const duration=(s:number)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
 export const types={photo:"Фото",video:"Видео",voice:"Голосовое сообщение",document:"Документ"};
 const url=(chat:string,f:Media)=>"/api/messaging/conversations/"+chat+"/files/"+f.id;
+export function FileActions({chat,file}:{chat:string;file:Media}){
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  async function share(){
+    setBusy(true);setError("");
+    try{
+      const response=await fetch(url(chat,file),{cache:"no-store",signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw Error();
+      const data={files:[new File([await response.blob()],file.name,{type:file.mime})]};
+      if(!navigator.canShare(data))throw Error();
+      await navigator.share(data);
+    }catch(e){
+      if((e as Error).name!=="AbortError")setError("Не удалось поделиться. Скачайте файл.");
+    }finally{setBusy(false);}
+  }
+  return <>
+    <a download href={url(chat,file)+"?download"}>Скачать {file.name}</a>
+    {typeof navigator.share==="function"&&typeof navigator.canShare==="function"&&
+      <button type="button" disabled={busy} onClick={share}>{busy?"Подготовка…":"Поделиться"}</button>}
+    {error&&<p role="alert">{error}</p>}
+  </>;
+}
+
+function DocumentDownload({chat,file}:{chat:string;file:Media}){
+  const [state,setState]=useState<"idle"|"loading"|"error">("idle");
+  async function download(){
+    setState("loading");
+    try{
+      const response=await fetch(url(chat,file)+"?download",{cache:"no-store",signal:AbortSignal.timeout(30000)});
+      if(!response.ok||response.headers.get("content-type")!==file.mime)throw Error();
+      const blob=await response.blob();
+      if(blob.size!==file.size)throw Error();
+      const link=document.createElement("a");
+      link.href=URL.createObjectURL(blob);
+      link.download=file.name;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+      setState("idle");
+    }catch{setState("error");}
+  }
+  return <div>
+    <strong><svg className="inline-block mr-1" width="18" height="20" viewBox="0 0 18 20" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 1h9l5 5v13H2z M11 1v5h5 M5 10h8 M5 14h6"/></svg>
+      {file.name} · {Math.ceil(file.size/1024)} КБ</strong>
+    <button className="underline" disabled={state==="loading"} onClick={download}>{state==="loading"?"Скачиваем…":state==="error"?"Повторить":"Скачать"}</button>
+    {state==="error"&&<p role="alert">Документ недоступен. Проверьте соединение.</p>}
+  </div>;
+}
 function Player({file,src}:{file:Media;src:string}){
   const video=useRef<HTMLVideoElement>(null);
   const audio=useRef<HTMLAudioElement>(null);
@@ -34,24 +81,15 @@ function Player({file,src}:{file:Media;src:string}){
 export function Gallery({files,chat}:{files:Media[];chat:string}){
   const [index,show]=useState(-1);
   const [zoom,setZoom]=useState(false);
-  const [error,setError]=useState(false);
   const photos=files.filter(f=>f.kind==="photo"),current=photos[index];
-  async function share(){
-    try{
-      const response=await fetch(url(chat,current),{cache:"no-store"});
-      if(!response.ok)throw Error();
-      const file=new File([await response.blob()],current.name,{type:current.mime});
-      await navigator.share({files:[file]});
-    }catch(e){if((e as Error).name!=="AbortError")setError(true);}
-  }
   return <div className="chat-files">
     {files.map(file=><div key={file.id} className={file.kind}>
-      {file.kind==="photo"?<button type="button" aria-label="Открыть фотографию" onClick={()=>{show(photos.indexOf(file));setZoom(false);setError(false);}}>
+      {file.kind==="photo"?<button type="button" aria-label="Открыть фотографию" onClick={()=>{show(photos.indexOf(file));setZoom(false);}}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img alt="Фото" loading="lazy" src={url(chat,file)+"?thumb"}/></button>:<>
-        {file.kind==="document"?<strong>▤ {file.name} · {Math.ceil(file.size/1024)} КБ</strong>:<>
-          <Player file={file} src={url(chat,file)}/><span>{duration(file.duration??0)}</span></>}
-        <a download href={url(chat,file)+"?download"}>Скачать</a></>}
+        {file.kind==="document"?<DocumentDownload chat={chat} file={file}/>:<>
+          <Player file={file} src={url(chat,file)}/><span>{duration(file.duration??0)}</span>
+          <a download href={url(chat,file)+"?download"}>Скачать</a></>}</>}
     </div>)}
     {current&&<AppDialog fullScreen title="Фотография" onClose={()=>show(-1)}>
       <div className="overflow-auto max-h-[65dvh]">
@@ -61,9 +99,7 @@ export function Gallery({files,chat}:{files:Media[];chat:string}){
       <div className="flex flex-wrap items-center gap-3">
         {photos.length>1&&<><button disabled={!index} onClick={()=>show(index-1)}>Предыдущая</button><button disabled={index>=photos.length-1} onClick={()=>show(index+1)}>Следующая</button></>}
         <button onClick={()=>setZoom(!zoom)}>{zoom?"Уменьшить":"Увеличить"}</button>
-        <a download href={url(chat,current)+"?download"}>Скачать</a>
-        {typeof navigator.share==="function"&&<button onClick={share}>Поделиться</button>}
-        {error&&<p>Не удалось поделиться файлом.</p>}
+        <FileActions key={current.id} chat={chat} file={current}/>
       </div>
     </AppDialog>}
   </div>;
@@ -86,6 +122,7 @@ export function Attach({route,account,change}:Props){
   const [error,warn]=useState("");
   const [recording,record]=useState(false);
   const recorder=useRef<MediaRecorder|null>(null);
+  const requesting=useRef(false);
   const [elapsed,time]=useState(0);
   const pending=useRef<XMLHttpRequest|null>(null);
   const running=useRef(false);
@@ -96,7 +133,10 @@ export function Attach({route,account,change}:Props){
     return ()=>{
       mounted.current=false;
       pending.current?.abort();
-      recorder.current?.stream.getTracks().forEach(t=>t.stop());
+      const rec=recorder.current;
+      recorder.current=null;
+      if(rec?.state==="recording")rec.stop();
+      rec?.stream.getTracks().forEach(t=>t.stop());
       files.forEach(item=>URL.revokeObjectURL(item.url));
     };
   },[]);
@@ -159,21 +199,27 @@ export function Attach({route,account,change}:Props){
     list.current.splice(list.current.indexOf(item),1);refresh();
   }
   async function start(){
+    if(requesting.current||recorder.current)return;
+    requesting.current=true;
     warn("");
     let stream:MediaStream|undefined;
     try{
       const mime=["audio/mp4;codecs=mp4a.40.2","audio/webm;codecs=opus","audio/mp4"].find(t=>MediaRecorder.isTypeSupported(t));
       if(!mime||!navigator.mediaDevices)throw Error();
       stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(!mounted.current||recorder.current) {stream.getTracks().forEach(t=>t.stop());return;}
+      if(!mounted.current||recorder.current||list.current.length) {stream.getTracks().forEach(t=>t.stop());return;}
       const rec=recorder.current=new MediaRecorder(stream,{mimeType:mime,audioBitsPerSecond:64000});
       const chunks:Blob[]=[];
       let bytes=0;
       const stop=()=>{if(rec.state==="recording")rec.stop();};
-      const abort=()=>{recorder.current=null;warn("Запись прервана.");stop();};
+      const abort=()=>{
+        if(recorder.current!==rec)return;
+        recorder.current=null;warn("Запись прервана.");stop();
+      };
       rec.ondataavailable=e=>{chunks.push(e.data);bytes+=e.data.size;if(bytes>8388608)abort();};
       rec.onerror=abort;
       stream.getAudioTracks()[0].onended=abort;
+      rec.start(500);
       const timer=setTimeout(stop,599000);
       rec.onstop=()=>{
         clearTimeout(timer);
@@ -183,14 +229,18 @@ export function Attach({route,account,change}:Props){
         if(recorder.current===rec&&bytes)add([new File(chunks,mime.includes("mp4")?"voice.m4a":"voice.weba",{type:mime.split(";")[0]})]);
         recorder.current=null;
       };
-      rec.start(500);record(true);time(0);
-    }catch{stream?.getTracks().forEach(t=>t.stop());recorder.current=null;warn("Запись недоступна. Проверьте микрофон и разрешение браузера.");}
+      record(true);time(0);
+    }catch(e){
+      stream?.getTracks().forEach(t=>t.stop());recorder.current=null;
+      const name=(e as Error).name;
+      warn(name==="NotAllowedError"?"Разрешите доступ к микрофону в настройках браузера.":name==="NotFoundError"?"Микрофон не найден.":"Запись недоступна. Проверьте микрофон и разрешение браузера.");
+    }finally{requesting.current=false;}
   }
   return <>
     <input hidden ref={input} type="file" multiple accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.mp4,.mov,.webm,.pdf,.txt,.docx,.xlsx,.pptx"
       onChange={e=>{add(Array.from(e.target.files??[]));e.target.value="";}}/>
     {!recording&&<button type="button" aria-label="Вложения" onClick={()=>input.current?.click()}>＋</button>}
-    {recording?<div className="voice-record"><span>● {duration(elapsed)}</span><button type="button" onClick={()=>recorder.current?.stop()}>Стоп</button>
+    {recording?<div className="voice-record"><span aria-label="Идёт запись" role="timer">{duration(elapsed)}</span><button type="button" onClick={()=>recorder.current?.stop()}>Стоп</button>
       <button type="button" onClick={()=>{const rec=recorder.current;recorder.current=null;rec?.stop();}}>Отмена</button></div>:
       !items.length&&<button type="button" className="mic" aria-label="Записать голосовое" onClick={start}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>

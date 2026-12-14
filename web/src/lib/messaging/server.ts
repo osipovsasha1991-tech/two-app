@@ -61,15 +61,19 @@ async function hydrate(client:PoolClient,rows:MessageRow[],id:string,user:string
   const responses=await client.query("SELECT * FROM messaging.actions WHERE message_id=ANY($1::uuid[])",[ids]);
   const replies=rows.map(r=>r.reply_id).filter(Boolean);
   const originals=replies.length?(await client.query("SELECT m.* FROM messaging.messages m WHERE m.id=ANY($1::uuid[]) AND m.conversation_id=$2 AND "+visible,[replies,id])).rows:[];
-  const files=rows.some(r=>r.has_files)?(await client.query("SELECT * FROM messaging.files WHERE message_id=ANY($1::uuid[]) AND state='linked' ORDER BY position",[ids])).rows:[];
+  const fileIds=rows.filter(r=>r.has_files).map(r=>r.id);
+  for(const original of originals)if(original.has_files&&!fileIds.includes(original.id))fileIds.push(original.id);
+  const files=fileIds.length?(await client.query("SELECT * FROM messaging.files WHERE message_id=ANY($1::uuid[]) AND state='linked' ORDER BY position",[fileIds])).rows:[];
   return rows.map(row=>{
     const actions=responses.rows.filter(a=>a.message_id===row.id);
     const hidden=actions.some(a=>a.kind==="hide");
     if(hidden||row.deleted)return {id:row.id,seq:row.seq,hidden,deleted:true,text:"",createdAt:row.created_at,mine:row.sender_id===user,files:[],reactions:[],version:row.version};
     const original=originals.find(m=>m.id===row.reply_id);
     const quote=original&&message(original,id,user,dek);
+    const first=quote&&!quote.text&&files.find(f=>f.message_id===quote.id);
+    const label=first?({photo:"Фото",voice:"Голосовое сообщение",video:"Видео",document:"Документ"} as Record<string,string>)[metadata(first,dek).kind]:null;
     return {...message(row,id,user,dek),
-      quote:quote?{id:quote.id,mine:quote.mine,text:quote.text.slice(0,100)||"Вложение"}:null,
+      quote:quote?{id:quote.id,mine:quote.mine,text:[...quote.text].slice(0,100).join("")||label||"Вложение"}:null,
       files:files.filter(f=>f.message_id===row.id).map(f=>({id:f.id,...metadata(f,dek)})),
       pinned:actions.some(a=>a.kind==="pin"),
       reactions:actions.filter(a=>a.kind==="reaction").map(a=>({mine:a.actor===user,symbol:a.symbol}))};

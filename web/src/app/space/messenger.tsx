@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
-import {Attach,Gallery,types,type Media,type Upload} from "./chat-media";
+import {Attach,FileActions,Gallery,types,type Media,type Upload} from "./chat-media";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
@@ -56,7 +56,10 @@ export default function Messenger({account,active,badge,invite}:Props){
   const [refresh,reset]=useState(0);
   const [archivePages,setPages]=useState(1);
   const route="conversations/"+id;
-  const draft=drafts[id]??"";
+  const [editing,editSet]=useState<Msg>();
+  const [editedText,setEditedText]=useState("");
+  const [saving,setSaving]=useState(false);
+  const draft=editing?editedText:drafts[id]??"";
   const pending=queue[id]??[];
   const archived=chat?.archived;
 
@@ -161,6 +164,7 @@ export default function Messenger({account,active,badge,invite}:Props){
         }));
         results(old=>old.filter(m=>!changed.has(m.id)&&!(m.replyId&&changed.has(m.replyId))));
         replySet(old=>old&&changed.has(old.id)?(changed.get(old.id)?.deleted?undefined:changed.get(old.id)):old);
+        editSet(old=>old&&changed.get(old.id)?.deleted?undefined:old);
       }
       setError("");
       setChat(result);
@@ -169,6 +173,7 @@ export default function Messenger({account,active,badge,invite}:Props){
         setQueue(old=>({...old,[id]:(old[id]??[]).filter(m=>!result.messages.some(row=>row.clientMessageId===m.clientMessageId))}));
       }
       if(result.archived){
+        editSet(undefined);setEditedText("");replySet(undefined);uploadSet([]);
         setQueue(old=>({...old,[id]:[]}));
         setDrafts(old=>({...old,[id]:""}));
         const total=await get<{unread:number}>("unread");
@@ -263,6 +268,7 @@ export default function Messenger({account,active,badge,invite}:Props){
 
   function change(text:string){
     activity.current=Date.now();
+    if(editing){setEditedText(text);return;}
     setDrafts(old=>({...old,[id]:text}));
     if(!offline && (!text || Date.now()-typing.current>=3000)){
       typing.current=text?Date.now():0;
@@ -302,7 +308,6 @@ export default function Messenger({account,active,badge,invite}:Props){
   const [busy,working]=useState(false);
   const searchRequest=useRef<AbortController|null>(null);
   const [reply,replySet]=useState<Msg>();
-  const [editing,editSet]=useState<Msg>();
   const [uploads,uploadSet]=useState<Upload[]>([]);
   const [clientId,setClientId]=useState("");
   const [batch,advance]=useState(0);
@@ -310,8 +315,14 @@ export default function Messenger({account,active,badge,invite}:Props){
   const hold=useRef<number>(0);
   const focused=rows.find(m=>m.id===picked);
   const field=useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(()=>{
+    const node=field.current;
+    if(!node)return;
+    node.style.height="auto";
+    node.style.height=Math.min(116,node.scrollHeight)+"px";
+  },[draft,id,editing]);
   useEffect(()=>{
-    queueMicrotask(()=>{pick("");panelSet(null);replySet(undefined);editSet(undefined);uploadSet([]);setPins([]);querySet("");results([]);nextSet(null);});
+    queueMicrotask(()=>{pick("");panelSet(null);replySet(undefined);editSet(undefined);setEditedText("");uploadSet([]);setPins([]);querySet("");results([]);nextSet(null);working(false);});
     return ()=>searchRequest.current?.abort();
   },[id]);
   async function act(m:Msg,op:string,extra:object={}){
@@ -330,8 +341,13 @@ export default function Messenger({account,active,badge,invite}:Props){
     }catch{if(!req.signal.aborted){panelSet(null);setError("Поиск недоступен.");}}
     finally{if(!req.signal.aborted)working(false);}
   }
-  async function jump(mid:string){
+  function closePanel(){
+    searchRequest.current?.abort();
+    working(false);
     panelSet(null);
+  }
+  async function jump(mid:string){
+    closePanel();
     const owner=transport.current;
     let before=rows[0]?.seq;
     let found=rows.some(m=>m.id===mid);
@@ -354,9 +370,14 @@ export default function Messenger({account,active,badge,invite}:Props){
     }catch{setError("Сообщение недоступно.");}
   }
   function submit(){
-    if([...draft].length>8000||uploads.some(u=>u.state!=="Готово"))return;
+    if(saving||[...draft].length>8000||uploads.some(u=>u.state!=="Готово"))return;
     if(editing){
-      if(draft.trim()||editing.files.length)void act(editing,"edit",{text:draft}).then(ok=>{if(ok){editSet(undefined);change("");}});
+      if(draft.trim()||editing.files.length){
+        setSaving(true);
+        void act(editing,"edit",{text:draft.trim()?draft:""}).then(ok=>{
+          if(ok)editSet(old=>old===editing?undefined:old);
+        }).finally(()=>setSaving(false));
+      }
       return;
     }
     if(!draft.trim()&&!uploads.length)return;
@@ -380,7 +401,7 @@ export default function Messenger({account,active,badge,invite}:Props){
     {list?.items.map((c,i)=><Fragment key={c.id}>
       {c.archived&&!list.items[i-1]?.archived&&<h2>Архив</h2>}
       <button className="chat-row" onClick={()=>open(c.id)}>
-        <Portrait chat={c}/><span className="min-w-0 flex-1"><strong>{title(c)}</strong>{!c.archived&&<small className="block">Ваш партнёр · Закреплено</small>}{c.muted&&!c.archived&&" · Без звука"}<span className="block truncate text-sm">{c.preview||"Начните разговор"}</span></span>
+        <Portrait chat={c}/><span className="min-w-0 flex-1"><strong>{title(c)}</strong>{!c.archived&&<small className="block">Ваш партнёр <svg aria-label="Закреплено" role="img" className="inline-block text-[var(--gold)]" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M13 3l8 8-4 1-4 4v4l-9-9h4l4-4z M9 15l-6 6"/></svg></small>}{c.muted&&!c.archived&&" · Без звука"}<span className="block truncate text-sm">{c.preview||"Начните разговор"}</span></span>
         <span className="text-xs">{day(c.time)}<br/>{time(c.time)} {!!c.unread&&<b>{c.unread}</b>}</span>
       </button></Fragment>)}
     {list?.nextBefore&&<button onClick={()=>setPages(n=>n+1)}>Ещё переписки</button>}
@@ -425,23 +446,24 @@ export default function Messenger({account,active,badge,invite}:Props){
           </>}
         </article>}
       </Fragment>)}
-      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.failed?<button onClick={()=>void send(m)}>Ошибка отправки · Повторить</button>:<small aria-label="Отправляется">◷</small>}</article>)}
+      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.files.length>0&&<small>Вложений · {m.files.length}</small>}{m.failed?<button onClick={()=>void send(m)}><span aria-hidden>⚠ </span>Ошибка отправки · Повторить</button>:<small role="status"><span aria-hidden>◷</span><span className="sr-only">Отправляется</span></small>}</article>)}
     </div>
     {away&&<button className="chat-down" onClick={()=>{const el=scroller.current;if(el)el.scrollTop=el.scrollHeight;}}>К последнему ↓</button>}
     {!archived&&(reply||editing)&&<div className="chat-mode"><span className="truncate">{editing?"Изменение":reply?.mine?"Вы":"Партнёр"} · {snippet((editing||reply)!)}</span>
       <button onClick={()=>{if(editing)change("");editSet(undefined);replySet(undefined);}}>Отмена</button></div>}
     {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form className="chat-compose" onSubmit={e=>{e.preventDefault();submit();}}>
       {!editing&&<Attach key={id+batch} account={account} route={route} change={(files,cid)=>{uploadSet(files);setClientId(cid);}}/>}
-      <textarea ref={field} aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft} onChange={e=>{change(e.target.value);e.target.style.height="auto";e.target.style.height=Math.min(116,e.target.scrollHeight+2)+"px";}}
+      <textarea ref={field} disabled={saving} aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft} onChange={e=>change(e.target.value)}
         onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&matchMedia("(pointer:fine)").matches){e.preventDefault();submit();}}}/>
-      {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length)}>↑</button>}
+      {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={saving||uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length)}>↑</button>}
     </form>}
-    {panel&&<AppDialog title={panel==="search"?"Поиск":"Закреплённые сообщения"} onClose={()=>{panelSet(null);searchRequest.current?.abort();}}>
+    {panel&&<AppDialog title={panel==="search"?"Поиск":"Закреплённые сообщения"} onClose={closePanel}>
       {panel==="search"&&<form onSubmit={e=>{e.preventDefault();void search();}}><input placeholder="Текст или имя файла" className="min-w-0 flex-1" maxLength={128} value={query} onChange={e=>{searchRequest.current?.abort();querySet(e.target.value);results([]);nextSet(null);working(false);}}/><button disabled={!query.trim()||busy}>Найти</button></form>}
       {(panel==="search"?matches:pins).map(m=>{
-        const text=panel==="search"?[m.text,...m.files.map(f=>f.name)].find(t=>t.toLowerCase().includes(query.trim().toLowerCase()))||snippet(m):snippet(m);
-        const offset=panel==="search"?text.toLowerCase().indexOf(query.trim().toLowerCase()):-1;
-        return <button className="chat-result" key={m.id} onClick={()=>void jump(m.id)}>{day(m.createdAt)} · {offset<0?text:<>{text.slice(Math.max(0,offset-35),offset)}<mark>{text.slice(offset,offset+query.trim().length)}</mark>{text.slice(offset+query.trim().length,offset+query.trim().length+35)}</>}</button>;
+        const needle=query.trim().normalize().toLowerCase();
+        const text=panel==="search"?[m.text,...m.files.map(f=>f.name)].map(t=>t.normalize()).find(t=>t.toLowerCase().includes(needle))||snippet(m):snippet(m);
+        const offset=panel==="search"?text.toLowerCase().indexOf(needle):-1;
+        return <button className="chat-result" key={m.id} onClick={()=>void jump(m.id)}>{day(m.createdAt)} · {offset<0?text:<>{text.slice(Math.max(0,offset-35),offset)}<mark>{text.slice(offset,offset+needle.length)}</mark>{text.slice(offset+needle.length,offset+needle.length+35)}</>}</button>;
       })}
       {panel==="search"&&(busy?"Ищем…":<>{!matches.length&&<p>Нет результатов в проверенной части истории</p>}{next&&<button onClick={()=>void search(next)}>Продолжить поиск · ещё 40</button>}</>)}
     </AppDialog>}
@@ -454,13 +476,13 @@ export default function Messenger({account,active,badge,invite}:Props){
         })}</div>
         {focused.reactions.map((r,i)=><span key={i}>{r.mine?"Вы":"Партнёр"} {r.symbol} </span>)}
         {!editing&&<button onClick={()=>{replySet(focused);pick("");}}>Ответить</button>}
-        {focused.mine&&!uploads.length&&<button onClick={()=>{replySet(undefined);editSet(focused);change(focused.text);pick("");}}>Изменить</button>}
+        {focused.mine&&!uploads.length&&<button onClick={()=>{replySet(undefined);editSet(focused);setEditedText(focused.text);pick("");}}>Изменить</button>}
         <button onClick={()=>void act(focused,focused.pinned?"unpin":"pin")}>{focused.pinned?"Открепить":"Закрепить"}</button>
         <button onClick={()=>void act(focused,"hide")}>Удалить у себя</button>
         {focused.mine&&<button onClick={()=>{if(confirm("Удалить сообщение у обоих участников?"))void act(focused,"delete");}}>Удалить у всех</button>}
       </>}
       {!!focused.text&&<button onClick={()=>{void navigator.clipboard.writeText(focused.text).catch(()=>setError("Не удалось скопировать"));pick("");}}>Копировать текст</button>}
-      {focused.files.map(f=><a download key={f.id} href={"/api/messaging/"+route+"/files/"+f.id+"?download"}>Скачать {f.name}</a>)}
+      {focused.files.map(f=><FileActions key={f.id} chat={id} file={f}/>)}
       </div>
     </AppDialog>}
     {[...draft].length>8000&&<small>Максимум 8 000 символов</small>}

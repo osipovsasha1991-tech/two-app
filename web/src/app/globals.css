@@ -1947,6 +1947,14 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-quote,.chat-result{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:44px;padding:9px;border-left:3px solid #bb995d;text-align:left;background:#ab914022}
 .chat-result{white-space:normal;overflow-wrap:anywhere;margin-bottom:8px}
 .chat-options{display:grid;gap:4px;overflow-wrap:anywhere}
+.chat-room :is(button,a){min-width:44px;min-height:44px}
+.chat-options a,.chat-files a{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.chat-options a{text-decoration:underline}
+.chat-room .two-dialog .chat-options{grid-template-columns:minmax(0,1fr)}
+.chat-room .two-dialog form{flex-wrap:wrap}
+.chat-room .two-dialog input{min-height:44px}
+.chat-room .chat-compose .voice-record>span{font-variant-numeric:tabular-nums}
+.chat-room .chat-compose .voice-record>span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--color-error)}
 .chat-options button[aria-pressed=true]{background:var(--ivory);outline:1px solid var(--forest);border-radius:50%}
 .chat-history .lit{outline:3px solid #be954f}
 .chat-history article:has(.chat-files){width:min(86%,400px)}
@@ -1955,6 +1963,8 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-files .photo button,.chat-files img{width:100%;border-radius:12px;object-fit:cover;max-height:42dvh}
 .chat-files video,.chat-files audio,.chat-previews audio{width:100%;max-width:100%;max-height:40dvh}
 .chat-files a{padding:5px;text-decoration:underline}
+.chat-files .document>div{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center;overflow-wrap:anywhere}
+.chat-files .document strong{min-width:0}
 .chat-room form.chat-compose{flex-wrap:wrap;gap:5px}
 .chat-compose textarea{order:1;max-height:min(116px,22dvh)}
 .chat-compose:has(.voice-record) textarea,.chat-compose:has(.voice-record) button[aria-label="Отправить"],.chat-compose:has(button[aria-label="Отправить"]) .mic{display:none}

@@ -70,10 +70,18 @@ function checkOffice(data,ext){
           stream.on("data",chunk=>chunks.push(chunk));
           stream.on("error",fail);
           stream.on("end",()=>{
-            const content=Buffer.concat(chunks).toString("utf8");
+            const bytes=Buffer.concat(chunks);
+            if(/\.(png|jpe?g)$/i.test(name)){
+              if(!detectTripAttachmentType(bytes,/\.png$/i.test(name)?"image/png":"image/jpeg"))return fail();
+              zip.readEntry();return;
+            }
+            if(name.endsWith("/")&&bytes.length===0){zip.readEntry();return;}
+            let content;
+            try{content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return fail();}
+            if(!/^\s*</u.test(content)||content.includes("\0"))return fail();
             if(/macroEnabled|<!ENTITY|<!DOCTYPE|TargetMode\s*=\s*['"]External|javascript:|<script|<html|vbaProject/i.test(content))return fail();
             if(name==="[Content_Types].xml")manifest=content.includes(office[ext][1]+".main+xml");
-            if(name===office[ext][0])main=/<(?:\w+:)?(document|workbook|presentation)\b/.test(content);
+            if(name===office[ext][0])main=({docx:/<(?:\w+:)?document\b/,xlsx:/<(?:\w+:)?workbook\b/,pptx:/<(?:\w+:)?presentation\b/})[ext].test(content);
             zip.readEntry();
           });
         });

@@ -843,6 +843,7 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     await registerAndVerify(a,"Анна");
     await registerAndVerify(b,"Михаил");
     await registerAndVerify(outsider,"Ирина");
+    const separate=await api(outsider,"POST","/api/couples/create",{name:"Другая пара"},201);
     const space=await api(a,"POST","/api/couples/create",{name:"Двое"},201);
     await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
     const id=String(asRecord((await api(a,"POST","/api/messaging/conversations/couple",{})).data.data).id);
@@ -861,18 +862,32 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     await other.goto(page.url());
     await expect(other.getByText("Привет из поездки",{exact:true})).toBeVisible();
     const menu=page.getByRole("button",{name:"Действия сообщения"}).first();
+    const input=page.getByRole("textbox",{name:"Сообщение"});
+    await input.fill("Неотправленный черновик");
+    await menu.click();
+    await closeDialogAndWaitForHistory(page,()=>page.getByRole("button",{name:"Изменить",exact:true}).click());
+    await expect(input).toHaveValue("Привет из поездки");
+    await input.fill("Временная правка");
+    await page.locator(".chat-mode button").click();
+    await expect(input).toHaveValue("Неотправленный черновик");
     await menu.click();
     await expect(page.getByText("Ответить",{exact:true})).toBeVisible();
     await expect(page.locator(".bottom-nav")).toBeHidden();
     await shot("actions");
     await page.getByText("Ответить",{exact:true}).click();
-    const input=page.getByRole("textbox",{name:"Сообщение"});
     await input.fill("Тёплый вечер");
     const png=await sharp({create:{width:256,height:180,channels:3,background:"#3f806f"}}).png().toBuffer();
     const file={name:"forest.png",mimeType:"image/png",buffer:png};
     const select=page.locator(".chat-compose input[type=file]");
-    await select.setInputFiles([file,{...file,name:"lake.png"},{name:"Дневник.txt",mimeType:"text/plain",buffer:Buffer.from("У озера")}]);
+    const attach=page.getByRole("button",{name:"Вложения",exact:true});
+    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),desktop?attach.click():attach.tap()]);
+    await page.route("**/files/*",route=>route.abort(),{times:1});
+    await chooser.setFiles([file,{...file,name:"lake.png"},{name:"Дневник.txt",mimeType:"text/plain",buffer:Buffer.from("У озера")}]);
     const submit=page.getByRole("button",{name:"Отправить",exact:true});
+    const retry=page.locator(".chat-previews").getByRole("button",{name:"Повторить"});
+    await expect(retry).toBeVisible();
+    await expect(submit).toBeDisabled();
+    await retry.click();
     await expect(submit).toBeEnabled({timeout:15000});
     await shot("uploads");
     await submit.click();
@@ -891,6 +906,19 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     const download=await b.request.get(appOrigin+src);
     expect(download.headers()["content-disposition"]).toContain("attachment");
     expect(await download.text()).toBe("У озера");
+    if(desktop){
+      const doc=page.locator(".document").getByRole("button",{name:"Скачать"});
+      await page.route("**/files/*?download",r=>r.abort(),{times:1});
+      await doc.click();
+      await expect(page.locator(".document [role=alert]")).toBeVisible();
+      const [saved]=await Promise.all([page.waitForEvent("download"),page.locator(".document button").click()]);
+      expect(await readFile(await saved.path())).toEqual(Buffer.from("У озера"));
+    }
+    await api(b,"GET",src,undefined,401,{"X-Two-Account":randomUUID()});
+    await api(b,"GET",route+"/files/"+randomUUID(),undefined,404);
+    await api(a,"POST",route+"/uploads",{clientMessageId:randomUUID(),name:"big.txt",mime:"text/plain",size:8388609},400);
+    await api(a,"POST",route+"/messages",{text:"",clientMessageId:randomUUID(),files:Array.from({length:11},()=>randomUUID())},400);
+    await api(a,"POST",route+"/uploads",{clientMessageId:randomUUID(),name:"x.png",mime:"text/html",size:40},400);
     await api(outsider,"GET",src,undefined,404);
     await api(a,"GET",src.replace(id,randomUUID()),undefined,404);
     await action(b,"reaction",{symbol:"👍"});
@@ -925,6 +953,10 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     expect((await put(a)).status()).toBe(200);
     expect((await put(a)).status()).toBe(200);
     const another=await send(a,"",{clientMessageId,files:[session.id]});
+    expect((await send(a,"",{clientMessageId,files:[session.id]})).id).toBe(another.id);
+    const range=await b.request.get(url,{headers:{Range:"bytes=1-3"}});
+    expect(range.status()).toBe(206);
+    expect(await range.text()).toBe("ell");
     await action(a,"delete",{messageId:another.id,version:1});
     expect((await b.request.get(url)).status()).toBe(404);
     const cancel=await result(a,"/uploads",{clientMessageId:randomUUID(),name:"a.txt",mime:"text/plain",size:5});
@@ -969,5 +1001,12 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     expect((await b.request.get(appOrigin+src)).status()).toBe(200);
     await action(a,"reaction",{symbol:"👍"},409);
     await shot("archive");
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(separate.data.invite).link)).pathname.split("/").at(-1)});
+    const fresh=String(asRecord((await api(b,"POST","/api/messaging/conversations/couple",{})).data.data).id);
+    expect(fresh).not.toBe(id);
+    await api(outsider,"GET",src,undefined,404);
+    await api(outsider,"GET",src.replace(id,fresh),undefined,404);
+    await api(b,"POST","/api/messaging/conversations/"+fresh+"/messages",{text:"ответ",replyId:sent.id,clientMessageId:randomUUID()},404);
+    expect((await result(b,"/search",{query:"Дневник"})).items).toHaveLength(1);
   }finally{await b.close();await outsider.close();}
 });

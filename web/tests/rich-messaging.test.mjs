@@ -3,6 +3,59 @@ import assert from "node:assert/strict";
 import {randomBytes,randomUUID} from "node:crypto";
 import {codec,describe,inspect,cap,segment} from "../src/lib/messaging/media.mjs";
 import sharp from "sharp";
+import {crc32,deflateRawSync} from "node:zlib";
+import {readFile} from "node:fs/promises";
+
+// Build small in-memory ZIP fixtures, including an oversized deflated member.
+function archive(parts){
+  const entries=[],directory=[];
+  let offset=0;
+  for(const [path,value] of Object.entries(parts)){
+    const name=Buffer.from(path),raw=Buffer.from(value),data=deflateRawSync(raw);
+    const local=Buffer.alloc(30),central=Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(8,8);
+    local.writeUInt32LE(crc32(raw),14);local.writeUInt32LE(data.length,18);
+    local.writeUInt32LE(raw.length,22);local.writeUInt16LE(name.length,26);
+    central.writeUInt32LE(0x02014b50);local.copy(central,6,4,30);
+    central.writeUInt32LE(offset,42);
+    entries.push(local,name,data);directory.push(central,name);
+    offset+=local.length+name.length+data.length;
+  }
+  const end=Buffer.alloc(22),index=Buffer.concat(directory);
+  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(directory.length/2,8);end.writeUInt16LE(directory.length/2,10);
+  end.writeUInt32LE(index.length,12);end.writeUInt32LE(offset,16);
+  return Buffer.concat([...entries,index,end]);
+}
+test("OOXML attachments enforce type-specific roots, macros, links and expansion limits",async()=>{
+  for(const [ext,folder,root,type] of [
+    ["docx","word","document","wordprocessingml.document"],
+    ["xlsx","xl","workbook","spreadsheetml.sheet"],
+    ["pptx","ppt","presentation","presentationml.presentation"]
+  ]){
+    const path=folder+"/"+root+".xml";
+    const parts={"[Content_Types].xml":'<Types><Override ContentType="application/vnd.openxmlformats-officedocument.'+type+'.main+xml"/></Types>',[path]:"<"+root+"/>"};
+    const check=async extra=>{
+      const bytes=archive({...parts,...extra});
+      return inspect(bytes,describe("sample."+ext,"",bytes.length));
+    };
+    assert.equal((await check({})).details.kind,"document");
+    await assert.rejects(check({[path]:"<wrong/>"}));
+    await assert.rejects(check({"vbaProject.bin":"macro"}));
+    await assert.rejects(check({"_rels/.rels":'<Relationship TargetMode="External"/>'}));
+    await assert.rejects(check({"large.xml":Buffer.alloc(cap+1,32)}));
+  }
+});
+test("chat decodes HEIC/HEIF and rejects active PDF and damaged raster",async()=>{
+  for(const name of ["basic-8bit-srgb.heic","generic-mif1-brand.heif"]){
+    const data=await readFile(new URL("fixtures/heic/"+name,import.meta.url));
+    const out=await inspect(data,describe(name,"",data.length));
+    assert.equal(out.details.mime,"image/jpeg");
+    assert.equal((await sharp(out.thumb).metadata()).format,"webp");
+  }
+  const pdf=Buffer.from("%PDF-1.4\n/Type /Catalog /OpenAction 1 0 R\n%%EOF");
+  await assert.rejects(inspect(pdf,describe("file.pdf","",pdf.length)));
+  await assert.rejects(inspect(Buffer.from("89504e470d0a1a0a","hex"),describe("a.png","",8)));
+});
 
 test("attachment segments authenticate boundaries, object, client message and metadata",()=>{
   const dek=randomBytes(32),f={id:randomUUID(),client_id:randomUUID(),sender_id:randomUUID(),conversation_id:randomUUID()};
