@@ -20,6 +20,10 @@ on:
         description: Use standard Intel macOS for the simulator
         type: boolean
         default: false
+      macos15:
+        description: Use standard macOS 15 on Apple silicon for the simulator
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +34,7 @@ jobs:
     uses: ./.github/workflows/ios-simulator.yml
     with:
       intel: ${{ inputs.intel }}
+      macos15: ${{ inputs.macos15 }}
 
   local-release-gate:
     if: github.event_name != 'workflow_dispatch' || inputs.target != 'ios-simulator'
