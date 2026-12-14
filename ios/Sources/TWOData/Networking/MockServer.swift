@@ -80,6 +80,29 @@ actor MockServer: Transport {
                                                             .object(["name":"Яйца","quantity":"2","unit":"шт"])]),
                                        "steps":.list(["Взбейте яйца и вмешайте муку.","Разложите сливы и испеките пирог."])])]
             tables["entries", default: []].append(recipe)
+            tables[Resource.shopping.rawValue] = [["id":"market","name":"К завтраку"]]
+            let orders: [Fields] = [
+                ["id":"pear","title":"Груши","kind":"collection","collectionCategory":"shopping","shoppingListId":"market","shoppingListName":"К завтраку",
+                 "details":.object(["shoppingListId":"market","productCategory":"Фрукты","quantity":"2","unit":"кг","price":"340.50","currency":"RUB"])],
+                ["id":"fig","title":"Инжир","kind":"collection","collectionCategory":"shopping","shoppingListId":"market","shoppingListName":"К завтраку",
+                 "details":.object(["shoppingListId":"market","productCategory":"Фрукты","price":"4.90","currency":"EUR","purchased":.flag(true)])],
+                ["id":"flour","title":"Мука","kind":"collection","collectionCategory":"shopping","shoppingListId":"market","shoppingListName":"К завтраку",
+                 "details":.object(["shoppingListId":"market","productCategory":"Выпечка","quantity":"500","unit":"г","price":"90","currency":"RUB"])],
+                ["id":"book","kind":"collection","collectionCategory":"media","title":"Маленький принц","description":"[Книга]",
+                 "details":.object(["mediaStatus":"watching","ratings":.object(["partner":.number(5)])])],
+                ["id":"pack","kind":"collection","collectionCategory":"task","title":"Подготовиться к поездке",
+                 "details":.object(["priority":"high","dueDate":"2024-06-15","assignee":"me","status":"open","reminderDaysBefore":.number(1),
+                      "checklist":.list([.object(["text":"Проверить билеты","done":.flag(false)])])])],
+                ["id":"walk","kind":"habit","title":"Прогулка вдвоём","details":.object(["frequency":"daily"])],
+                ["id":"goal","kind":"goal","title":"Накопить на поездку","details":.object(["progress":.number(40),
+                   "milestones":.list([.object(["text":"Отложить на билеты","done":.flag(true)])]),
+                   "history":.list([.object(["changedAt":.s(Dates.instant(Date())),"progress":.number(40)])])])]
+            ]
+            tables["entries", default:[]].append(contentsOf:orders)
+            tables["habitCompletions"] = (1...4).map { offset in
+                let day = Dates.calendar().date(byAdding:.day,value:-offset,to:Date())!
+                return ["habitId":"walk","userId":"me","completionDate":.s(Dates.day(day))]
+            }
             let today = Value.s(Dates.day(Date()))
             tables["expense"] = [
                 ["id":"a","title":"Обед","paidBy":"me","paidOn":today,"category":"Кафе","currency":"RUB","amount":"2200"],
@@ -131,9 +154,24 @@ actor MockServer: Transport {
         case .invite: return try answer(["active":.flag(invited)])
         case .home:
             let days = Dates.days(from: Dates.parse("2024-06-14")!, through: Date())
-            return try answer(["couple":.object(couple), "daysTogether":.number(Double(days)),
+            var summary: Fields = ["couple":.object(couple), "daysTogether":.number(Double(days)),
                                "daysFromRelationshipStart":.flag(true), "relationshipStartDate":"2024-06-14",
-                               "nextEvents":list("events"), "recentMemories":.list(tables["photos", default: []].filter { $0["visibility"] == "shared" }.prefix(3).map(Value.object)), "nextTasks":.list([])])
+                               "nextEvents":list("events"), "recentMemories":.list(tables["photos", default: []].filter { $0["visibility"] == "shared" }.prefix(3).map(Value.object)), "nextTasks":.list([])]
+            if tables["expense"] != nil {
+                summary["nextTrip"] = .object(["id":.s(journey),"tripId":.s(journey),"title":"У моря","startsAt":.s(Dates.day(Date())),"daysUntil":.number(0)])
+                summary["nextTasks"] = .list(tables["entries",default:[]].filter { $0["collectionCategory"] == "task" }.prefix(1).map(Value.object))
+                summary["partnerWishlist"] = .list(tables["items",default:[]].filter { $0["visibility"] == "partner" && $0["isMine"] == .flag(false) && $0["status"] == "want" }.map(Value.object))
+                summary["suggestions"] = .list([.object(["category":"Люблю","answer":"Полевые цветы"])])
+                let groups = Dictionary(grouping:tables["expense",default:[]],by:{ $0["currency"]?.text ?? "" })
+                summary["financeOverview"] = .list(groups.keys.sorted().map { key in
+                    let rows = groups[key] ?? []
+                    let total = rows.reduce(Decimal.zero) { $0 + (Decimal(string: $1["amount"]?.text ?? "") ?? 0) }
+                    return .object(["currency":.s(key),"expenseCount":.number(Double(rows.count)),"amount":.s(total.description)])
+                })
+                let day = Dates.calendar().date(byAdding:.year,value:-1,to:Date()) ?? Date()
+                summary["onThisDay"] = .list([.object(["id":.s(photo),"url":.s("/api/couples/photos/"+photo),"taken_at":.s(Dates.instant(day)),"caption":"Утро у моря"])])
+            }
+            return try answer(summary)
         case .entries:
             let rows = tables["entries", default: []].filter { row in
                 row["kind"]?.text == params["kind"] &&
@@ -155,7 +193,13 @@ actor MockServer: Transport {
             let after = start + page.count
             return try answer(["photos":.list(page.map(Value.object)), "nextCursor":after < photos.count ? .s(String(after)) : .null])
         case .albums: return try answer(["albums":list("albums")])
-        case .events: return try answer(["events":list("events")])
+        case .events:
+            let from = Dates.parse(params["from"]) ?? Dates.range(containing:Date()).start
+            let to = Dates.parse(params["to"]) ?? Dates.range(containing:Date()).end
+            guard from < to else { return try answer([:],400) }
+            let photos = tables["photos",default:[]]
+            let rows = tables["events",default:[]].compactMap(MockSeries.init).flatMap { $0.expand(from,to,photos:photos) }
+            return try answer(["events":.list(rows.map(Value.object))])
         case .dates: return try answer(["dates":list("dates"),"children":list("children")])
         case .shopping, .tasks: return try answer(["lists":list(r.rawValue)])
         case .preferences: return try answer(["preferences":list("preferences")])
@@ -170,7 +214,7 @@ actor MockServer: Transport {
             }
             return try answer(["members":.list([.object(["userId":"me","displayName":"Анна"]),
                                                   .object(["userId":"partner","displayName":"Миша"])]),
-                               "expenses":.list(expenses.map(Value.object)),"budgets":list("budget"),"settlements":list("settlement"),
+                               "expenses":.list(expenses.map(Value.object)),"budgets":list("budget"),"settlements":.list(tables["settlement",default:[]].map { row in .object(row.filter { $0.key != "id" }) }),
                                "balances":.list([]),"categories":.list(["food","other"])])
         case .notices:
             let count = tables["notifications", default: []].filter { $0["read_at"] == nil }.count
@@ -178,6 +222,66 @@ actor MockServer: Transport {
         case .deletion: return try answer(["available":.flag(false)])
         default: return try answer([:], 404)
         }
+    }
+
+    private func eventChange(_ method: String, _ id: String, _ body: Fields, _ params: [String:String]) throws -> Reply {
+        var rows = tables["events", default:[]]
+        let index = rows.firstIndex { $0["id"]?.text == id }
+        let deleting = method == "DELETE"
+        if method != "POST" && index == nil { return try answer([:],404) }
+        let scope = (deleting ? params["scope"] : body["editScope"]?.text) ?? "series"
+        var next = index.map { rows[$0] } ?? [:]
+        for field in ["title","startsAt","endsAt","location","category","description","timeZone","reminders","url","allDay","recurrence","scope","visibility"] {
+            if let value = body[field] { next[field] = value }
+        }
+        if body["recurrence"] != nil {
+            for field in ["endsAt","location","url"] { next[field] = body[field] }
+        }
+        next["id"] = .s(id)
+        next["canEdit"] = .flag(true)
+        next["occurrenceStart"] = next["startsAt"]
+        next["occurrenceEnd"] = next["endsAt"]
+        if !deleting && MockSeries(next) == nil { return try answer([:],400) }
+        if scope == "series" {
+            if deleting, let index {
+                guard params["occurrenceStart"] == nil else { return try answer([:],400) }
+                rows.remove(at:index)
+            } else if let index { rows[index] = next } else { rows.append(next) }
+        } else {
+            guard let index, let series = MockSeries(rows[index]),
+                  let key = deleting ? params["occurrenceStart"] : body["splitAt"]?.text,
+                  series.valid(key), let anchor = Dates.parse(key) else { return try answer([:],400) }
+            if scope == "one" {
+                var edits = rows[index]["_exceptions"]?.fields ?? [:]
+                if !deleting && edits[key] == .null { return try answer([:],409) }
+                let keys = ["title","description","category","startsAt","endsAt","allDay","location","url","reminders","timeZone"]
+                var override = next.filter { keys.contains($0.key) }
+                if override["endsAt"] == nil { override["endsAt"] = .null }
+                edits[key] = deleting ? .null : .object(override)
+                rows[index]["_exceptions"] = .object(edits)
+            } else if scope == "future" {
+                let zone = series.calendar.timeZone
+                let split = Dates.day(anchor, zone:zone)
+                guard (deleting ? params["occurrenceDate"] : body["splitDate"]?.text) == split,
+                      deleting || next["recurrence"]?.fields["frequency"]?.text != "none" else { return try answer([:],400) }
+                if Dates.instant(series.base) == key {
+                    if deleting { rows.remove(at:index) } else { rows[index] = next }
+                } else {
+                    var rule = rows[index]["recurrence"]?.fields ?? [:]
+                    let prior = series.calendar.date(byAdding:.day,value:-1,to:anchor)!
+                    rule["until"] = .s(Dates.day(prior,zone:zone))
+                    rows[index]["recurrence"] = .object(rule)
+                    if !deleting {
+                        guard let newer = MockSeries(next), (newer.until ?? "9999") >= split else { return try answer([:],400) }
+                        next["_exceptions"] = nil
+                        next["id"] = .s(UUID().uuidString.lowercased())
+                        rows.append(next)
+                    }
+                }
+            } else { return try answer([:],400) }
+        }
+        tables["events"] = rows
+        return try answer(["success":.flag(true)])
     }
 
     func execute(_ request: URLRequest) async throws -> Reply {
@@ -252,7 +356,13 @@ actor MockServer: Transport {
                 }
             }
         case .surprises:
-            if let item = body["itemId"]?.text { planned.insert(item) }
+            if let item = body["itemId"]?.text {
+                guard paired, tables["items"]?.contains(where: {
+                    $0["id"]?.text == item && $0["isMine"] == .flag(false) &&
+                    $0["visibility"] == "partner" && $0["status"] == "want"
+                }) == true else { return try answer([:], 403) }
+                planned.insert(item)
+            }
             if let item = params["itemId"] { planned.remove(item) }
         case .change: break
         default:
@@ -278,17 +388,8 @@ actor MockServer: Transport {
             }
             if action == "child" || params["type"] == "child" { table = "children" }
             guard let table else { throw Failure.unavailable }
-            if r == .events {
-                if method == "DELETE", params["scope"] == "series", params["occurrenceStart"] != nil { return try answer([:], 400) }
-                if method == "DELETE", params["scope"] == "one" || params["scope"] == "future" { throw Failure.unavailable }
-                body["occurrenceStart"] = body["startsAt"]
-                body["occurrenceEnd"] = body["endsAt"]
-                body["canEdit"] = .flag(true)
-            }
+            if r == .events { return try eventChange(method,id,body,params) }
             if r == .entries {
-                if body["createCalendarEvent"] == .flag(true) {
-                    throw Failure.input("Одновременное создание записи и события требует подключения к серверу.")
-                }
                 let details = body["details"]?.fields
                 if let list = details?["shoppingListId"] { body["shoppingListId"] = list }
                 if let list = details?["taskListId"] { body["taskListId"] = list }
@@ -302,16 +403,110 @@ actor MockServer: Transport {
             if r == .wishes && body["status"] == nil { body["status"] = "want" }
             body["id"] = .s(id)
             var rows = tables[table, default: []]
+            if (r == .wishes || r == .preferences) && method != "POST" {
+                guard rows.contains(where: { $0["id"]?.text == id && $0["isMine"] == .flag(true) }) else { return try answer([:],404) }
+            }
+            if action == "clear-shopping-completed", let list = body["shoppingListId"], !list.text.isEmpty {
+                rows.removeAll {
+                    $0["collectionCategory"] == "shopping" && $0["shoppingListId"] == list &&
+                    ($0["details"]?.fields["purchased"] == .flag(true) || $0["completedAt"]?.text.isEmpty == false)
+                }
+                tables[table] = rows
+                return try answer(["success":.flag(true)])
+            }
+            if action == "transfer-ingredients" {
+                guard let list = body["shoppingListId"],
+                      let target = tables[Resource.shopping.rawValue]?.first(where:{ $0["id"] == list }),
+                      let recipe = rows.first(where:{ $0["id"]?.text == id && $0["collectionCategory"] == "recipe" }),
+                      let items = recipe["details"]?.fields["ingredients"]?.items,
+                      let selected = body["ingredientIndexes"]?.items, !selected.isEmpty else { return try answer([:],400) }
+                let indices = selected.compactMap { Int($0.text) }
+                guard Set(indices).count == selected.count, indices.allSatisfy(items.indices.contains) else { return try answer([:],400) }
+                for index in indices.sorted() {
+                    let source = Value.number(Double(index))
+                    if rows.contains(where:{ $0["details"]?.fields["sourceRecipeId"]?.text == id &&
+                        $0["details"]?.fields["sourceIngredientIndex"] == source }) { continue }
+                    var details = items[index].fields
+                    details["sourceRecipeId"] = .s(id)
+                    details["sourceIngredientIndex"] = source
+                    details["shoppingListId"] = list
+                    details["listName"] = target["name"]
+                    rows.append(["id":.s(UUID().uuidString.lowercased()),"title":details["name"] ?? "",
+                                 "kind":"collection","collectionCategory":"shopping","shoppingListId":list,
+                                 "shoppingListName":target["name"] ?? "","details":.object(details)])
+                }
+                tables[table] = rows
+                return try answer(["success":.flag(true)])
+            }
+            if action == "rate-media" {
+                guard let i = rows.firstIndex(where:{ $0["id"]?.text == id && $0["collectionCategory"] == "media" }),
+                      let rating = body["rating"], rating == .null || (1...5).contains(Int(rating.text) ?? 0)
+                else { return try answer([:],400) }
+                var details = rows[i]["details"]?.fields ?? [:]
+                var ratings = details["ratings"]?.fields ?? [:]
+                ratings["me"] = rating == .null ? nil : rating
+                details["ratings"] = .object(ratings)
+                body["details"] = .object(details)
+            }
+            if action == "schedule-calendar" || action == "unlink-calendar" || body["createCalendarEvent"] == .flag(true) {
+                let current = rows.first { $0["id"]?.text == id } ?? body
+                guard current["kind"] == "collection" else { return try answer([:],400) }
+                if action == "unlink-calendar" { body["calendarEventId"] = .null; body["startsAt"] = .null }
+                else {
+                    let previous = current["calendarEventId"]?.text ?? ""
+                    let eid = previous.isEmpty ? uuid : previous
+                    let eventBody: Fields = ["title":current["title"] ?? "", "startsAt":body["startsAt"] ?? .null,
+                        "timeZone":body["timeZone"] ?? "UTC","scope":"couple","visibility":"partner","recurrence":.object(["frequency":"none"])]
+                    let reply = try eventChange(previous.isEmpty ? "POST" : "PATCH",eid,eventBody,[:])
+                    guard reply.status == 200 else { return reply }
+                    body["calendarEventId"] = .s(eid)
+                }
+            }
             if action == "toggle-habit-completion", let date = body["completionDate"] {
+                let marks = tables["habitCompletions",default:[]].filter { $0["habitId"]?.text == id && $0["userId"] == "me" }
+                guard let habit = rows.first(where:{ $0["id"]?.text == id && $0["kind"] == "habit" }),
+                      let zone = TimeZone(identifier:body["timeZone"]?.text ?? ""), let day = Dates.parse(date.text), date.text.count == 10,
+                      let today = Dates.parse(Dates.day(Date(),zone:zone)),
+                      HabitLog(habit["details"]?.fields ?? [:],marks.compactMap { $0["completionDate"]?.text }).allows(day,today:today)
+                else { return try answer([:],400) }
                 let match: Fields = ["habitId":.s(id),"userId":"me","completionDate":date]
                 var days = tables["habitCompletions", default:[]]
                 if let i = days.firstIndex(of:match) { days.remove(at:i) } else { days.append(match) }
                 tables["habitCompletions"] = days
                 return try answer(["success":.flag(true)])
             }
+            if r == .photos && method == "PATCH" {
+                guard let index = rows.firstIndex(where:{ $0["id"]?.text == id }) else { return try answer([:],404) }
+                let item = rows[index]
+                if action == "visibility" {
+                    let shared = body["visibility"] == "shared"
+                    guard item["isMine"] == .flag(true), shared || body["visibility"] == "private",
+                          body[shared ? "confirmShare" : "confirmPrivate"] == .flag(true) else { return try answer([:],400) }
+                    if body["visibility"] != item["visibility"] {
+                        body["albumIds"] = .list([])
+                        body["albumId"] = .null
+                        tables["albums"] = tables["albums",default:[]].map { row in
+                            var album = row
+                            if row["coverPhotoId"] == .s(id) { album["coverPhotoId"] = nil; album["coverUrl"] = nil }
+                            return album
+                        }
+                    }
+                }
+                if action == "album-link" || action == "move" {
+                    guard let album = tables["albums"]?.first(where:{ $0["id"] == body["albumId"] }),
+                          item["visibility"] == album["visibility"],
+                          item["visibility"] == "shared" || (item["isMine"] == .flag(true) && album["isMine"] == .flag(true))
+                    else { return try answer([:],404) }
+                }
+            }
             if action == "move", let i = rows.firstIndex(where:{ $0["id"]?.text == id }) {
-                let j = i + (body["direction"] == "up" ? -1 : 1)
-                if rows.indices.contains(j) { rows.swapAt(i,j) }
+                let indices = rows.indices.filter { j in
+                    if r == .photos, let album = body["albumId"] { return rows[j]["albumIds"]?.items.contains(album) == true }
+                    return rows[j]["collectionCategory"] == rows[i]["collectionCategory"]
+                }
+                guard let position = indices.firstIndex(of:i) else { return try answer([:],409) }
+                let j = position + (body["direction"] == "up" ? -1 : 1)
+                if indices.indices.contains(j) { rows.swapAt(i,indices[j]) }
                 tables[table] = rows
                 return try answer(["success":.flag(true)])
             }
@@ -324,6 +519,9 @@ actor MockServer: Transport {
                 item["done"] = .flag(item["done"] != .flag(true))
                 checks[index] = .object(item)
                 details["checklist"] = .list(checks)
+                let count = checks.filter { $0.fields["done"] == .flag(true) }.count
+                details["status"] = count == checks.count ? "done" : count == 0 ? "open" : "in_progress"
+                body["completedAt"] = count == checks.count ? .s(Dates.instant(Date())) : .null
                 body["details"] = .object(details)
             }
             if action == "album-link", let album = body["albumId"], let i = rows.firstIndex(where:{ $0["id"]?.text == id }) {
@@ -331,8 +529,18 @@ actor MockServer: Transport {
                 if body["operation"] == "add" { links.append(album) }
                 body["albumIds"] = .list(links)
             }
-            if let action, ["transfer-ingredients","clear-shopping-completed","schedule-calendar","unlink-calendar","rate-media"].contains(action) {
-                throw Failure.input("Это действие требует серверной обработки и недоступно в демонстрации.")
+            if r == .albums, let cover = body["coverPhotoId"], cover != .null {
+                guard let item = tables["photos"]?.first(where:{ $0["id"] == cover && $0["albumIds"]?.items.contains(.s(id)) == true }) else { return try answer([:],404) }
+                body["coverUrl"] = item["thumbnailUrl"] ?? item["url"]
+            }
+            if r == .entries, body["kind"] == "goal", var details = body["details"]?.fields {
+                let prior = rows.first { $0["id"]?.text == id }?["details"]?.fields
+                if let progress = details["progress"], progress != (prior?["progress"] ?? .number(0)) {
+                    var history = prior?["history"]?.items ?? []
+                    history.append(.object(["changedAt":.s(Dates.instant(Date())),"progress":progress]))
+                    details["history"] = .list(Array(history.suffix(100)))
+                    body["details"] = .object(details)
+                }
             }
             if method == "DELETE" { rows.removeAll { $0["id"]?.text == id } }
             else if let index = rows.firstIndex(where: { $0["id"]?.text == id }) {
@@ -358,6 +566,11 @@ actor MockServer: Transport {
                 tables["entries"]?[index]["recipePhotoId"] = .s(id)
                 row["entryId"] = entry
             }
+            if let event = metadata["calendarEventId"], metadata["visibility"] == "shared" {
+                row["eventId"] = event
+                row["occurrenceStart"] = metadata["occurrenceStart"]
+                row["calendarLinks"] = .list([.object(["eventId":event,"occurrenceStart":metadata["occurrenceStart"] ?? .null])])
+            }
             if let albumID = metadata["albumId"] { row["albumIds"] = .list([albumID]) }
             tables["photos", default: []].insert(row, at: 0)
         case .avatar: images["avatar"] = image; profile["avatarUrl"] = .s(Resource.avatar.path)
@@ -367,6 +580,96 @@ actor MockServer: Transport {
                 tables["items"]?[index]["imageUrl"] = .s(Resource.wishImage.path + "?itemId=" + item)
             }
         }
+    }
+}
+
+// Calendar fixtures keep one row per series. Exceptions are keyed by the original UTC instant.
+private struct MockSeries {
+    let source: Fields
+    let base: Date
+    let calendar: Calendar
+    let frequency: String
+    let step: Int
+    let unit: Calendar.Component
+    let until: String?
+    let duration: TimeInterval?
+
+    init?(_ row: Fields) {
+        let rule = row["recurrence"]?.fields ?? [:]
+        let freq = rule["frequency"]?.text ?? "none"
+        let reminders = row["reminders"]?.items ?? []
+        guard let start = Dates.parse(row["startsAt"]?.text),
+              let zone = TimeZone(identifier:row["timeZone"]?.text ?? "UTC"),
+              ["none","daily","weekly","monthly","yearly","custom"].contains(freq),
+              let interval = Int(rule["interval"]?.text ?? "1"), (1...365).contains(interval),
+              let title = row["title"]?.text.trimmingCharacters(in:.whitespacesAndNewlines),
+              !title.isEmpty, title.utf16.count <= 180, (row["description"]?.text.utf16.count ?? 0) <= 5000,
+              (row["category"]?.text.utf16.count ?? 0) <= 60, (row["location"]?.text.utf16.count ?? 0) <= 240,
+              reminders.count <= 6, reminders.allSatisfy({ $0 == .number(0) || (5...525600).contains(Int($0.text) ?? -1) })
+        else { return nil }
+        if let stop = rule["until"], stop != .null {
+            guard stop.text.count == 10, Dates.parse(stop.text) != nil else { return nil }
+            until = stop.text
+        } else { until = nil }
+        if let value = row["endsAt"], value != .null {
+            guard let end = Dates.parse(value.text), end >= start else { return nil }
+            duration = end.timeIntervalSince(start)
+        } else { duration = nil }
+        base = start
+        frequency = freq
+        step = interval * (freq == "weekly" ? 7 : 1)
+        source = row
+        calendar = Dates.calendar(row["allDay"] == .flag(true) ? TimeZone(secondsFromGMT:0)! : zone)
+        unit = freq == "yearly" ? .year : freq == "monthly" ? .month : .day
+    }
+
+    private func at(_ index: Int) -> Date? {
+        guard index >= 0, index == 0 || frequency != "none",
+              let date = calendar.date(byAdding:unit,value:index * step,to:base) else { return nil }
+        if let until, Dates.day(date,zone:calendar.timeZone) > until { return nil }
+        return date
+    }
+
+    private func estimate(_ date: Date) -> Int {
+        let count = calendar.dateComponents([unit],from:base,to:date).value(for:unit) ?? 0
+        return frequency == "none" ? 0 : max(0,count / step - 1)
+    }
+
+    func valid(_ anchor: String) -> Bool {
+        guard frequency != "none", let date = Dates.parse(anchor), Dates.instant(date) == anchor else { return false }
+        let start = estimate(date)
+        return (start...start+3).contains { at($0).map(Dates.instant) == anchor }
+    }
+
+    func expand(_ from: Date, _ to: Date, photos: [Fields]) -> [Fields] {
+        let edits = source["_exceptions"]?.fields ?? [:]
+        var anchors = Set(edits.keys.filter { valid($0) })
+        let first = estimate(from.addingTimeInterval(-(duration ?? 0)))
+        for i in first..<(first+500) {
+            guard let date = at(i), date < to else { break }
+            anchors.insert(Dates.instant(date))
+        }
+        var result: [Fields] = []
+        for key in anchors.sorted() {
+            guard edits[key] != .null, let instant = Dates.parse(key) else { continue }
+            let override = edits[key]?.fields
+            var item = source
+            item["_exceptions"] = nil
+            if let override { item.merge(override) { _,new in new } }
+            let date = Dates.parse(override?["startsAt"]?.text) ?? instant
+            let end = override == nil ? duration.map { instant.addingTimeInterval($0) } : Dates.parse(override?["endsAt"]?.text)
+            guard date < to, (end ?? date) >= from else { continue }
+            item["occurrenceStart"] = .s(Dates.instant(date))
+            item["occurrenceEnd"] = .optional(end.map(Dates.instant))
+            item["occurrenceId"] = .s((source["id"]?.text ?? "") + ":" + key)
+            if frequency != "none" { item["seriesOccurrenceStart"] = .s(key) }
+            item["hasOccurrenceOverride"] = .flag(override != nil)
+            item["linkedPhotoId"] = photos.first {
+                $0["eventId"] == source["id"] && ($0["occurrenceStart"] == nil || $0["occurrenceStart"]?.text == key)
+            }?["id"]
+            result.append(item)
+        }
+        return result
     }
 }
 #endif

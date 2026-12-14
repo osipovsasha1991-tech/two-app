@@ -5,10 +5,11 @@ import FoundationNetworking
 
 enum Failure: Error, Equatable, LocalizedError {
     case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
-    case http(Int), input(String)
+    case http(Int), input(String), uncertain
 
     var errorDescription: String? {
         switch self {
+        case .uncertain: return "Сервер не подтвердил завершение. Проверьте результат перед новой загрузкой."
         case .offline: return "Проверьте интернет и повторите попытку."
         case .unauthorized: return "Сеанс завершён. Войдите снова."
         case .blocked: return "Нет доступа к этому действию."

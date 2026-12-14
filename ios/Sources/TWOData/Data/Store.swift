@@ -73,7 +73,16 @@ final class Store {
             await forget()
             notice = Failure.message(error)
         case .blocked:
-            if access == .ready { await restore(revalidating: true) }
+            if access == .ready {
+                // A denied request must never fall back to yesterday's membership.
+                await repository.invalidate()
+                await repository.cache.clear()
+                clearDevice()
+                await restore(revalidating: true)
+            }
+        case .uncertain:
+            await repository.invalidate()
+            revision += 1
         case .locked: access = .locked
         case .offline: offline = true
         case .conflict:
@@ -89,7 +98,7 @@ final class Store {
         catch { await handle(error); notice = Failure.message(error) }
     }
 
-    func mutation(_ action: () async throws -> Void) async throws {
+    func mutation(invalidate: Bool = true, _ action: () async throws -> Void) async throws {
         guard !busy else { throw Failure.busy }
         guard !offline else { throw Failure.offline }
         let current = epoch
@@ -98,7 +107,8 @@ final class Store {
         do {
             try await action()
             guard epoch == current else { throw CancellationError() }
-            await repository.invalidate()
+            if invalidate { await repository.invalidate() }
+            guard epoch == current else { throw CancellationError() }
             revision += 1
             successes += 1
             refreshDevice()
@@ -109,9 +119,27 @@ final class Store {
         }
     }
 
+    func transferPhoto(_ id: String, from: String, to: String) async throws {
+        guard from != to else { return }
+        let current = epoch
+        try await mutation(invalidate:false) {
+            try await repository.change(.photos,.patch,fields:["action":"album-link","id":.s(id),"albumId":.s(to),"operation":"add"])
+            guard epoch == current else { throw CancellationError() }
+            do {
+                try Task.checkCancellation()
+                try await repository.change(.photos,.patch,fields:["action":"album-link","id":.s(id),"albumId":.s(from),"operation":"remove"])
+            } catch {
+                guard epoch == current else { throw CancellationError() }
+                await handle(error)
+                revision += 1
+                throw Failure.input("Фото добавлено в новый альбом. Проверьте, осталась ли связь с прежним.")
+            }
+        }
+    }
+
     func change(_ resource: Resource, _ method: Method = .post, _ fields: Fields = [:],
                 query: [String: String] = [:]) async throws {
-        try await mutation { try await repository.change(resource, method, fields: fields, query: query) }
+        try await mutation(invalidate: false) { try await repository.change(resource, method, fields: fields, query: query) }
     }
 
     func remove(_ resource: Resource, id: String, extra: [String: String] = [:]) async throws {
@@ -192,6 +220,7 @@ final class Store {
 
     func leave() async throws {
         let solo = membership.solo
+        pendingSpace = nil; pendingInvite = nil
         try await change(.leave, .post, ["confirmSoloSpaceDeletion": .flag(solo)])
         clearDevice()
         await repository.clear()

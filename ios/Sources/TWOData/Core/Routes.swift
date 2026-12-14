@@ -103,7 +103,7 @@ enum Module: String, CaseIterable, Identifiable, Codable {
 }
 
 enum Destination: Hashable, Codable {
-    case inbox, settings, preferences, wishes, dates, pair, gallery(String), module(Module), trip(String), finance(String?)
+    case inbox, settings, preferences, wishes, wish(String), lookup(String), dates, pair, gallery(String), module(Module), trip(String), finance(String?)
 }
 
 struct NavigationHistory: Codable, Equatable {
@@ -163,10 +163,10 @@ enum Incoming: Equatable {
         guard let tab = SectionID(rawValue: values["tab"] ?? "home") else { return nil }
         let keys: [SectionID: Set<String>] = [
             .calendar: ["event", "eventDate", "createEvent"], .memories: ["album", "photo", "albumTab"],
-            .collection: ["module", "trip", "entry"], .profile: ["settings"]
+            .collection: ["module", "trip", "entry"], .profile: ["settings","section","wish"]
         ]
         guard Set(values.keys).subtracting(["tab"]).isSubset(of: keys[tab] ?? []) else { return nil }
-        for name in ["album", "photo", "event", "entry", "trip"] {
+        for name in ["album", "photo", "event", "entry", "trip","wish"] {
             if let value = values[name], UUID(uuidString: value) == nil { return nil }
         }
         for name in ["settings", "createEvent"] where values[name] != nil && values[name] != "1" { return nil }
@@ -179,7 +179,23 @@ enum Incoming: Equatable {
         }
         if let trip = values["trip"] { route.destination = .trip(trip) }
         if let album = values["album"] { route.destination = .gallery(album) }
-        if values["settings"] != nil { route.destination = .settings }
+        if let entry = values["entry"], route.destination == nil { route.destination = .lookup(entry) }
+        if let section = values["section"] {
+            let options: [String:Destination] = ["wishlist":.wishes, "preferences":.preferences, "shared":.dates,
+                                                 "notifications":.inbox,"pair":.pair]
+            guard let target = options[section] else { return nil }
+            route.destination = target
+        }
+        if let wish = values["wish"] {
+            guard route.destination == nil || route.destination == .wishes else { return nil }
+            route.destination = .wish(wish)
+        }
+        if values["settings"] != nil {
+            guard route.destination == nil else { return nil }
+            route.destination = .settings
+        }
+        if values["trip"] != nil && values["entry"] != nil { return nil }
+        if values["createEvent"] != nil && values["event"] != nil { return nil }
         route.eventID = values["event"]
         route.eventDate = values["eventDate"]
         route.photoID = values["photo"]
@@ -187,5 +203,21 @@ enum Incoming: Equatable {
         route.albumTab = values["albumTab"]
         route.newEvent = values["createEvent"] == "1"
         return .space(route)
+    }
+}
+
+// One pending transition, owned by a single profile view and destroyed on scope change.
+struct ProfileTransition {
+    private(set) var presenting = false
+    private var deferred: Destination?
+    mutating func begin() { presenting = true; deferred = nil }
+    mutating func select(_ destination: Destination) -> Destination? {
+        guard presenting else { return destination }
+        if deferred == nil { deferred = destination }
+        return nil
+    }
+    mutating func dismissed() -> Destination? {
+        defer { presenting = false; deferred = nil }
+        return deferred
     }
 }

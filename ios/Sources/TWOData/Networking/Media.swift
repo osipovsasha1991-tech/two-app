@@ -58,6 +58,7 @@ extension Client {
     }
 
     func image(_ file: MediaFile, target: MediaTarget, caption: String = "", takenAt: Date? = nil) async throws {
+        try Task.checkCancellation()
         try file.validate(attachment: false)
         #if TWO_MOCK || SWIFT_PACKAGE
         if let mock = transport as? MockServer {
@@ -90,6 +91,7 @@ extension Client {
             if let limit = ticket.maxBytes, file.bytes.count > limit { throw Failure.http(413) }
             guard try await session() == sessionBefore else { throw CancellationError() }
             let response = try await send(upload, retry: false)
+            if [401,403].contains(response.status) { throw Failure.input("Ссылка на загрузку отклонена. Получите новую повторной отправкой.") }
             guard (200..<300).contains(response.status) else { throw Failure.http(response.status) }
         } catch {
             if !Task.isCancelled, (try? await session()) == sessionBefore {
@@ -99,6 +101,7 @@ extension Client {
             }
             throw error
         }
+        try Task.checkCancellation()
         guard try await session() == sessionBefore else { throw CancellationError() }
         var finish = common
         finish["action"] = "complete"
@@ -106,7 +109,16 @@ extension Client {
             finish["caption"] = .s(caption)
             finish["takenAt"] = .optional(takenAt.map(Dates.instant))
         }
-        _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+        do {
+            _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+        } catch {
+            // Complete may already have committed. Never cancel it or retry with a new UUID.
+            switch error as? Failure {
+            case .offline, .invalid: throw Failure.uncertain
+            case .http(let code) where code >= 500: throw Failure.uncertain
+            default: throw error
+            }
+        }
     }
 
     func media(_ path: String) async throws -> MediaFile {

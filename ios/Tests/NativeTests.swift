@@ -662,3 +662,285 @@ final class StageThreeTests: XCTestCase {
         XCTAssertFalse(remaining.albums.contains { $0.id == folder.id })
     }
 }
+
+private actor UploadFixture: Transport {
+    let code: Int
+    var actions = [String]()
+    var leaked = false
+    init(_ code: Int) { self.code = code }
+    func cancel() {}
+    func execute(_ request: URLRequest) throws -> Reply {
+        if request.url?.host == "s3.twcstorage.ru" {
+            leaked = request.value(forHTTPHeaderField:"Cookie") != nil
+            actions.append("multipart")
+            return Reply(status:code == 403 ? 403 : 204,data:Data())
+        }
+        let fields = try JSONDecoder().decode(Fields.self,from:request.httpBody ?? Data())
+        let action = fields["action"]?.text ?? ""
+        actions.append(action)
+        if action == "upload" {
+            let ticket: Fields = ["id":"fixture","url":"https://s3.twcstorage.ru/fixture","fields":.object(["key":"fixture"])]
+            return Reply(status:200,data:try JSONEncoder().encode(ticket))
+        }
+        return Reply(status:action == "complete" ? code : 200,data:Data("{}".utf8))
+    }
+}
+
+final class StageFourTests: XCTestCase {
+    private func ready(_ server: MockServer = MockServer(populated:true)) async throws -> Repository {
+        let client = Client(environment:.mock,transport:server,vault:MemoryVault())
+        let repo = Repository(client: client, cache: OfflineCache())
+        _ = try await client.write(.login,body:Login(email:"example@example.invalid",password:UUID().uuidString),as:Acknowledged.self)
+        _ = try await repo.attach()
+        return repo
+    }
+
+    private func rows(_ repo: Repository,_ category: String) async throws -> [Entry] {
+        let result: EntryList = try await repo.get(.entries,query:["kind":"collection","category":category])
+        return result.entries
+    }
+
+    func testShoppingPriceIsPerRowAndFilteredByCurrencyAndList() async throws {
+        let repo = try await ready()
+        let list = try await rows(repo,"shopping")
+        XCTAssertEqual(EntryFilter.totals(list),["EUR":Decimal(string:"4.90")!, "RUB":Decimal(string:"430.50")!])
+        let filter = EntryFilter(state:"remaining",category:"Фрукты",group:"list")
+        let remaining = filter.apply(list,today:"2026-01-01")
+        XCTAssertEqual(remaining.map(\.title),["Груши"])
+        XCTAssertEqual(filter.sections(remaining).first?.key,"К завтраку")
+        try await repo.change(.entries,.patch,fields:["action":"clear-shopping-completed","shoppingListId":"market"])
+        let cleared = try await rows(repo,"shopping")
+        XCTAssertEqual(cleared.count,2)
+        XCTAssertFalse(cleared.contains(where:\.finished))
+    }
+
+    func testTransferValidatesPositionsAndDeduplicatesOnRetry() async throws {
+        let repo = try await ready()
+        var body: Fields = ["action":"transfer-ingredients","id":"pie","shoppingListId":"market","ingredientIndexes":.list([.number(0),.number(0)])]
+        do { try await repo.change(.entries,.patch,fields:body); XCTFail() } catch Failure.http(400) {}
+        body["ingredientIndexes"] = .list([.number(2),.number(0)])
+        for _ in 1...2 { try await repo.change(.entries,.patch,fields:body) }
+        let result = try await rows(repo,"shopping")
+        XCTAssertEqual(result.filter { $0.field("sourceRecipeId") == "pie" }.map(\.title),["Сливы","Яйца"])
+    }
+
+    func testTaskFilterChecklistAndScheduling() async throws {
+        let repo = try await ready()
+        let list = try await rows(repo,"task")
+        let filter = EntryFilter(state:"late",assignee:"me",priority:"high",order:"due")
+        XCTAssertEqual(filter.apply(list,today:"2025-01-01").map(\.id),["pack"])
+        XCTAssertTrue(filter.apply(list,today:"2024-06-15").isEmpty)
+        try await repo.change(.entries,.patch,fields:["id":"pack","action":"toggle-checklist","index":.number(0)])
+        try await repo.change(.entries,.patch,fields:["id":"pack","action":"schedule-calendar","startsAt":.s(Dates.instant(Date()))])
+        let after = try await rows(repo,"task")
+        XCTAssertEqual(after.first?.finished,true)
+        let event = try XCTUnwrap(after.first?.calendarEventId)
+        try await repo.change(.entries,.patch,fields:["id":"pack","action":"unlink-calendar"])
+        let detached = try await rows(repo,"task")
+        XCTAssertNil(detached.first?.calendarEventId)
+        let events = try await repo.events(month:Date())
+        XCTAssertTrue(events.value.events.contains { $0.id == event })
+    }
+
+    func testHabitWeekBoundaryAndScheduledStreak() throws {
+        let monday = try XCTUnwrap(Dates.parse("2026-12-14"))
+        let weekly = HabitLog(["frequency":"weekly"],["2026-12-13","2026-12-07"])
+        XCTAssertTrue(weekly.allows(monday,today:monday))
+        XCTAssertEqual(weekly.stats(monday).streak,1)
+        XCTAssertFalse(weekly.allows(try XCTUnwrap(Dates.parse("2026-12-12")),today:monday))
+        let custom = HabitLog(["frequency":"custom","customDays":.list([.number(1),.number(5)]),"startDate":"2026-12-11"],["2026-12-11"])
+        XCTAssertEqual(custom.stats(monday).planned,2)
+        XCTAssertEqual(custom.stats(monday).streak,1)
+        XCTAssertFalse(custom.scheduled(try XCTUnwrap(Dates.parse("2026-12-13"))))
+    }
+
+    func testMediaTypeRoundTripAndRatingRemovalLeavesPartner() async throws {
+        let repo = try await ready()
+        for body in ["Текст\nс переносом","[Книга]","[Сериал]\nСезон 2","[Иное]\nЗаметки"] {
+            let (kind,rest) = MediaLabel.split(body)
+            XCTAssertEqual(MediaLabel.join(kind,rest),body)
+        }
+        for rating in [Value.number(3),.null] {
+            try await repo.change(.entries,.patch,fields:["id":"book","action":"rate-media","rating":rating])
+            let books = try await rows(repo,"media")
+            let ratings = books.first?.details?["ratings"]?.fields
+            XCTAssertEqual(ratings?["partner"],.number(5))
+            XCTAssertEqual(ratings?["me"],rating == .null ? nil : rating)
+        }
+    }
+
+    func testProfileTransitionConsumesFirstIntentExactlyOnce() {
+        var gate = ProfileTransition()
+        for _ in 1...20 {
+            gate.begin()
+            XCTAssertNil(gate.select(.preferences))
+            XCTAssertNil(gate.select(.wishes))
+            XCTAssertEqual(gate.dismissed(),.preferences)
+            XCTAssertNil(gate.dismissed())
+            XCTAssertEqual(gate.select(.settings),.settings)
+        }
+    }
+
+    func testQuestionCatalogAndSurprisePrivacy() async throws {
+        XCTAssertEqual(Questionnaire.questions.count,16)
+        XCTAssertEqual(Set(Questionnaire.groups.flatMap { $0.1 }),Set(Questionnaire.questions.keys))
+        let items = try decode([Wish].self,#"""
+        [{"id":"a","title":"A","visibility":"partner","isMine":false,"category":"other","priority":3,"status":"want"},
+         {"id":"b","title":"B","visibility":"private","isMine":false,"category":"other","priority":1,"status":"want"},
+         {"id":"c","title":"C","visibility":"partner","isMine":false,"category":"other","priority":1,"status":"want"},
+         {"id":"d","title":"D","visibility":"partner","isMine":true,"category":"other","priority":2,"status":"want"}]
+        """#)
+        XCTAssertEqual(WishFilter().apply(items,mine:false).map(\.id),["c","a"])
+        XCTAssertEqual(WishFilter(priority:3).apply(items,mine:false).map(\.id),["a"])
+        XCTAssertFalse(items[3].isPlanned(["d"]))
+        XCTAssertFalse(items[1].canPlan)
+        let repo = try await ready()
+        do { try await repo.change(.surprises,fields:["itemId":"missing"]); XCTFail() } catch Failure.blocked {}
+    }
+
+    func testScopedLinksAndUnknownObjects() {
+        let id = UUID().uuidString
+        XCTAssertEqual(Incoming.push("/space?tab=profile&section=preferences",environment:.mock),
+                       .space(SpaceRoute(tab:.profile,destination:.preferences)))
+        XCTAssertEqual(Incoming.push("/space?tab=collection&entry=" + id,environment:.mock),
+                       .space(SpaceRoute(tab:.collection,destination:.lookup(id),entryID:id)))
+        XCTAssertEqual(Incoming.push("/space?tab=memories&photo=" + id + "&album=" + id,environment:.mock),
+                       .space(SpaceRoute(tab:.memories,destination:.gallery(id),photoID:id)))
+        XCTAssertNil(Incoming.push("/space?tab=profile&section=unknown",environment:.mock))
+        XCTAssertNil(Incoming.push("/space?tab=profile&wish=bad",environment:.mock))
+    }
+
+    func testAlbumMembershipVisibilityAndCoverChecks() async throws {
+        let repo = try await ready()
+        let page: PhotoPage = try await repo.get(.photos)
+        let photo = try XCTUnwrap(page.photos.first)
+        let album = try XCTUnwrap(photo.albumIds?.first)
+        let fields: Fields = ["id":.s(photo.id),"action":"visibility","visibility":"private"]
+        do { try await repo.change(.photos,.patch,fields:fields); XCTFail() } catch Failure.http(400) {}
+        try await repo.change(.photos,.patch,fields:fields.merging(["confirmPrivate":.flag(true)]) { _,new in new })
+        let visible: PhotoPage = try await repo.get(.photos,query:["albumId":album])
+        XCTAssertTrue(visible.photos.isEmpty)
+        do { try await repo.change(.photos,.patch,fields:["id":.s(photo.id),"action":"album-link","albumId":.s(album),"operation":"add"]); XCTFail() } catch Failure.missing {}
+        do { try await repo.change(.albums,.patch,fields:["id":.s(album),"coverPhotoId":.s(photo.id)]); XCTFail() } catch Failure.missing {}
+    }
+
+    func testExpiredUploadAndUncertainCompletionNeverRetryOrLeakCookie() async throws {
+        for code in [403,503] {
+            let fixture = UploadFixture(code)
+            let client = await signed(fixture)
+            do {
+                try await client.image(MediaFile(bytes:Data([1]),type:"image/jpeg"),target:.gallery(["visibility":"private"]))
+                XCTFail()
+            } catch {
+                if code == 503 { XCTAssertEqual(error as? Failure,.uncertain) }
+                else if case Failure.input = error {} else { XCTFail() }
+            }
+            let actions = await fixture.actions
+            let leaked = await fixture.leaked
+            XCTAssertEqual(actions,["upload","multipart",code == 403 ? "cancel" : "complete"])
+            XCTAssertFalse(leaked)
+        }
+    }
+
+    func testOfflineClockRollbackAndExactBoundary() async {
+        let clock = Clock()
+        let cache = OfflineCache(now:{clock.now()})
+        let user = User(id:"u",email:"u@example.invalid",display_name:nil,avatar_url:nil)
+        let identity = Workspace(user:user,membership:Membership(couple:nil,members:[]))
+        await cache.open(Credentials(value:UUID().uuidString,expires:clock.now().addingTimeInterval(86400)))
+        await cache.identify(identity)
+        await cache.save(7,key:"home",scope:identity.scope)
+        for (elapsed,valid) in [(-1.0,false),(43200.0,true),(1.0,false)] {
+            clock.advance(elapsed)
+            let data: ReadResult<Int>? = await cache.load(key:"home",scope:identity.scope)
+            XCTAssertEqual(data?.value,valid ? 7 : nil)
+        }
+    }
+
+    private func series(_ repo: Repository,_ month: String = "2026-03") async throws -> [Event] {
+        let start = try XCTUnwrap(Dates.parse(month + "-01",zone:TimeZone(secondsFromGMT:0)!))
+        let end = Dates.calendar(TimeZone(secondsFromGMT:0)!).date(byAdding:.month,value:1,to:start)!
+        let list: EventList = try await repo.get(.events,query:["from":Dates.instant(start),"to":Dates.instant(end)])
+        return list.events.filter { $0.title.hasPrefix("Series") }.sorted { $0.occurrenceStart < $1.occurrenceStart }
+    }
+
+    private var weekly: Fields {
+        ["title":"Series","scope":"couple","timeZone":"America/New_York","startsAt":"2026-03-01T14:00:00.000Z",
+         "endsAt":"2026-03-01T15:00:00.000Z","recurrence":.object(["frequency":"weekly","interval":.number(1),"until":"2026-03-29"])]
+    }
+
+    func testWeeklyDSTEditOneMoveAcrossMonthThenDeleteByAnchor() async throws {
+        let repo = try await ready()
+        try await repo.change(.events,fields:weekly)
+        let list = try await series(repo)
+        XCTAssertEqual(list.count,5)
+        let event = try XCTUnwrap(list.dropFirst().first)
+        XCTAssertEqual(event.anchor,"2026-03-08T13:00:00.000Z")
+        var edit = weekly
+        edit["id"] = .s(event.id)
+        edit["editScope"] = "one"
+        edit["splitAt"] = .s(event.anchor)
+        edit["startsAt"] = "2026-04-04T12:00:00.000Z"
+        edit["endsAt"] = nil
+        try await repo.change(.events,.patch,fields:edit)
+        let april = try await series(repo,"2026-04")
+        let moved = try XCTUnwrap(april.first)
+        XCTAssertEqual(moved.anchor,event.anchor)
+        XCTAssertNotEqual(moved.occurrenceStart,event.anchor)
+        XCTAssertTrue(moved.hasOccurrenceOverride == true)
+        let query = try moved.deletionQuery(scope:"one").merging(["id":event.id]) { _,new in new }
+        try await repo.change(.events,.delete,query:query)
+        do { try await repo.change(.events,.patch,fields:edit); XCTFail() } catch Failure.conflict {}
+        let after = try await series(repo)
+        XCTAssertEqual(after.count,4)
+        let empty = try await series(repo,"2026-04")
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testSeriesSplitAndTruncationKeepEarlierDates() async throws {
+        let repo = try await ready()
+        try await repo.change(.events,fields:weekly)
+        let list = try await series(repo)
+        let event = try XCTUnwrap(list.dropFirst(2).first)
+        var edit = weekly
+        edit["id"] = .s(event.id)
+        edit["editScope"] = "future"
+        edit["title"] = "Series later"
+        edit["splitAt"] = .s(event.anchor)
+        edit["splitDate"] = .s(event.anchorDay)
+        edit["startsAt"] = .s(event.anchor)
+        edit["endsAt"] = .optional(event.occurrenceEnd)
+        try await repo.change(.events,.patch,fields:edit)
+        let split = try await series(repo)
+        XCTAssertEqual(split.map(\.title),["Series","Series","Series later","Series later","Series later"])
+        let last = try XCTUnwrap(split.last)
+        XCTAssertNotEqual(last.id,event.id)
+        try await repo.change(.events,.delete,query: last.deletionQuery(scope:"future").merging(["id":last.id]) { _,new in new })
+        let shorter = try await series(repo)
+        XCTAssertEqual(shorter.count,4)
+        try await repo.change(.events,.delete,query:["id":last.id,"scope":"series"])
+        let kept = try await series(repo)
+        XCTAssertEqual(kept.map(\.anchor),list.prefix(2).map(\.anchor))
+    }
+
+    func testIntervalValidatorAllDayAndWholeSeriesEdit() async throws {
+        let repo = try await ready()
+        for rule: Fields in [["frequency":"daily","interval":.number(0)],["frequency":"daily","interval":.number(366)],
+                             ["frequency":"custom","interval":.number(1.5)],["frequency":"unknown"],["frequency":"weekly","until":"2026-02-29"]] {
+            var invalid = weekly
+            invalid["recurrence"] = .object(rule)
+            do { try await repo.change(.events,fields:invalid); XCTFail() } catch Failure.http(400) {}
+        }
+        var body: Fields = ["title":"Series","startsAt":"2026-03-01T00:00:00.000Z","allDay":.flag(true),"timeZone":"America/New_York",
+                           "recurrence":.object(["frequency":"custom","interval":.number(10)])]
+        try await repo.change(.events,fields:body)
+        let days = try await series(repo)
+        XCTAssertEqual(days.map(\.anchorDay),["2026-03-01","2026-03-11","2026-03-21","2026-03-31"])
+        body["id"] = .optional(days.first?.id)
+        body["title"] = "Series new"
+        body["editScope"] = "series"
+        try await repo.change(.events,.patch,fields:body)
+        let changed = try await series(repo)
+        XCTAssertEqual(changed.filter { $0.title == "Series new" }.count,4)
+    }
+}

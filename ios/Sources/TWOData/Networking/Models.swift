@@ -83,14 +83,17 @@ struct Receipt: Decodable { let accepted: Bool; let days: Int }
 struct Summary: Codable {
     struct Moment: Codable, Identifiable {
         let id, title, startsAt: String
-        let tripId, category: String?
+        let tripId, category, calendarEventId: String?
+        let daysUntil: Int?
         let allDay: Bool?
     }
-    struct TaskItem: Codable, Identifiable { let id, title: String; let dueDate, category: String?; let priority: Value? }
+    struct TaskItem: Codable, Identifiable { let id, title: String; let dueDate, category, assignee, currency: String?; let priority, price: Value? }
     struct Memory: Codable, Identifiable { let id, url: String; let caption, taken_at: String? }
-    struct Spending: Codable { let currency: String; let amount: Value }
+    struct Spending: Codable { let currency: String; let amount: Value; let expenseCount: Int? }
     struct Suggestion: Codable { let category, answer: String }
     let couple: Couple?
+    struct Duration: Codable { let years, months, days: Int }
+    let relationshipDuration: Duration?
     let daysTogether, daysInTwo: Int?
     let daysFromRelationshipStart: Bool?
     let relationshipStartDate: String?
@@ -231,9 +234,11 @@ struct Photo: Decodable, Identifiable {
     var caption: String { rawCaption ?? "" }
     enum CodingKeys: String, CodingKey {
         case id, url, visibility, rawCaption = "caption", thumbnailUrl, takenAt, createdAt
-        case albumId, calendarEventId, entryId, albumIds, tripIds, isMine, isFavorite
+        case albumId, calendarEventId, calendarLinks, entryId, albumIds, tripIds, isMine, isFavorite
     }
     let thumbnailUrl, takenAt, createdAt, albumId, calendarEventId, entryId: String?
+    struct CalendarLink: Decodable { let eventId: String; let occurrenceStart: String? }
+    let calendarLinks: [CalendarLink]?
     let albumIds, tripIds: [String]?
     let isMine, isFavorite: Bool
 }
@@ -313,11 +318,56 @@ struct Preference: Decodable, Identifiable {
 struct Wishlist: Decodable { let items: [Wish] }
 struct Wish: Decodable, Identifiable {
     let id, title, visibility, status, category: String
-    let description, url, imageUrl, currency: String?
+    let description, url, imageUrl, currency, createdAt: String?
     let priority: Int
     let price: Value?
     let isMine: Bool
 }
+struct WishFilter: Equatable {
+    var status = ""
+    var category = ""
+    var priority = 0
+    var newest = false
+    var query = ""
+
+    func apply(_ items: [Wish], mine: Bool) -> [Wish] {
+        items.filter { item in
+            item.isMine == mine && (mine || item.visibility == "partner")
+            && (status.isEmpty || item.status == status) && (category.isEmpty || item.category == category)
+            && (priority == 0 || item.priority == priority)
+            && (query.isEmpty || (item.title + " " + (item.description ?? "")).localizedCaseInsensitiveContains(query))
+        }.sorted { a, b in
+            if !newest && a.priority != b.priority { return a.priority < b.priority }
+            return (a.createdAt ?? "") > (b.createdAt ?? "")
+        }
+    }
+}
+
+extension Wish {
+    var canPlan: Bool { !isMine && visibility == "partner" && status == "want" }
+    func isPlanned(_ ids: [String]) -> Bool { canPlan && ids.contains(id) }
+}
+
+enum Questionnaire {
+    static let groups: [(String, [String])] = [
+        ("Вкусы", ["food","desserts","drinks","restaurants"]),
+        ("Культура", ["music","films","series","books"]),
+        ("Время вместе", ["places","hobbies","date","mood"]),
+        ("Внимание", ["flowers","perfume","gifts","dislikes"])
+    ]
+    static let questions: [String:String] = [
+        "food":"Любимые блюда", "desserts":"Любимые десерты", "drinks":"Любимые напитки",
+        "music":"Исполнители и группы", "restaurants":"Рестораны", "flowers":"Любимые цветы",
+        "films":"Фильмы", "series":"Сериалы", "books":"Книги", "perfume":"Парфюм",
+        "places":"Любимые места", "hobbies":"Хобби и увлечения", "date":"Идеальное свидание",
+        "gifts":"Предпочтения в подарках", "mood":"Что поднимает настроение", "dislikes":"Что не нравится"
+    ]
+    static func customKey(_ label: String) -> String {
+        let slug = label.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+        return "custom-" + (slug.isEmpty ? "answer" : String(slug.prefix(40)))
+    }
+}
+
 struct Surprises: Decodable { let plannedItemIds: [String] }
 struct InboxReply: Decodable { let notifications: [Notice]; let unreadCount: Int; let settings: NoticeSettings }
 struct Notice: Decodable, Identifiable {
@@ -365,12 +415,191 @@ struct ExpenseBreakdown: Identifiable {
         return display(value, currency: currency)
     }
 
-    private static func display(_ value: Decimal, currency: String) -> String {
+    static func display(_ value: Decimal, currency: String) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.numberStyle = .decimal
         f.maximumFractionDigits = 4
         let amount = NSDecimalNumber(decimal: value)
         return (f.string(from: amount) ?? amount.stringValue) + " " + currency
+    }
+}
+
+extension Entry {
+    var module: Module? {
+        if kind == "collection" {
+            guard let category = collectionCategory else { return nil }
+            return Module.allCases.first { $0.kind == "collection" && $0.category == category && ![.finance,.trips].contains($0) }
+        }
+        return Module.allCases.first { $0.kind == kind }
+    }
+}
+
+extension Notice {
+    var route: SpaceRoute? {
+        if let id = entry_id {
+            return SpaceRoute(tab: .collection, destination: .lookup(id), entryID: id)
+        }
+        if calendar_event_id != nil || Dates.parse(target_date) != nil {
+            return SpaceRoute(tab: .calendar, eventDate: target_date, eventID: calendar_event_id)
+        }
+        if kind == "trip" { return SpaceRoute(tab:.collection, destination:.module(.trips)) }
+        if kind == "task" { return SpaceRoute(tab:.collection, destination:.module(.task)) }
+        return nil
+    }
+    static let categories = ["event":"События", "birthday":"Дни рождения", "anniversary":"Годовщины", "trip":"Поездки", "task":"Задачи"]
+}
+extension InboxReply {
+    func visible(unread: Bool, category: String) -> [Notice] {
+        notifications.filter { (!unread || $0.read_at == nil) && (category.isEmpty || $0.kind == category) }
+    }
+}
+extension NoticeSettings {
+    var validHours: Bool {
+        guard let start = quietHoursStart, let end = quietHoursEnd else {
+            return quietHoursStart == nil && quietHoursEnd == nil
+        }
+        return [start, end].allSatisfy {
+            $0.range(of: #"^(?:[01]\d|2[0-3]):[0-5]\d$"#, options:.regularExpression) != nil
+        }
+    }
+}
+
+extension Entry {
+    var finished: Bool {
+        completedAt != nil || details?["purchased"] == .flag(true) || field("status") == "done" || field("mediaStatus") == "watched"
+    }
+    func field(_ key: String, _ fallback: String = "") -> String {
+        guard let value = details?[key]?.text, !value.isEmpty else { return fallback }
+        return value
+    }
+    var groupName: String {
+        switch module {
+        case .shopping: return field("productCategory", "Без категории")
+        case .custom: return field("customCategory", "Без категории")
+        case .media: return MediaLabel.split(description ?? "").0
+        default: return taskListName ?? shoppingListName ?? field("listName", "Без списка")
+        }
+    }
+    var priority: String {
+        ["high":"Высокий","low":"Низкий"][field("priority")] ?? "Обычный"
+    }
+    func late(_ today: String) -> Bool { !finished && field("dueDate", "9999") < today }
+}
+
+enum MediaLabel {
+    static let kinds = ["Медиа","Книга","Фильм","Сериал","Аудио","Другое"]
+    static func split(_ text: String) -> (String,String) {
+        for kind in kinds.dropFirst() {
+            let prefix = "[" + kind + "]"
+            if text == prefix { return (kind, "") }
+            if text.hasPrefix(prefix + "\n") { return (kind, String(text.dropFirst(prefix.count + 1))) }
+        }
+        return (kinds[0], text)
+    }
+    static func join(_ kind: String, _ body: String) -> String {
+        guard kinds.dropFirst().contains(kind) else { return body }
+        return "[" + kind + "]" + (body.isEmpty ? "" : "\n" + body)
+    }
+}
+
+struct EntryFilter: Equatable {
+    var state = "", assignee = "", category = "", priority = "", order = "", group = ""
+    var active: Bool { ![state, assignee, category, priority].allSatisfy(\.isEmpty) }
+
+    func apply(_ entries: [Entry], today: String) -> [Entry] {
+        let selection = entries.filter { e in
+            guard (assignee.isEmpty || e.field("assignee","both") == assignee),
+                  (category.isEmpty || e.groupName == category),
+                  (priority.isEmpty || priority == e.field("priority","normal")) else { return false }
+            switch state {
+            case "done": return e.finished
+            case "remaining": return !e.finished
+            case "late": return e.late(today)
+            case "open","in_progress": return !e.finished && e.field("status","open") == state
+            case "want","watching": return !e.finished && e.field("mediaStatus","want") == state
+            default: return true
+            }
+        }
+        switch order {
+        case "due": return selection.sorted { $0.field("dueDate","9999") < $1.field("dueDate","9999") }
+        case "priority":
+            let ranks = ["high":0, "normal":1, "low":2]
+            return selection.sorted { ranks[$0.field("priority")] ?? 1 < ranks[$1.field("priority")] ?? 1 }
+        case "name": return selection.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case "history": return selection.sorted { ($0.completedAt ?? $0.updatedAt ?? "") > ($1.completedAt ?? $1.updatedAt ?? "") }
+        default: return selection
+        }
+    }
+
+    func sections(_ items: [Entry]) -> [(key: String, value: [Entry])] {
+        Dictionary(grouping: items) { item -> String in
+            switch group {
+            case "list": return item.taskListName ?? item.shoppingListName ?? item.field("listName","Без списка")
+            case "category": return item.groupName
+            case "priority": return item.priority
+            case "date": return item.field("dueDate","Без срока")
+            default: return ""
+            }
+        }.sorted { $0.key < $1.key }
+    }
+
+    static func totals(_ rows: [Entry]) -> [String: Decimal] {
+        var sums: [String: Decimal] = [:]
+        for item in rows {
+            let value = item.field("price").replacingOccurrences(of: ",", with: ".")
+            guard value.range(of: #"^\d+(?:\.\d{1,2})?$"#, options: .regularExpression) != nil,
+                  let price = Decimal(string: value, locale: Locale(identifier:"en_US_POSIX")) else { continue }
+            // Quantity is free text. Price belongs to the row.
+            sums[item.field("currency","RUB"),default:0] += price
+        }
+        return sums
+    }
+}
+
+struct HabitLog {
+    let details: Fields
+    let dates: Set<String>
+    let calendar = Dates.calendar()
+    var weekly: Bool { details["frequency"]?.text == "weekly" }
+
+    init(_ details: Fields, _ marks: [String]) {
+        self.details = details
+        self.dates = Set(marks)
+    }
+
+    func period(_ day: Date) -> String {
+        Dates.day(weekly ? calendar.dateInterval(of: .weekOfYear, for: day)!.start : day)
+    }
+
+    func scheduled(_ date: Date) -> Bool {
+        if let start = details["startDate"]?.text, Dates.day(date) < start { return false }
+        let weekday = calendar.component(.weekday, from: date) - 1
+        switch details["frequency"]?.text {
+        case "weekdays": return (1...5).contains(weekday)
+        case "custom": return details["customDays"]?.items.contains(.number(Double(weekday))) == true
+        default: return true
+        }
+    }
+
+    func allows(_ date: Date, today: Date) -> Bool {
+        guard Dates.day(date) <= Dates.day(today), scheduled(date) else { return false }
+        return !weekly || dates.contains(Dates.day(date)) ||
+            !dates.compactMap { Dates.parse($0) }.contains { period($0) == period(date) }
+    }
+
+    func stats(_ today: Date) -> (streak: Int, hits: Int, planned: Int) {
+        var streak = 0, hits = 0, planned = 0, broken = false
+        let marked = weekly ? Set(dates.compactMap { Dates.parse($0) }.map(period)) : dates
+        for offset in stride(from: 0, through: 365, by: weekly ? 7 : 1) {
+            if broken && offset >= 30 { break }
+            let day = calendar.date(byAdding: .day, value: -offset, to: today)!
+            guard scheduled(day) else { continue }
+            let done = marked.contains(period(day))
+            if offset < 30 { planned += 1; if done { hits += 1 } }
+            if done && !broken { streak += 1 }
+            if offset > 0 && !done { broken = true }
+        }
+        return (streak, hits, planned)
     }
 }
