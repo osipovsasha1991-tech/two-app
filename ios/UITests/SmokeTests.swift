@@ -165,6 +165,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 6))
         name.tap()
         name.typeText("Weekend")
+        XCTAssertEqual(name.value as? String, "Weekend")
         capture("event-keyboard")
         tap(app,"editor.done")
         let created = app.staticTexts["Weekend"]
@@ -204,6 +205,7 @@ final class SmokeTests: XCTestCase {
         app.tabBars.buttons["Фото"].tap()
         tap(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf")
         XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout: 8))
+        capture("album-grid")
         tap(app,"photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b")
         XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout: 8))
         capture("photo-viewer")
@@ -229,6 +231,9 @@ final class SmokeTests: XCTestCase {
         tap(app,"trip.79080b14-c30b-4a12-a153-e67c84fd1244")
         XCTAssertTrue(element(app,"trip.budget").waitForExistence(timeout: 8))
         capture("trip")
+        app.swipeUp()
+        capture("trip-items")
+        app.swipeDown()
         tap(app,"trip.budget")
         XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 8))
         capture("finance")
@@ -269,9 +274,23 @@ final class SmokeTests: XCTestCase {
             tap(app,"profile." + marker)
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
             capture(marker)
+            if marker == "wishes" {
+                let partner = app.segmentedControls.buttons["Партнёра"]
+                XCTAssertTrue(partner.waitForExistence(timeout: 8))
+                partner.tap()
+                tap(app,"wish.surprise")
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Отменить сюрприз")).firstMatch.waitForExistence(timeout: 8))
+                capture("surprise")
+                tap(app,"wish.surprise")
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Запланировать сюрприз")).firstMatch.waitForExistence(timeout: 8))
+            }
             back(app)
         }
         tap(app,"profile.settings")
+        tap(app,"settings.privacy")
+        XCTAssertTrue(app.navigationBars["Конфиденциальность"].waitForExistence(timeout: 8))
+        capture("privacy")
+        back(app)
         tap(app,"settings.password")
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
         capture("password")
@@ -341,6 +360,33 @@ final class SmokeTests: XCTestCase {
         tap(app,"collection.end")
         app.swipeUp()
         capture("collection-bottom")
+    }
+
+    @MainActor func testRecipeAndSecondPhotoPage() {
+        let app = launch(["--rich","--library"])
+        signIn(app)
+        home(app)
+        app.swipeUp()
+        capture("home-bottom")
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.recipe")
+        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 8))
+        capture("recipe")
+        tap(app,"entry.new")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 8))
+        capture("recipe-form")
+        tap(app,"editor.cancel")
+        app.tabBars.buttons["Фото"].tap()
+        tap(app,"photos.next")
+        let last = element(app,"photo.13396836-bfe3-4767-aa44-8dcdb6449028")
+        for _ in 0..<4 {
+            if last.waitForExistence(timeout: 2), last.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        capture("gallery-end")
+        last.tap()
+        XCTAssertTrue(app.staticTexts["Открытка 30"].waitForExistence(timeout: 8))
     }
 
     @MainActor func testOfflineSignIn() {

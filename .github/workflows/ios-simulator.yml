@@ -172,8 +172,13 @@ jobs:
           grep -iq "$appearance" "$OUT/appearance.log"
           xcrun simctl install "$UDID" "$APP"
           for phase in cold repeat; do
-            xcrun simctl launch "$UDID" ru.only-two.app 2>&1 | tee "$OUT/launch-$phase.log"
+            # Measure the simctl command separately from the time until first visible content.
+            /usr/bin/time -p xcrun simctl launch "$UDID" ru.only-two.app 2>&1 | tee "$OUT/launch-$phase.log"
             sleep 4
+            pid=$(awk '/^ru[.]only-two[.]app: [0-9]+$/ { print $2 }' "$OUT/launch-$phase.log")
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then
+              ps -p "$pid" -o rss= | awk '{ print "resident_KiB", $1 }' | tee -a "$OUT/launch-$phase.log"
+            fi
             xcrun simctl io "$UDID" screenshot "$OUT/$phase.png"
             xcrun simctl terminate "$UDID" ru.only-two.app
           done
@@ -192,8 +197,8 @@ jobs:
           python3 - "$OUT/summary.json" <<'PY'
           import json, sys
           result = json.load(open(sys.argv[1]))
-          if result["passedTests"] < 11 or result["failedTests"] != 0:
-              sys.exit("Not all eleven smoke tests passed")
+          if result["passedTests"] < 12 or result["failedTests"] != 0:
+              sys.exit("Not all twelve smoke tests passed")
           PY
 
       - name: Export screenshots and diagnostics
@@ -206,8 +211,8 @@ jobs:
             python3 - "$OUT/screenshots" <<'PY'
           import pathlib, sys
           images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
-          if len(images) < 47:
-              sys.exit(f"Expected 47 screenshots, found {len(images)}")
+          if len(images) < 58:
+              sys.exit(f"Expected 58 screenshots, found {len(images)}")
           PY
           fi
 
