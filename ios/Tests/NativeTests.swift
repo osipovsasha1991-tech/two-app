@@ -701,6 +701,32 @@ final class StageFourTests: XCTestCase {
         return result.entries
     }
 
+    func testHeldMockHomeDeliversOnlyAfterSignalAndHonorsCancellation() async throws {
+        for cancel in [true, false] {
+            let backend = MockServer(slowHome: true)
+            let repo = try await ready(backend)
+            let pending = Task { try await repo.home() }
+            defer { pending.cancel() }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !(await backend.waitingForHome) {
+                guard ContinuousClock.now < deadline else { return XCTFail("No pending home request") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if cancel {
+                pending.cancel()
+                do { _ = try await pending.value; XCTFail("Cancelled response applied") }
+                catch is CancellationError {}
+            } else {
+                await backend.deliverHome()
+                let result = try await pending.value
+                XCTAssertNotNil(result.value.daysTogether)
+                XCTAssertNil(result.saved)
+            }
+            let waiting = await backend.waitingForHome
+            XCTAssertFalse(waiting)
+        }
+    }
+
     func testShoppingPriceIsPerRowAndFilteredByCurrencyAndList() async throws {
         let repo = try await ready()
         let list = try await rows(repo,"shopping")

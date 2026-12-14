@@ -11,6 +11,14 @@ actor MockServer: Transport {
     private var paired: Bool
     private var signedIn = false
     private var slowHome = false
+    private let homeResponse = AsyncStream<Void>.makeStream()
+    private(set) var waitingForHome = false
+
+    func deliverHome() {
+        slowHome = false
+        homeResponse.continuation.finish()
+    }
+
     private var tables: [String: [Fields]] = [:]
     private var images: [String: MediaFile] = [:]
     private var demoImage: Data?
@@ -337,8 +345,13 @@ actor MockServer: Transport {
         if (r == .invite || (r == .mine && method != "GET")) && couple["role"] != "owner" { return try answer([:], 403) }
         if !paired && r.rawValue.hasPrefix("couples/") && ![Resource.mine, .join, .create].contains(r) { return try answer([:], 403) }
         if r == .home && slowHome {
-            slowHome = false
-            try await Task.sleep(nanoseconds: 9_000_000_000)
+            // Synchronize the synthetic response with the test instead of racing a fixed delay.
+            waitingForHome = true
+            defer { waitingForHome = false }
+            for await _ in homeResponse.stream {}
+            try Task.checkCancellation()
+            guard signedIn else { throw Failure.unauthorized }
+            if offline { throw Failure.offline }
         }
         if method == "GET" { return try read(r, params: params) }
         switch r {

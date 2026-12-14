@@ -132,7 +132,18 @@ struct Loaded<ValueType, Content: View>: View {
                     }
             }
             else if let problem { RetryView(message: problem) { await reload() } }
-            else { Skeleton() }
+            else {
+                #if TWO_MOCK
+                if ProcessInfo.processInfo.arguments.contains("--slow-home"),
+                   let backend = store.client.transport as? MockServer {
+                    Skeleton().contentShape(Rectangle()).onTapGesture {
+                        Task { await backend.deliverHome() }
+                    }
+                } else { Skeleton() }
+                #else
+                Skeleton()
+                #endif
+            }
         }
         .task(id: "\(key):\(store.revision):\(refreshToken)") { await reload() }
         .refreshable { await reload() }

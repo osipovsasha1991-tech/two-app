@@ -183,7 +183,9 @@ final class SmokeTests: XCTestCase {
         tap(app,"event.new")
         let name = app.textFields["event.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
+        requireState(name.isHittable,app,"new-event-field")
         name.tap()
+        requireState(app.keyboards.firstMatch.waitForExistence(timeout: 8),app,"new-event-keyboard")
         name.typeText("Weekend")
         XCTAssertEqual(name.value as? String, "Weekend")
         capture("event-keyboard")
@@ -277,6 +279,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(skeleton.waitForExistence(timeout: 8))
         XCTAssertEqual(skeleton.label, "Загрузка")
         capture("loading")
+        // The slow-home fixture holds its first response through both AX queries and the screenshot.
+        skeleton.tap()
         home(app)
         capture("large-text-home")
         app.tabBars.buttons["Коллекция"].tap()
@@ -512,7 +516,11 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--open-album-photo"])
         XCTAssertFalse(element(app,"photo.close").exists)
         signIn(app)
-        XCTAssertTrue(element(app,"photo.close").waitForExistence(timeout:15))
+        let signedIn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                  object: app.textFields["auth.email"])
+        requireState(XCTWaiter.wait(for: [signedIn], timeout: 15) == .completed, app, "link-login")
+        let close = app.buttons["photo.close"].firstMatch
+        requireState(close.waitForExistence(timeout: 15) && close.isHittable, app, "linked-photo")
         XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout:8))
         tap(app,"photo.close")
         XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout:8))
