@@ -144,19 +144,6 @@ jobs:
           test -f "$APP/PrivacyInfo.xcprivacy"
           ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
 
-      - name: Compile other configurations for Simulator without installing or launching them
-        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          for config in Staging Production; do
-            xcodebuild -project "$PROJECT" -scheme "TWO-$config" -configuration "$config" \
-              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-              -resultBundlePath "$OUT/$config.xcresult" \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-              build 2>&1 | tee "$OUT/$config.log"
-            test -x "$RUNNER_TEMP/DerivedData/Build/Products/$config-iphonesimulator/TWO.app/PlugIns/TwoWidgets.appex/TwoWidgets"
-          done
-
       - name: Wait for SpringBoard, install and launch the Mock app twice
         id: launch
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -188,11 +175,32 @@ jobs:
         if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
           set -euo pipefail
-          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
-            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -parallel-testing-enabled NO -resultBundlePath "$OUT/Smoke.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            test-without-building 2>&1 | tee "$OUT/ui.log"
+          run_suite() {
+            xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -parallel-testing-enabled NO -resultBundlePath "$OUT/Smoke.xcresult" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              test-without-building 2>&1 | tee "$OUT/ui.log"
+          }
+          # An Xcode launch timeout can leave the preceding test process alive with its old arguments.
+          # Keep the original result. Retry the entire suite once only for a launch service failure.
+          if ! run_suite; then
+            if ! grep -Eq 'Timed out while launching application via Xcode|Failed to terminate ru[.]only-two[.]app' "$OUT/ui.log"; then
+              exit 1
+            fi
+            echo "::warning::Simulator process control failed. Preserving diagnostics and repeating the full suite after reboot."
+            mkdir "$OUT/process-control-failure"
+            mv "$OUT/Smoke.xcresult" "$OUT/ui.log" "$OUT/process-control-failure/"
+            xcrun simctl shutdown "$UDID"
+            xcrun simctl boot "$UDID"
+            xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot-retry.log"
+            appearance=light
+            if [[ "$DEVICE" == pro-max ]]; then appearance=dark; fi
+            xcrun simctl ui "$UDID" appearance "$appearance"
+            xcrun simctl ui "$UDID" appearance | tee "$OUT/appearance-retry.log"
+            grep -iq "$appearance" "$OUT/appearance-retry.log"
+            run_suite
+          fi
           xcrun xcresulttool get test-results summary --path "$OUT/Smoke.xcresult" > "$OUT/summary.json"
           python3 - "$OUT/summary.json" <<'PY'
           import json, sys
@@ -200,6 +208,19 @@ jobs:
           if result["passedTests"] < 12 or result["failedTests"] != 0:
               sys.exit("Not all twelve smoke tests passed")
           PY
+
+      - name: Compile other configurations for Simulator without installing or launching them
+        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          for config in Staging Production; do
+            xcodebuild -project "$PROJECT" -scheme "TWO-$config" -configuration "$config" \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -resultBundlePath "$OUT/$config.xcresult" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              build 2>&1 | tee "$OUT/$config.log"
+            test -x "$RUNNER_TEMP/DerivedData/Build/Products/$config-iphonesimulator/TWO.app/PlugIns/TwoWidgets.appex/TwoWidgets"
+          done
 
       - name: Export screenshots and diagnostics
         if: always()
