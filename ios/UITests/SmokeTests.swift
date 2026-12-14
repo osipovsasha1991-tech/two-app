@@ -68,6 +68,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(control.isHittable, "Control not reachable: \(key)", file: file, line: line)
         let frame = control.frame
         print("TWO_TARGET \(key) w=\(frame.width) h=\(frame.height)")
+        if ["calendar.picker", "photo.edit", "album.new", "lists.manage"].contains(key) || key.hasPrefix("task.check.") {
+            // Accessibility reports fractional points on 3x displays.
+            XCTAssertGreaterThanOrEqual(frame.width + 0.01, 44, key, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(frame.height + 0.01, 44, key, file: file, line: line)
+        }
         control.tap()
     }
 
@@ -203,6 +208,13 @@ final class SmokeTests: XCTestCase {
         let confirm = app.buttons["Удалить целиком"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 6))
         capture("event-confirm")
+        tap(app,"event.cancelDeletion")
+        let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: confirm)
+        wait(for: [cancelled], timeout: 6)
+        XCTAssertTrue(app.staticTexts["Weekend trip"].exists)
+        tap(app,"event.more")
+        tap(app,"event.delete")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
         confirm.tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
                                              object: app.staticTexts["Weekend trip"])

@@ -39,8 +39,9 @@ struct CollectionScreen: View {
             group([.trips, .place, .date_idea, .plan, .memory])
             Text("Личное и общее").editorial()
             group([.note, .link, .goal, .habit, .media, .custom, .other])
-            DisclosureGroup("Ранние записи") { group([.travel, .legacyGoal]) }
-                .padding(.vertical, 12).accessibilityIdentifier("collection.end")
+            DisclosureGroup { group([.travel, .legacyGoal]) } label: {
+                Text("Ранние записи").frame(maxWidth: .infinity, alignment: .leading).minimumTapTarget()
+            }.padding(.vertical, 4).accessibilityIdentifier("collection.end")
         }
         .navigationTitle("Коллекция")
         .task(id: store.revision) { await updateCounts() }
@@ -205,7 +206,9 @@ struct Entries: View {
                                 ForEach(names.lists) { Text($0.name).tag($0.id) }
                             }
                         }
-                        Button("Управление списками", systemImage: "list.bullet") { lists = true }.accessibilityIdentifier("lists.manage")
+                        Button { lists = true } label: {
+                            Label("Управление списками", systemImage: "list.bullet").minimumTapTarget()
+                        }.accessibilityIdentifier("lists.manage")
                         if module == .shopping && !listID.isEmpty {
                             DeleteButton(title: "Очистить купленное") {
                                 try await store.change(.entries, .patch, ["action":"clear-shopping-completed", "shoppingListId":.s(listID)])
@@ -310,7 +313,7 @@ struct Entries: View {
                         } else { Text("По категории").tag("category") }
                     }
                 }
-                Button("Сбросить фильтры") { reset() }.frame(minHeight: 44)
+                Button("Сбросить фильтры") { reset() }.buttonStyle(TextAction())
             }.card().accessibilityIdentifier("entries.filters")
         }
     }
@@ -455,9 +458,12 @@ struct Entries: View {
             if module == .task || module == .legacyGoal {
                 ForEach(checks.indices, id: \.self) { i in
                     let check = checks[i].fields
-                    Button(check["text"]?.text ?? "", systemImage: check["done"] == .flag(true) ? "checkmark.square" : "square") {
+                    Button {
                         patch(item, "toggle-checklist", ["index": .number(Double(i))])
-                    }.frame(minHeight:44).disabled(store.offline).accessibilityIdentifier("task.check." + String(i))
+                    } label: {
+                        Label(check["text"]?.text ?? "", systemImage: check["done"] == .flag(true) ? "checkmark.square" : "square")
+                            .frame(maxWidth: .infinity, alignment: .leading).minimumTapTarget()
+                    }.disabled(store.offline).accessibilityIdentifier("task.check." + String(i))
                 }
             }
             if module == .habit {

@@ -18,6 +18,11 @@ enum Ink {
 }
 
 extension View {
+    // Apply inside a Button label. A frame on the outside only allocates layout space.
+    func minimumTapTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+
     // Use only for inline titles over photos. A forced backdrop can cover large titles on iOS 26.
     func photoNavigationBar() -> some View {
         toolbarBackground(Ink.paper, for: .navigationBar)
@@ -287,8 +292,9 @@ struct DeleteButton: View {
     @Environment(Store.self) private var store
     @State private var confirming = false
     var body: some View {
-        Button(title, systemImage: "trash", role: .destructive) { confirming = true }
-            .foregroundStyle(Ink.danger).frame(minWidth: 44, minHeight: 44).disabled(store.offline || store.busy)
+        Button(role: .destructive) { confirming = true } label: {
+            Label(title, systemImage: "trash").foregroundStyle(Ink.danger).minimumTapTarget()
+        }.disabled(store.offline || store.busy)
             .confirmationDialog(title + "?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) { Task { await store.perform(remove) } }
                 Button("Отмена", role: .cancel) {}

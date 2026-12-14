@@ -238,8 +238,9 @@ struct Gallery: View {
             HStack {
                 Text("Альбомы").editorial().accessibilityIdentifier("albums.title")
                 Spacer()
-                Button("Создать альбом", systemImage: "folder.badge.plus") { addAlbum = true }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(store.offline).accessibilityIdentifier("album.new")
+                Button { addAlbum = true } label: {
+                    Label("Создать альбом", systemImage: "folder.badge.plus").labelStyle(.iconOnly).minimumTapTarget()
+                }.disabled(store.offline).accessibilityIdentifier("album.new")
             }
             ScrollView(.horizontal) {
                 LazyHStack {
@@ -512,10 +513,15 @@ struct PhotoViewer: View {
                     Text(Dates.label(photo.takenAt ?? photo.createdAt)).font(.subheadline)
                     if let problem { Text(problem) }
                     HStack(spacing: 16) {
-                        Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: photo.isFavorite ? "heart.fill" : "heart") {
+                        Button {
                             update(["isFavorite":.flag(!photo.isFavorite)])
-                        }.frame(width: 44, height: 44)
-                        Button("Изменить", systemImage: "pencil") { edited = photo }.frame(width: 44, height: 44).accessibilityIdentifier("photo.edit")
+                        } label: {
+                            Label(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: photo.isFavorite ? "heart.fill" : "heart")
+                                .minimumTapTarget()
+                        }
+                        Button { edited = photo } label: {
+                            Label("Изменить", systemImage: "pencil").minimumTapTarget()
+                        }.accessibilityIdentifier("photo.edit")
                         Menu {
                             if let albumID {
                                 Button("Выше в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"up"]) }

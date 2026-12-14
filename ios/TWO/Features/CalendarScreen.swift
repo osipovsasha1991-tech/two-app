@@ -55,14 +55,43 @@ struct CalendarScreen: View {
         .sheet(item: $editing) { EventEditor(event: $0, day: nav.date) }
         .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
         .sheet(item: $exporting) { EventSheet(event: $0) }
-        .confirmationDialog("Удалить событие?", isPresented: Binding(get: { clearing != nil },
-            set: { if !$0 { clearing = nil } }), titleVisibility: .visible, presenting: clearing) { event in
-            if event.recurrence?.frequency != "none", event.recurrence != nil {
-                Button("Только этот повтор", role: .destructive) { delete(event, "one") }
-                Button("Этот и следующие", role: .destructive) { delete(event, "future") }
-            }
-            Button("Удалить целиком", role: .destructive) { delete(event, "series") }
+        .sheet(item: $clearing) { event in
+            deletionSheet(event)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
+    }
+
+    private func deletionSheet(_ event: Event) -> some View {
+        let series = event.recurrence.map { $0.frequency != "none" } ?? false
+        return NavigationStack {
+            List {
+                Section {
+                    Text(event.title).editorial(.title3)
+                    Text(Dates.label(event.occurrenceStart, time: event.allDay != true))
+                        .font(.subheadline).foregroundStyle(Ink.detail)
+                }
+                Section {
+                    if series {
+                        Button("Только этот повтор", role: .destructive) { delete(event, "one") }
+                        Button("Этот и следующие", role: .destructive) { delete(event, "future") }
+                    }
+                    Button("Удалить целиком", role: .destructive) { delete(event, "series") }
+                } footer: {
+                    Text(series ? "«Удалить целиком» удалит всю серию, включая предыдущие повторы." : "Вернуть удалённое событие нельзя.")
+                }
+                .disabled(store.busy || store.offline)
+            }
+            .paper()
+            .navigationTitle("Удалить событие?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { clearing = nil }.accessibilityIdentifier("event.cancelDeletion")
+                }
+            }
+        }
+        .preferredColorScheme(.light)
     }
 
     private func eventCard(_ event: Event) -> some View {
@@ -134,6 +163,7 @@ struct CalendarScreen: View {
     }
 
     private func delete(_ event: Event, _ scope: String) {
+        clearing = nil
         Task { await store.perform {
             try await store.remove(.events, id: event.id, extra: event.deletionQuery(scope: scope))
         } }
@@ -158,7 +188,8 @@ private struct MonthPicker: View {
             HStack(spacing: 4) {
                 Button { jump = true } label: {
                     HStack { Text(title).editorial(.title3); Image(systemName: "chevron.down").font(.caption) }
-                }.frame(minHeight: 44).accessibilityIdentifier("calendar.picker")
+                        .minimumTapTarget()
+                }.accessibilityIdentifier("calendar.picker")
                 Spacer(minLength: 0)
                 Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                     .accessibilityLabel("Предыдущий месяц")
