@@ -313,6 +313,10 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.inbox")
         XCTAssertTrue(element(app,"inbox.settings").waitForExistence(timeout: 8))
         capture("inbox")
+        tap(app,"inbox.all")
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'Прочитано'")).firstMatch.waitForExistence(timeout:8))
+        XCTAssertFalse(element(app,"inbox.all").exists)
+        capture("inbox-read")
         tap(app,"inbox.settings")
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
         capture("inbox-form")
@@ -387,6 +391,134 @@ final class SmokeTests: XCTestCase {
         capture("gallery-end")
         last.tap()
         XCTAssertTrue(app.staticTexts["Открытка 30"].waitForExistence(timeout: 8))
+    }
+
+
+    @MainActor private func requireState(_ condition: Bool, _ app: XCUIApplication, _ phase: String,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        if !condition {
+            capture("failure-" + phase)
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = phase
+            tree.lifetime = .keepAlways
+            add(tree)
+        }
+        XCTAssertTrue(condition, phase, file:file, line:line)
+    }
+
+    @MainActor func testProfileDismissalCycles() {
+        let app = launch([])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Мы"].tap()
+        let count = app.frame.width >= 430 ? 20 : 6
+        for index in 1...count {
+            let action = index.isMultiple(of:2) ? "editor.done" : "editor.cancel"
+            let phase = "\(index)-\(action)"
+            print("TWO_PROFILE begin \(phase) width=\(app.frame.width)")
+            let edit = element(app,"profile.edit")
+            requireState(edit.waitForExistence(timeout:8) && edit.isHittable,app,"root-" + phase)
+            edit.tap()
+            let close = element(app,action)
+            requireState(close.waitForExistence(timeout:6) && close.isHittable,app,"edit-" + phase)
+            close.tap()
+            let cancel = element(app,"editor.cancel")
+            let gone = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:cancel)
+            requireState(XCTWaiter.wait(for:[gone],timeout:8) == .completed,app,"dismiss-" + phase)
+            let button = element(app,"profile.preferences")
+            requireState(button.waitForExistence(timeout:4) && button.isHittable,app,"link-" + phase)
+            let frame = button.frame
+            requireState(frame.width >= 44 && frame.height >= 44,app,"target-" + phase)
+            let start = ProcessInfo.processInfo.systemUptime
+            button.tap()
+            let bar = app.navigationBars["Предпочтения"]
+            requireState(bar.waitForExistence(timeout:8),app,"navigation-" + phase)
+            requireState(element(app,"preferences.owner").waitForExistence(timeout:6),app,"content-" + phase)
+            let elapsed = Int(1000 * (ProcessInfo.processInfo.systemUptime - start))
+            if index == 1 {
+                let partner = app.segmentedControls.buttons["От партнёра"]
+                XCTAssertTrue(partner.waitForExistence(timeout:5))
+                partner.tap()
+                XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'Полевые цветы'")).firstMatch.waitForExistence(timeout:6))
+                capture("preferences-partner")
+            }
+            bar.buttons.firstMatch.tap()
+            requireState(edit.waitForExistence(timeout:8) && edit.isHittable,app,"return-" + phase)
+            print("TWO_PROFILE pass \(phase) ms=\(elapsed) target=\(frame.width)x\(frame.height)")
+        }
+    }
+
+    @MainActor func testShoppingAndTaskStatusChanges() {
+        let app = launch(["--rich"])
+        signIn(app)
+        home(app)
+        capture("home-summary")
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.shopping")
+        let total = element(app,"shopping.total")
+        XCTAssertTrue(total.waitForExistence(timeout:8))
+        XCTAssertTrue(total.label.contains("EUR") && total.label.contains("RUB"))
+        capture("shopping-filled")
+        tap(app,"shopping.toggle.pear")
+        let changed = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'Куплено 2 из 3'")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout:8))
+        capture("shopping-purchased")
+        back(app)
+        tap(app,"module.task")
+        let overdue = element(app,"tasks.late")
+        XCTAssertTrue(overdue.waitForExistence(timeout:8))
+        XCTAssertTrue(overdue.label.contains("1"))
+        capture("task-status")
+        tap(app,"task.check.0")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label == 'Просрочено · 0'")).firstMatch.waitForExistence(timeout:8))
+        capture("task-completed")
+    }
+
+    @MainActor private func sample(_ name: String, _ trial: Int, _ work: () -> Void) {
+        let epoch = Date().timeIntervalSince1970
+        let start = ProcessInfo.processInfo.systemUptime
+        work()
+        let elapsed = Int(1000 * (ProcessInfo.processInfo.systemUptime - start))
+        print("TWO_PERF phase=\(name) trial=\(trial) ms=\(elapsed) epoch=\(Int(epoch * 1000))")
+    }
+
+    @MainActor func testLaunchTabsAndPhotoMemorySamples() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(ru)","-AppleLocale","ru_RU","--rich","--library"]
+        for trial in 1...3 {
+            sample("interactive",trial) {
+                app.launch()
+                let email = app.textFields["auth.email"]
+                XCTAssertTrue(email.waitForExistence(timeout:20) && email.isHittable)
+            }
+            signIn(app)
+            home(app)
+            sample("tabs",trial) {
+                for (title,key) in [("Планы","calendar.picker"),("Коллекция","module.recipe"),("Мы","profile.edit"),("Фото","albums.title")] {
+                    app.tabBars.buttons[title].tap()
+                    XCTAssertTrue(element(app,key).waitForExistence(timeout:8))
+                }
+            }
+            sample("scroll",trial) {
+                app.swipeUp()
+                app.swipeUp()
+                app.swipeDown()
+                app.swipeDown()
+            }
+            sample("viewer",trial) {
+                tap(app,"photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b")
+                XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout:8))
+                app.swipeLeft()
+                XCTAssertTrue(element(app,"photo.close").isHittable)
+                tap(app,"photo.close")
+            }
+            sample("after",trial) {
+                XCTAssertTrue(app.tabBars.buttons["Главная"].waitForExistence(timeout:8))
+                app.tabBars.buttons["Главная"].tap()
+                home(app)
+            }
+            app.terminate()
+        }
     }
 
     @MainActor func testOfflineSignIn() {

@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         device: [pro-max, compact, small]
-    timeout-minutes: 110
+    timeout-minutes: 160
     defaults:
       run:
         shell: bash
@@ -83,13 +83,14 @@ jobs:
       - name: Select and start an available iPhone
         run: |
           set -euo pipefail
+          xcrun simctl list runtimes available --json > "$OUT/runtimes.json"
           xcrun simctl list devices available --json > "$OUT/devices.json"
           python3 - "$OUT/devices.json" <<'PY' | tee "$OUT/selection.log"
           import json, os, re, sys
           devices = json.load(open(sys.argv[1]))["devices"]
           slot = os.environ.get("DEVICE", "pro-max")
           preferred = {"pro-max": ["iPhone 17 Pro Max"], "compact": ["iPhone 17"],
-                       "small": ["iPhone 13 mini", "iPhone SE (3rd generation)", "iPhone 16e", "iPhone 17e", "iPhone 16"]}[slot]
+                       "small": ["iPhone 16e"]}[slot]
           options = []
           for runtime, entries in devices.items():
               match = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
@@ -103,9 +104,6 @@ jobs:
                   rank = preferred.index(d["name"])
                   options.append((rank, -int(match[1]), -int(match[2]), d["name"], d["udid"], d["state"]))
           if not options:
-              if slot == "small":
-                  print("::warning::No smaller device installed. Third device unavailable.")
-                  sys.exit(0)
               sys.exit(f"Missing required simulator: {preferred[0]}")
           options.sort()
           rank, major, minor, model, udid, state = options[0]
@@ -113,6 +111,11 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as out:
               print("UDID=" + udid, file=out)
               print("SIM_STATE=" + state, file=out)
+              optional = [d for runtime, entries in devices.items() if ".iOS-17-" in runtime
+                          for d in entries if d.get("isAvailable") and d["name"].startswith("iPhone")]
+              if optional and slot == "pro-max":
+                  print("LEGACY=" + optional[0]["udid"], file=out)
+              print("Available iOS 17 phones:", len(optional))
           PY
 
       - name: Begin simulator startup while Xcode builds
@@ -171,10 +174,19 @@ jobs:
           done
 
       - name: Run XCUITest on synthetic data
-        timeout-minutes: 65
+        timeout-minutes: 96
         if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
           set -euo pipefail
+          sample_rss() {
+            while true; do
+              ps -axo pid=,rss=,command= | awk -v t="$(date +%s)" '/TWO[.]app\/TWO( |$)/ { print t, $1, $2 }' >> "$OUT/rss.log"
+              sleep 1
+            done
+          }
+          sample_rss &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
           run_suite() {
             xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
@@ -185,7 +197,7 @@ jobs:
           # An Xcode launch timeout can leave the preceding test process alive with its old arguments.
           # Keep the original result. Retry the entire suite once only for a launch service failure.
           if ! run_suite; then
-            if ! grep -Eq 'Timed out while launching application via Xcode|Failed to terminate ru[.]only-two[.]app' "$OUT/ui.log"; then
+            if ! grep -Eq 'Timed out while launching application via Xcode|Timed out while requesting launch progress|Failed to terminate ru[.]only-two[.]app' "$OUT/ui.log"; then
               exit 1
             fi
             echo "::warning::Simulator process control failed. Preserving diagnostics and repeating the full suite after reboot."
@@ -202,12 +214,46 @@ jobs:
             run_suite
           fi
           xcrun xcresulttool get test-results summary --path "$OUT/Smoke.xcresult" > "$OUT/summary.json"
-          python3 - "$OUT/summary.json" <<'PY'
+          python3 - "$OUT/summary.json" "$(grep -c 'func test' UITests/SmokeTests.swift)" <<'PY'
           import json, sys
           result = json.load(open(sys.argv[1]))
-          if result["passedTests"] < 12 or result["failedTests"] != 0:
-              sys.exit("Not all twelve smoke tests passed")
+          if result["passedTests"] != int(sys.argv[2]) or result["failedTests"] or result.get("skippedTests",0):
+              sys.exit("Expected every UI test to pass")
           PY
+
+      - name: Run suite on installed iOS 17 Simulator if present
+        if: ${{ success() && matrix.device == 'pro-max' && env.LEGACY != '' }}
+        timeout-minutes: 42
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
+            -destination "platform=iOS Simulator,id=$LEGACY" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -parallel-testing-enabled NO -resultBundlePath "$OUT/Legacy.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            test-without-building 2>&1 | tee "$OUT/ios17.log"
+
+      - name: Profile installed Mock when simulator tracing is supported
+        if: ${{ success() && matrix.device == 'pro-max' }}
+        run: |
+          set -euo pipefail
+          xcrun xctrace list templates > "$OUT/templates.log" 2>&1 || exit 0
+          if grep -Fq 'Time Profiler' "$OUT/templates.log"; then
+            python3 - <<'PY'
+          import os, subprocess as sp
+          out = os.environ["OUT"]
+          device = os.environ["UDID"]
+          with open(out + "/profiler.log","w") as log:
+              try:
+                  launch = sp.check_output(["xcrun","simctl","launch",device,"ru.only-two.app"],timeout=60,text=True)
+                  pid = str(int(launch.split(":")[-1].strip()))
+                  trace = sp.run(["xcrun","xctrace","record","--template","Time Profiler","--device",device,
+                                  "--time-limit","8s","--attach",pid,"--output",out + "/Mock.trace"],
+                                 timeout=120,stdout=log,stderr=sp.STDOUT)
+                  print("status",trace.returncode,file=log)
+              except (sp.SubprocessError,ValueError) as error:
+                  print(type(error).__name__,file=log)
+          PY
+          fi
 
       - name: Compile other configurations for Simulator without installing or launching them
         if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' }}
