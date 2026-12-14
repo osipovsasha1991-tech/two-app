@@ -85,9 +85,20 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor private func back(_ app: XCUIApplication) {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.44))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.44))
-        start.press(forDuration: 0.08, thenDragTo: end)
+        let bar = app.navigationBars.firstMatch
+        requireState(bar.waitForExistence(timeout: 5), app, "before-edge")
+        let title = bar.identifier
+        let previous = app.navigationBars[title]
+        requireState(!title.isEmpty && previous.exists, app, "bar-" + title)
+        // Start on the system edge, without a long press on the scroll view.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.32))
+            .withOffset(CGVector(dx: 1, dy: 0))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.32))
+        print("TWO_GESTURE begin \(title)")
+        start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        let popped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: previous)
+        requireState(XCTWaiter.wait(for: [popped], timeout: 5) == .completed, app, "edge-" + title)
+        print("TWO_GESTURE pass \(title)")
     }
 
     @MainActor func testRegistrationValidationAndRecovery() {

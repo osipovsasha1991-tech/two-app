@@ -95,6 +95,7 @@ struct SpaceTabs: View {
         switch destination {
         case .inbox: Inbox()
         case .settings: SettingsScreen()
+        case .privacy: PrivacyPage()
         case .preferences: Preferences()
         case .wishes: Wishes()
         case .wish(let id): Wishes(focus: id)

@@ -103,7 +103,7 @@ enum Module: String, CaseIterable, Identifiable, Codable {
 }
 
 enum Destination: Hashable, Codable {
-    case inbox, settings, preferences, wishes, wish(String), lookup(String), dates, pair, gallery(String), module(Module), trip(String), finance(String?)
+    case inbox, settings, privacy, preferences, wishes, wish(String), lookup(String), dates, pair, gallery(String), module(Module), trip(String), finance(String?)
 }
 
 struct NavigationHistory: Codable, Equatable {

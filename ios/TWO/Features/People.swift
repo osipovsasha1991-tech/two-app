@@ -540,7 +540,7 @@ struct SettingsScreen: View {
                     }.accessibilityIdentifier("mock.network")
                     #endif
                 }
-                NavigationLink("Конфиденциальность") { PrivacyPage() }.accessibilityIdentifier("settings.privacy")
+                NavigationLink("Конфиденциальность", value: Destination.privacy).accessibilityIdentifier("settings.privacy")
             }
             Section("Сеанс") {
             Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
