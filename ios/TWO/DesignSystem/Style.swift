@@ -18,8 +18,8 @@ enum Ink {
 }
 
 extension View {
-    // Do not let high-contrast photos behind the bar determine title color while scrolling.
-    func twoNavigationBar() -> some View {
+    // Use only for inline titles over photos. A forced backdrop can cover large titles on iOS 26.
+    func photoNavigationBar() -> some View {
         toolbarBackground(Ink.paper, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.light, for: .navigationBar)

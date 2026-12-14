@@ -47,10 +47,8 @@ struct SpaceTabs: View {
                     get: { nav.paths[section] ?? [] }, set: { nav.paths[section] = $0 }
                 )) {
                     root(section)
-                        .navigationDestination(for: Destination.self) { target in
-                            destination(target).twoNavigationBar()
-                        }
-                        .twoNavigationBar()
+                        .navigationDestination(for: Destination.self) { target in destination(target) }
+                        .toolbarBackground(Ink.paper, for: .navigationBar)
                 }
                 .tabItem { Label(section.title, systemImage: section.symbol) }
                 .tag(section).toolbarBackground(Ink.surface, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
@@ -82,9 +80,9 @@ struct SpaceTabs: View {
 
     @ViewBuilder private func root(_ section: SectionID) -> some View {
         switch section {
-        case .home: Home()
+        case .home: Home().photoNavigationBar()
         case .calendar: CalendarScreen()
-        case .memories: Gallery(albumID: nil)
+        case .memories: Gallery(albumID: nil).photoNavigationBar()
         case .collection: CollectionScreen()
         case .profile: People()
         }
