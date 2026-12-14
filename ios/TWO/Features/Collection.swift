@@ -1,29 +1,91 @@
 import SwiftUI
 
 struct CollectionScreen: View {
+    @Environment(Store.self) private var store
+    @State private var counts: [String: Int] = [:]
+    @Environment(\.dynamicTypeSize) private var type
+
     var body: some View {
-        Page {
-            Kicker("Сохранить для двоих")
+        Page(spacing: 20) {
             NavigationLink(value: Destination.wishes) {
-                Row(icon: "gift", title: "Желания", detail: "Свои идеи и сюрпризы партнёру").card()
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 143), spacing: 12)], spacing: 12) {
-                ForEach(Module.allCases.filter { ![.travel, .legacyGoal].contains($0) }) { module in
+                HStack(spacing: 16) {
+                    Image(systemName: "gift").font(.largeTitle).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Желания").editorial()
+                        Text("Идеи для подарков и личные сюрпризы").font(.subheadline)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }.padding(20).foregroundStyle(Ink.forest)
+                    .background(LinearGradient(colors: [Ink.wash, Ink.accent.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                in: RoundedRectangle(cornerRadius: 24))
+            }.accessibilityIdentifier("collection.wishes")
+            Text("На каждый день").editorial()
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: type.isAccessibilitySize ? 1 : 2), spacing: 12) {
+                ForEach([Module.recipe, .shopping, .task, .finance]) { module in
                     NavigationLink(value: Destination.module(module)) {
-                        VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
                             Image(systemName: module.symbol).font(.title2).foregroundStyle(Ink.leaf)
-                            Text(module.title).editorial(.headline).foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }.frame(maxWidth: .infinity, minHeight: 92, alignment: .leading).card()
+                            HStack {
+                                Text(module.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                if let n = counts[module.category] { Text(String(n)).foregroundStyle(Ink.detail) }
+                            }
+                        }.card()
                     }.accessibilityIdentifier("module." + module.id)
                 }
             }
-            DisclosureGroup("Ранние записи") {
-                ForEach([Module.travel, .legacyGoal]) { module in
-                    NavigationLink(module.title, value: Destination.module(module)).padding()
-                }
+            Text("Открывать вместе").editorial()
+            group([.trips, .place, .date_idea, .plan, .memory])
+            Text("Личное и общее").editorial()
+            group([.note, .link, .goal, .habit, .media, .custom, .other])
+            DisclosureGroup("Ранние записи") { group([.travel, .legacyGoal]) }
+                .padding(.vertical, 12).accessibilityIdentifier("collection.end")
+        }
+        .navigationTitle("Коллекция")
+        .task(id: store.revision) { await updateCounts() }
+        .refreshable { await updateCounts() }
+    }
+
+    private func group(_ modules: [Module]) -> some View {
+        VStack(spacing: 8) {
+            ForEach(modules) { module in
+                NavigationLink(value: Destination.module(module)) {
+                    HStack {
+                        Row(icon: module.symbol, title: module.title)
+                        if module.kind == "collection", let n = counts[module.category] { Text(String(n)).foregroundStyle(Ink.detail) }
+                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.detail)
+                    }
+                }.accessibilityIdentifier("module." + module.id)
+                if module != modules.last { Divider().padding(.leading, 50) }
             }
-        }.navigationTitle("Коллекция")
+        }.card()
+    }
+
+    private func updateCounts() async {
+        guard !store.offline else { return }
+        do {
+            let entries: EntryList = try await store.repository.get(.entries, query: ["kind":"collection"])
+            guard !Task.isCancelled else { return }
+            counts = Dictionary(grouping: entries.entries.compactMap(\.collectionCategory), by: { $0 }).mapValues(\.count)
+        } catch { counts = [:]; await store.handle(error) }
+    }
+}
+
+private extension Module {
+    var invitation: (String, String) {
+        switch self {
+        case .recipe: return ("Сохраните любимые рецепты", "Запишите ингредиенты и шаги, чтобы готовить вместе и переносить продукты в покупки.")
+        case .shopping: return ("Что купить?", "Добавьте продукты или вещи в совместный список покупок.")
+        case .task: return ("Новая задача", "Распределите дела, добавьте сроки и отметьте выполненные шаги.")
+        case .place: return ("Куда пойдём?", "Сохраните интересное место и его адрес для следующей встречи.")
+        case .link: return ("Полезные ссылки", "Соберите в одном месте то, что хотите посмотреть вместе.")
+        case .habit: return ("Первый шаг", "Создайте привычку и отмечайте дни, когда её выполняли.")
+        case .goal: return ("Общая цель", "Запишите цель и следите за продвижением к ней.")
+        case .memory: return ("Первая история", "Сохраните воспоминание и добавьте к нему фотографии.")
+        case .plan: return ("Что будем делать?", "Запишите планы на потом или назначьте дату.")
+        default: return (title, "Добавьте первую запись, чтобы вернуться к ней вместе.")
+        }
     }
 }
 
@@ -36,7 +98,7 @@ struct FieldsForm {
     }
 
     func text(_ key: String, _ title: String, _ fallback: String = "") -> some View {
-        TextField(title, text: value(key, fallback), axis: .vertical)
+        TextField(title, text: value(key, fallback), axis: .vertical).frame(minHeight: 44).accessibilityIdentifier("field." + key)
     }
 
     func check(_ key: String, _ title: String) -> some View {
@@ -130,7 +192,15 @@ struct Entries: View {
                         }
                     }
                     if module == .habit { DatePicker("Отметки", selection: $date, in: ...Date(), displayedComponents: .date) }
-                    if filtered.isEmpty { ContentUnavailableView("Здесь пока пусто", systemImage: module.symbol).accessibilityIdentifier("entries.empty") }
+                    if filtered.isEmpty {
+                        if !search.isEmpty || !listID.isEmpty {
+                            EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { search = ""; listID = "" }
+                        } else {
+                            EmptyPanel(icon: module.symbol, title: module.invitation.0, message: module.invitation.1,
+                                       button: store.offline ? nil : (module == .recipe ? "Добавить первый рецепт" : "Добавить запись")) { adding = true }
+                                .accessibilityIdentifier("entries.empty")
+                        }
+                    }
                     ForEach(filtered) { item in card(item, response).id(item.id) }
                 }.onChange(of: nav.entryID, initial: true) { _, id in
                     if let id, response.entries.contains(where: { $0.id == id }) {
@@ -141,7 +211,7 @@ struct Entries: View {
             }
         }
         .navigationTitle(module.title).searchable(text: $search, prompt: "Поиск")
-        .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.offline) }
+        .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.offline).accessibilityIdentifier("entry.new") }
         .sheet(isPresented: $adding) { EntryEditor(module: module, entry: nil, selected: listID) }
         .sheet(item: $editing) { EntryEditor(module: module, entry: $0) }
         .sheet(item: $schedule) { ScheduleEntry(item: $0) }
@@ -165,6 +235,9 @@ struct Entries: View {
                     detail: [item.shoppingListName, item.taskListName, item.description, details["address"]?.text,
                              details["dueDate"]?.text, details["method"]?.text, details["quantity"]?.text,
                              details["unit"]?.text, details["price"]?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+            if module == .note, let body = details["text"]?.text, !body.isEmpty {
+                Text(body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             if let url = safeURL(item.url) { Link("Открыть ссылку", destination: url) }
             if let place = details["address"]?.text, !place.isEmpty { MapButton(place: place) }
@@ -198,7 +271,11 @@ struct Entries: View {
                 Button(done ? "Снять отметку" : "Выполнено", systemImage: done ? "checkmark.circle.fill" : "circle") {
                     patch(item, "toggle-habit-completion", ["completionDate": .s(Dates.day(date)), "timeZone": .s(TimeZone.current.identifier)])
                 }
-                Text("Мои отметки за период · \(mine.count)").font(.caption)
+                DisclosureGroup("Мои отметки за период · \(mine.count)") {
+                    ForEach(mine.map(\.completionDate).sorted(by: >), id: \.self) { day in
+                        Label(Dates.label(day), systemImage: "checkmark.circle").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
             HStack {
                 if module == .media {
@@ -220,8 +297,10 @@ struct Entries: View {
                 }
                 Spacer()
                 DeleteButton(title: "Удалить") { try await store.remove(.entries, id: item.id, extra: ["kind":module.kind]) }
-            }.font(.subheadline)
-        }.card()
+            }.font(.subheadline).disabled(store.offline)
+        }.card().contextMenu {
+            Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)
+        }
     }
 }
 

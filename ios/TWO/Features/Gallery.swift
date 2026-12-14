@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import ImageIO
+import AVFoundation
 
 struct Picture: View {
     @Environment(Store.self) var store
@@ -9,6 +10,7 @@ struct Picture: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var retry = 0
+    var resolution: Int = 1100
 
     var body: some View {
         GeometryReader { proxy in
@@ -23,16 +25,74 @@ struct Picture: View {
                 } else { ProgressView() }
             }
         }
-        .task(id: path + String(retry) + String(store.successes)) {
+        .task(id: path + "|" + String(retry)) {
             failed = false; image = nil
             do {
                 let file = try await store.repository.picture(path)
-                guard let source = CGImageSourceCreateWithData(file.bytes as CFData, nil) else { throw Failure.invalid }
-                let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-                    kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:1200]
-                guard let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { throw Failure.invalid }
-                if !Task.isCancelled { image = UIImage(cgImage: raster) }
-            } catch { failed = true; await store.handle(error) }
+                let raster = try await Self.decode(file.bytes, limit: resolution)
+                try Task.checkCancellation()
+                image = UIImage(cgImage: raster)
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+                await store.handle(error)
+            }
+        }
+    }
+
+    nonisolated private static func decode(_ data: Data, limit: Int) async throws -> CGImage {
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.invalid }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:limit,
+            kCGImageSourceShouldCacheImmediately:true]
+        guard let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { throw Failure.invalid }
+        return raster
+    }
+}
+
+private struct PhotoTile: View {
+    let photo: Photo
+    var body: some View {
+        Color.clear.aspectRatio(1, contentMode: .fit)
+            .overlay { Picture(path: photo.thumbnailUrl ?? photo.url, resolution: 540) }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(alignment: .bottomTrailing) {
+                HStack(spacing: 4) {
+                    if photo.visibility == "private" { Image(systemName: "lock.fill") }
+                    if photo.isFavorite { Image(systemName: "heart.fill") }
+                }.font(.caption).foregroundStyle(Ink.forest)
+                    .padding(photo.isFavorite || photo.visibility == "private" ? 7 : 0)
+                    .background(.white, in: Capsule()).padding(8)
+            }
+    }
+}
+
+private struct AlbumCover: View {
+    let album: Album
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                LinearGradient(colors: [Ink.wash,Ink.accent.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let path = album.coverUrl { Picture(path: path, resolution: 680) }
+                else { Image(systemName: album.tripId == nil ? "photo.stack" : "airplane").font(.largeTitle) }
+            }.frame(height: 124).clipShape(RoundedRectangle(cornerRadius: 18))
+            Label(album.title, systemImage: album.visibility == "private" ? "lock" : "person.2")
+                .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            if let count = album.photoCount { Text("Снимков · " + count.text).font(.footnote).foregroundStyle(Ink.detail) }
+        }.frame(width: 174, alignment: .leading)
+    }
+}
+
+private enum PhotoOrder: String, CaseIterable {
+    case original = "Как в альбоме", recent = "Сначала новые", oldest = "Сначала ранние"
+    func apply(_ photos: [Photo]) -> [Photo] {
+        guard self != .original else { return photos }
+        return photos.sorted { a, b in
+            let x = a.takenAt ?? a.createdAt ?? ""
+            let y = b.takenAt ?? b.createdAt ?? ""
+            return self == .recent ? x > y : x < y
         }
     }
 }
@@ -47,6 +107,12 @@ struct Gallery: View {
     @State private var scope = ""
     @State private var search = ""
     @State private var favorites = false
+    @State private var order = PhotoOrder.original
+    @State private var month = Date()
+    @State private var byMonth = false
+    @State private var missing = false
+    private var filtered: Bool { favorites || byMonth || !search.isEmpty || !scope.isEmpty }
+    private var monthID: String { byMonth ? String(Dates.day(month).prefix(7)) : "" }
     @State private var loading = true
     @State private var error: String?
     @State private var addAlbum = false
@@ -56,37 +122,45 @@ struct Gallery: View {
     @State private var version = UUID()
 
     private var album: Album? { albums.first { $0.id == albumID } }
-    private var queryID: String { [scope, search, String(favorites), String(store.revision)].joined(separator: "|") }
+    private var queryID: String { [scope, search, monthID, String(favorites), String(store.revision)].joined(separator: "|") }
 
     var body: some View {
         Page {
             if albumID == nil { header }
             if loading && photos.isEmpty { Skeleton() }
             else if let error { RetryView(message: error) { await reload() } }
-            else if photos.isEmpty {
-                ContentUnavailableView("Здесь будут фотографии", systemImage: "photo.on.rectangle",
-                                       description: Text("Добавьте снимок или измените фильтр."))
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 5)], spacing: 5) {
-                    ForEach(photos) { photo in
-                        Button { selected = photo } label: {
-                            Picture(path: photo.thumbnailUrl ?? photo.url).aspectRatio(1, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .overlay(alignment: .bottomTrailing) {
-                                    if photo.isFavorite { Image(systemName: "heart.fill").foregroundStyle(.white).shadow(radius: 3).padding(8) }
-                                }
-                        }.accessibilityLabel(photo.caption.isEmpty ? "Фотография" : photo.caption)
-                        .accessibilityIdentifier("photo." + photo.id)
+            else {
+                if byMonth { DatePicker("Месяц снимков", selection: $month, displayedComponents: .date) }
+                if missing { Issue(message: "Снимок недоступен или удалён.") }
+                if photos.isEmpty {
+                    if filtered {
+                        EmptyPanel(icon: "magnifyingglass", title: "Снимков не найдено", message: "Проверьте подпись или измените фильтры.", button: "Сбросить фильтры") {
+                            search = ""; favorites = false; scope = ""; byMonth = false
+                        }
+                    } else {
+                        EmptyPanel(icon: "photo", title: "Сохраните первый момент", message: "Снимок останется личным, пока вы не откроете его партнёру.",
+                                   button: store.offline || (albumID != nil && album == nil) ? nil : "Выбрать фотографии") { upload = true }
+                    }
+                } else {
+                    grid
+                    if cursor != nil {
+                        Button("Показать ещё") { Task { await reload(more: true) } }.buttonStyle(SoftButton())
+                            .disabled(loading).accessibilityIdentifier("photos.next")
                     }
                 }
-                if cursor != nil { Button("Показать ещё") { Task { await reload(more: true) } }.disabled(loading) }
             }
         }
         .navigationTitle(album?.title ?? "Фото")
         .searchable(text: $search, prompt: "Поиск по подписям")
         .toolbar {
-            Button(favorites ? "Все снимки" : "Избранное", systemImage: favorites ? "heart.fill" : "heart") { favorites.toggle() }
-            Button("Добавить фотографии", systemImage: "plus") { upload = true }.disabled(store.offline || (albumID != nil && album == nil))
+            Menu {
+                Picker("Порядок загруженных фото", selection: $order) {
+                    ForEach(PhotoOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Toggle("Выбрать месяц", isOn: $byMonth)
+            } label: { Label("Сортировка и месяц", systemImage: "slider.horizontal.3") }
+            Button(favorites ? "Все снимки" : "Избранное", systemImage: favorites ? "heart.fill" : "heart") { favorites.toggle() }.accessibilityIdentifier("photos.favorites")
+            Button("Добавить фотографии", systemImage: "plus") { upload = true }.accessibilityIdentifier("photos.add").disabled(store.offline || (albumID != nil && album == nil))
             if let album, album.isMine { Button("Изменить альбом", systemImage: "pencil") { editing = album } }
         }
         .task(id: queryID) {
@@ -100,43 +174,62 @@ struct Gallery: View {
                 nav.albumTab = nil
             }
         }
-        .onChange(of: nav.photoID) { _, _ in openRequested() }
+        .onChange(of: nav.photoID) { _, target in
+            guard target != nil, albumID == nil else { return }
+            if filtered { search = ""; favorites = false; scope = ""; byMonth = false }
+            else if !loading { Task { await reload() } }
+        }
         .sheet(isPresented: $addAlbum) { AlbumEditor(album: nil) }
         .sheet(item: $editing) { AlbumEditor(album: $0) }
         .sheet(isPresented: $upload) { PhotoUploader(album: album) }
         .fullScreenCover(item: $selected) { photo in
-            PhotoViewer(photos: photos, albums: albums, initial: photo.id, albumID: albumID)
+            PhotoViewer(photos: order.apply(photos), albums: albums, initial: photo.id, albumID: albumID)
+        }
+    }
+
+    private var grid: some View {
+        let items = order.apply(photos)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: items.count <= 4 ? 150 : 108), spacing: 8)], spacing: 8) {
+            ForEach(items) { photo in
+                Button { selected = photo } label: { PhotoTile(photo: photo) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(photo.caption.isEmpty ? "Фотография" : photo.caption)
+                    .accessibilityValue((photo.visibility == "private" ? "Только мне" : "Для двоих") + (photo.isFavorite ? ", избранное" : ""))
+                    .accessibilityIdentifier("photo." + photo.id)
+                    .contextMenu {
+                        Button("Открыть", systemImage: "photo") { selected = photo }
+                        Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: "heart") {
+                            Task { await store.perform {
+                                try await store.change(.photos, .patch, ["id":.s(photo.id), "isFavorite":.flag(!photo.isFavorite)])
+                            } }
+                        }.disabled(store.offline || store.busy)
+                    }
+            }
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
-            NavigationLink(value: Destination.module(.memory)) { Row(icon: "book.closed", title: "Воспоминания").card() }
             HStack {
                 Text("Альбомы").editorial().accessibilityIdentifier("albums.title")
                 Spacer()
                 Button("Создать альбом", systemImage: "folder.badge.plus") { addAlbum = true }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(store.offline).accessibilityIdentifier("album.new")
             }
             ScrollView(.horizontal) {
                 LazyHStack {
                     ForEach(albums) { album in
                         NavigationLink(value: Destination.gallery(album.id)) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if let cover = album.coverUrl {
-                                    Picture(path: cover).frame(width: 142, height: 110).clipShape(RoundedRectangle(cornerRadius: 16))
-                                } else {
-                                    Image(systemName: album.tripId == nil ? "photo.stack" : "airplane")
-                                        .font(.largeTitle).frame(width: 142, height: 110)
-                                        .background(Ink.surface, in: RoundedRectangle(cornerRadius: 16))
-                                }
-                                Label(album.title, systemImage: album.visibility == "private" ? "lock" : "person.2")
-                                    .font(.subheadline).lineLimit(2)
-                            }.frame(width: 142, alignment: .leading)
+                            AlbumCover(album: album)
                         }.accessibilityIdentifier("album." + album.id)
                     }
                 }
             }.scrollIndicators(.hidden)
+            HStack {
+                Text("Фотолента").editorial()
+                Spacer()
+                NavigationLink("Истории", value: Destination.module(.memory)).buttonStyle(TextAction())
+            }
             Picker("Видимость", selection: $scope) {
                 Text("Все").tag(""); Text("Личные").tag("private"); Text("Общие").tag("shared"); Text("Поездки").tag("trips")
             }.pickerStyle(.segmented)
@@ -144,7 +237,7 @@ struct Gallery: View {
     }
 
     private func openRequested() {
-        guard let id = nav.photoID, let photo = photos.first(where: { $0.id == id }) else { return }
+        guard albumID == nil, let id = nav.photoID, let photo = photos.first(where: { $0.id == id }) else { return }
         nav.photoID = nil; selected = photo
     }
 
@@ -156,19 +249,42 @@ struct Gallery: View {
         if let albumID { params["albumId"] = albumID }
         if scope == "trips" { params["tripOnly"] = "1" } else if !scope.isEmpty { params["scope"] = scope }
         if !search.isEmpty { params["q"] = search }
+        if byMonth { params["month"] = monthID }
         if favorites { params["favorite"] = "1" }
         if more { params["cursor"] = cursor }
         do {
-            let folders: AlbumList = try await store.repository.get(.albums)
-            let page: PhotoPage = try await store.repository.get(.photos, query: params)
-            guard version == request, !Task.isCancelled else { return }
-            albums = folders.albums
-            let seen = Set(photos.map(\.id))
-            photos = more ? photos + page.photos.filter { !seen.contains($0.id) } : page.photos
+            if !more {
+                let folders: AlbumList = try await store.repository.get(.albums)
+                guard version == request, !Task.isCancelled else { return }
+                albums = folders.albums
+            }
+            var page: PhotoPage = try await store.repository.get(.photos, query: params)
+            var seen = Set(more ? photos.map(\.id) : [])
+            var next = more ? photos : []
+            var traversed = Set<String>()
+            while true {
+                try Task.checkCancellation()
+                guard version == request else { return }
+                next.append(contentsOf: page.photos.filter { seen.insert($0.id).inserted })
+                guard albumID == nil, let id = nav.photoID, !seen.contains(id),
+                      let after = page.nextCursor, traversed.count < 5, traversed.insert(after).inserted else { break }
+                params["cursor"] = after
+                page = try await store.repository.get(.photos, query: params)
+            }
+            photos = next
             cursor = page.nextCursor
+            missing = false
+            if albumID == nil, let id = nav.photoID, !seen.contains(id), cursor == nil {
+                missing = true; nav.photoID = nil
+            }
             openRequested()
         } catch is CancellationError {} catch {
-            if version == request { self.error = Failure.message(error); await store.handle(error) }
+            if version == request {
+                if error as? Failure == .blocked || error as? Failure == .unauthorized {
+                    photos = []; albums = []; selected = nil
+                }
+                self.error = Failure.message(error); await store.handle(error)
+            }
         }
     }
 }
@@ -192,7 +308,7 @@ struct AlbumEditor: View {
             if let calendarEventID { fields["calendarEventId"] = .s(calendarEventID) }
             try await store.change(.albums, album == nil ? .post : .patch, fields)
         }) {
-            TextField("Название", text: $name)
+            TextField("Название", text: $name).accessibilityIdentifier("album.name")
             TextField("Описание", text: $notes, axis: .vertical)
             FieldsForm(data: $dates).date("startsOn","С")
             FieldsForm(data: $dates).date("endsOn","По")
@@ -228,20 +344,29 @@ struct PhotoUploader: View {
     @State private var eventID = ""
     @State private var message = ""
     @State private var picking = false
+    @State private var total = 0
 
     private var publish: Bool { album.map { $0.visibility == "shared" } ?? shared }
 
     var body: some View {
-        Editor(title: "Фотографии", action: "Загрузить", valid: !picking && !files.isEmpty && (!publish || consent), save: save) {
+        Editor(title: "Фотографии", action: "Загрузить", valid: !picking && !files.isEmpty && (!publish || consent), cancellable: true, save: save) {
             Section {
                 PhotosPicker(selection: $selection, maxSelectionCount: 5, matching: .images, preferredItemEncoding: .current) {
                     Label("Выбрать в Фото", systemImage: "photo.stack")
                 }
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button("Сделать снимок", systemImage: "camera") { camera = true }
+                    Button("Сделать снимок", systemImage: "camera") {
+                        Task {
+                            let status = AVCaptureDevice.authorizationStatus(for: .video)
+                            let allowed = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .video) : status == .authorized
+                            if allowed { camera = true }
+                            else { message = "Разрешите доступ к камере в настройках iPhone или выберите снимок из Фото." }
+                        }
+                    }
                 }
                 if picking { ProgressView("Получаем снимки") }
                 if !files.isEmpty { Text("Выбрано · \(files.count)") }
+                if total > 0 { ProgressView(value: Double(max(0, total - files.count)), total: Double(total)).accessibilityLabel("Загружено снимков") }
                 if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
             } footer: { Text("JPEG, PNG, WebP, HEIC и HEIF. До 5 файлов, по 40 МБ, всего до 120 МБ.") }
             TextField("Подпись", text: $caption, axis: .vertical)
@@ -257,10 +382,10 @@ struct PhotoUploader: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $camera) { Camera { files = [$0] }.ignoresSafeArea() }
+        .fullScreenCover(isPresented: $camera) { Camera { files = [$0]; total = 0; message = ""; consent = false }.ignoresSafeArea() }
         .task(id: selection) {
             guard !selection.isEmpty else { return }
-            picking = true; files = []; message = ""
+            picking = true; files = []; message = ""; total = 0; consent = false
             defer { picking = false }
             do {
                 var next = [MediaFile]()
@@ -288,7 +413,9 @@ struct PhotoUploader: View {
             if event.recurrence?.frequency != "none" { meta["occurrenceStart"] = .s(event.anchor) }
         }
         try await store.mutation {
+            total = files.count
             while let file = files.first {
+                try Task.checkCancellation()
                 message = "Осталось загрузить · \(files.count)"
                 try await store.client.image(file, target: .gallery(meta), caption: caption, takenAt: useDate ? date : nil)
                 files.removeFirst()
@@ -320,13 +447,14 @@ struct PhotoViewer: View {
                 }.tabViewStyle(.page(indexDisplayMode: .never))
                 if let photo {
                     Text(photo.caption).font(.headline).padding(.horizontal)
-                    Text(Dates.label(photo.takenAt)).font(.caption)
+                    PrivacyBadge(personal: photo.visibility == "private")
+                    Text(Dates.label(photo.takenAt ?? photo.createdAt)).font(.subheadline)
                     if let problem { Text(problem) }
-                    HStack(spacing: 32) {
+                    HStack(spacing: 24) {
                         Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: photo.isFavorite ? "heart.fill" : "heart") {
                             update(["isFavorite":.flag(!photo.isFavorite)])
                         }
-                        Button("Изменить", systemImage: "pencil") { edited = photo }
+                        Button("Изменить", systemImage: "pencil") { edited = photo }.accessibilityIdentifier("photo.edit")
                         Menu {
                             if let albumID {
                                 Button("Выше в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"up"]) }
@@ -355,7 +483,7 @@ struct PhotoViewer: View {
                         }
                     }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.offline)
                 }
-            }.background(Color.black).preferredColorScheme(.dark)
+            }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.light)
             .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
             .onAppear { if current.isEmpty { current = initial } }
             .sheet(item: $edited) { item in PhotoEdit(photo: item, close: { dismiss() }) }

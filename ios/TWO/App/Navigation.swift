@@ -58,7 +58,7 @@ struct SpaceTabs: View {
             if store.offline {
                 Button { Task { await store.restore() } } label: {
                     Label("Нет сети · Повторить", systemImage: "wifi.slash")
-                        .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity)
+                        .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(.white).background(Ink.forest)
                 }.accessibilityIdentifier("offline")
             }

@@ -14,7 +14,9 @@ struct TWOApp: App {
                 .environment(store).environment(navigator)
                 .environment(\.locale, Locale(identifier: "ru_RU"))
                 .tint(Ink.leaf)
-                .preferredColorScheme(Platform.forcedTheme)
+                .preferredColorScheme(.light)
+                .environment(\.colorScheme, .light)
+                .foregroundStyle(Ink.text)
                 .privacySensitive()
                 .overlay {
                     if scenePhase != .active {
@@ -105,6 +107,7 @@ struct Loaded<ValueType, Content: View>: View {
     @Environment(Store.self) private var store
     @State private var result: ValueType?
     @State private var problem: String?
+    @State private var loadedKey: String?
     @State private var loadID = UUID()
 
     var key = ""
@@ -113,7 +116,17 @@ struct Loaded<ValueType, Content: View>: View {
 
     var body: some View {
         Group {
-            if let result { content(result) }
+            if let result, loadedKey == key {
+                content(result)
+                    .safeAreaInset(edge: .top) {
+                        if let problem {
+                            Button { Task { await reload() } } label: {
+                                Label(problem + " Повторить", systemImage: "arrow.clockwise")
+                                    .font(.callout).padding(12).frame(maxWidth: .infinity).background(Ink.wash)
+                            }
+                        }
+                    }
+            }
             else if let problem { RetryView(message: problem) { await reload() } }
             else { Skeleton() }
         }
@@ -128,12 +141,13 @@ struct Loaded<ValueType, Content: View>: View {
             let item = try await fetch()
             guard !Task.isCancelled, loadID == id else { return }
             problem = nil
+            loadedKey = key
             result = item
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, loadID == id else { return }
-            result = nil
+            if error as? Failure == .blocked || error as? Failure == .unauthorized || loadedKey != key { result = nil }
             problem = Failure.message(error)
             await store.handle(error)
         }

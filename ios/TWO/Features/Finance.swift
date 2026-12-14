@@ -22,6 +22,7 @@ struct Finance: View {
     @Environment(Store.self) private var store
     let tripID: String?
     @State private var period = "month"
+    @State private var filter = ""
     @State private var selection: PaymentSelection?
 
     private func name(_ id: String?, _ ledger: Ledger) -> String {
@@ -40,16 +41,32 @@ struct Finance: View {
                     Text("Год").tag("year")
                     Text("Всё время").tag("all")
                 }.pickerStyle(.segmented).accessibilityIdentifier("finance.period")
-                Kicker("Баланс")
+                if book.expenses.isEmpty {
+                    EmptyPanel(icon: "wallet.bifold", title: "Расходы за период", message: "Добавьте первую покупку. Здесь появятся суммы каждого участника, категории и баланс по валютам.",
+                               button: store.offline ? nil : "Добавить расход") { selection = PaymentSelection(kind: .expense) }
+                } else if let groups = try? ExpenseBreakdown.group(book.expenses) {
+                    ForEach(groups) { group in breakdown(group, book) }
+                } else {
+                    Issue(message: "Не удалось рассчитать итог. Проверьте суммы в истории.")
+                }
+                if !book.balances.isEmpty { Kicker("Баланс") }
                 ForEach(book.balances.indices, id: \.self) { i in
                     let b = book.balances[i]
                     Row(icon: "equal.circle", title: name(b.userId, book), detail: b.amount.text + " " + b.currency).card()
                 }
-                if book.balances.isEmpty { Text("Нет расчётов за период").foregroundStyle(.secondary) }
                 if !book.budgets.isEmpty { Kicker("Бюджеты") }
                 ForEach(book.budgets) { row($0, .budget, book) }
-                if !book.expenses.isEmpty { Kicker("Расходы") }
-                ForEach(book.expenses) { row($0, .expense, book) }
+                if !book.expenses.isEmpty {
+                    HStack {
+                        Text("История").editorial()
+                        Spacer()
+                        Picker("Категория", selection: $filter) {
+                            Text("Все").tag("")
+                            ForEach(Set(book.expenses.compactMap(\.category)).sorted(), id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    ForEach(book.expenses.filter { filter.isEmpty || $0.category == filter }) { row($0, .expense, book) }
+                }
                 if !book.settlements.isEmpty {
                     Kicker("Взаиморасчёты")
                     ForEach(book.settlements.indices, id: \.self) { i in
@@ -66,17 +83,37 @@ struct Finance: View {
                     }
                 }
             }
+            .onChange(of: period) { _, _ in filter = "" }
             .toolbar {
                 Menu("Добавить", systemImage: "plus") {
                     ForEach(TransactionType.allCases) { type in
                         if type != .settlement || (book.members.count == 2 && tripID == nil) {
                             Button(type.name) { selection = PaymentSelection(kind: type) }
+                                .accessibilityIdentifier(type.id + ".new")
                         }
                     }
-                }
+                }.disabled(store.offline).accessibilityIdentifier("finance.new")
             }
             .sheet(item: $selection) { PaymentEditor(selection: $0, ledger: book, tripID: tripID, payer: store.userID) }
         }.navigationTitle("Финансы")
+    }
+
+    private func breakdown(_ group: ExpenseBreakdown, _ book: Ledger) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Kicker("Всего потратили")
+            Text(group.display(group.total)).editorial(.largeTitle).monospacedDigit()
+                .accessibilityIdentifier("finance.total")
+            ForEach(book.members) { member in
+                LabeledContent(name(member.id, book), value: group.display(group.paid[member.id] ?? 0))
+            }
+            Divider()
+            ForEach(group.categories.keys.sorted(), id: \.self) { category in
+                let value = group.categories[category] ?? 0
+                LabeledContent(category, value: group.display(value)).font(.subheadline)
+                ProgressView(value: NSDecimalNumber(decimal: value / group.total).doubleValue)
+                    .accessibilityHidden(true)
+            }
+        }.card()
     }
 
     private func row(_ value: Payment, _ kind: TransactionType, _ ledger: Ledger) -> some View {
@@ -84,6 +121,15 @@ struct Finance: View {
             Text(value.title ?? value.name ?? "").editorial(.title3)
             Text(value.amount.text + " " + value.currency).font(.headline.monospacedDigit())
             if kind == .expense {
+                if let parts = value.splits, !parts.isEmpty {
+                    DisclosureGroup("Доли участников") {
+                        ForEach(parts.indices, id: \.self) { i in
+                            LabeledContent(name(parts[i]["userId"]?.text, ledger),
+                                           value: (parts[i]["amount"]?.text ?? "—") + " " + value.currency)
+                        }
+                    }
+                }
+                if let trip = value.tripId, tripID == nil { NavigationLink("Открыть поездку", value: Destination.trip(trip)) }
                 Text(name(value.paidBy, ledger) + " · " + Dates.label(value.paidOn))
                 Text([value.category,value.comment].compactMap { $0 }.joined(separator: " · ")).font(.subheadline)
             } else {
@@ -95,7 +141,7 @@ struct Finance: View {
                 }
             }
             HStack {
-                Button("Изменить") { selection = PaymentSelection(kind: kind, payment: value) }
+                Button("Изменить") { selection = PaymentSelection(kind: kind, payment: value) }.buttonStyle(TextAction()).accessibilityIdentifier("expense.edit")
                 Spacer()
                 DeleteButton(title: "Удалить") { try await store.remove(.finance, id: value.id, extra: ["kind":kind.id]) }
             }
@@ -151,12 +197,12 @@ private struct PaymentEditor: View {
         let f = FieldsForm(data: $data)
         let members = ledger.members.map { ($0.id, $0.displayName ?? "Участник") }
         Editor(title: selection.kind.name, save: save) {
-            f.text("amount","Сумма").keyboardType(.decimalPad)
+            f.text("amount","Сумма").keyboardType(.decimalPad).accessibilityIdentifier("expense.amount")
             f.text("currency","Валюта").textInputAutocapitalization(.characters)
             if selection.kind != .settlement { f.text("category","Категория") }
             switch selection.kind {
             case .expense:
-                f.text("title","На что потратили")
+                f.text("title","На что потратили").accessibilityIdentifier("expense.title")
                 f.date("paidOn","Дата оплаты")
                 f.choice("paidBy","Кто платил",members)
                 f.choice("splitMethod","Как делить",[("equal","Поровну"),("payer","Всё на плательщика"),("percent","Проценты"),("amount","Суммы")])
@@ -182,6 +228,10 @@ private struct PaymentEditor: View {
         var request = data
         request["currency"] = .s(data["currency"]?.text.uppercased() ?? "")
         request["amount"] = .s(data["amount"]?.text.replacingOccurrences(of: ",", with: ".") ?? "")
+        guard let amount = request["amount"]?.text, amount.range(of: #"^\d{1,14}(\.\d{1,4})?$"#, options: .regularExpression) != nil,
+              let decimal = Decimal(string: amount), decimal > 0 else {
+            throw Failure.input("Введите положительную сумму с точностью до четырёх знаков.")
+        }
         if selection.kind == .settlement {
             request["toUserId"] = .optional(ledger.members.first { $0.id != data["fromUserId"]?.text }?.id)
         }

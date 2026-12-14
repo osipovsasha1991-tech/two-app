@@ -5,21 +5,13 @@ import UserNotifications
 
 @MainActor
 enum Platform {
-    static var forcedTheme: ColorScheme? {
-        #if TWO_MOCK
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("--dark") { return .dark }
-        if args.contains("--light") { return .light }
-        #endif
-        return nil
-    }
-
     static func makeStore() -> Store {
         let environment = ServiceEnvironment.current
         #if TWO_MOCK
         let args = ProcessInfo.processInfo.arguments
-        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(),
-                                 slowHome: args.contains("--slow-home"))
+        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(0),
+                                 slowHome: args.contains("--slow-home"), postcards: (1...5).compactMap { artwork($0) },
+                                 populated: args.contains("--rich"))
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
         #else
@@ -31,25 +23,63 @@ enum Platform {
     }
 
     #if TWO_MOCK
-    private static func artwork() -> Data? {
+    // Synthetic illustrated postcards for Mock. No photo library, remote assets or personal data.
+    private static func artwork(_ scene: Int) -> Data? {
         let size = CGSize(width: 720, height: 540)
-        let picture = UIGraphicsImageRenderer(size:size).image { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             let c = context.cgContext
-            c.setFillColor(UIColor(red:0.93,green:0.83,blue:0.69,alpha:1).cgColor)
-            c.fill(CGRect(origin:.zero,size:size))
-            c.setFillColor(UIColor(red:1,green:0.97,blue:0.82,alpha:1).cgColor)
-            c.fillEllipse(in:CGRect(x:440,y:85,width:123,height:123))
-            for i in 0..<4 {
-                let y = CGFloat(235 + i * 57)
-                c.setFillColor(UIColor(red:0.45-CGFloat(i)*0.11,green:0.60-CGFloat(i)*0.1,blue:0.56-CGFloat(i)*0.09,alpha:1).cgColor)
-                c.move(to:CGPoint(x:0,y:y))
-                c.addCurve(to:CGPoint(x:720,y:y-30),control1:CGPoint(x:260,y:y-170),control2:CGPoint(x:420,y:y+145))
-                c.addLine(to:CGPoint(x:720,y:540))
-                c.addLine(to:CGPoint(x:0,y:540))
+            let palettes = [[0xDFC195, 0xFAE0C0, 0x719A97, 0x376569, 0x163D42],
+                            [0x819EB5, 0xF5DCC3, 0x908596, 0x545F72, 0x293740],
+                            [0xD7886F, 0xF7CD96, 0xB76E4E, 0x8B5044, 0x582F34],
+                            [0x417F9B, 0xD5EBE1, 0x5EACAA, 0x267683, 0x104650],
+                            [0xF4C496, 0xFBE5BE, 0xAAA778, 0x65774B, 0x2F4734],
+                            [0x343852, 0xC69B99, 0x736780, 0x494257, 0x22283B]]
+            func tone(_ rgb: Int) -> CGColor {
+                UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                        blue: CGFloat(rgb & 255) / 255, alpha: 1).cgColor
+            }
+            let colors = palettes[scene].map(tone)
+            if let sky = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                    colors: [colors[0], colors[1]] as CFArray, locations: nil) {
+                c.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 0, y: 310), options: .drawsAfterEndLocation)
+            }
+            c.setFillColor(tone(0xFFF3D6))
+            let x = [430, 175, 300, 205, 456, 360][scene]
+            c.fillEllipse(in: CGRect(x: x, y: scene == 5 ? 62 : 104, width: 106, height: 106))
+            for layer in 0..<3 {
+                let base = CGFloat(258 + layer * 66)
+                c.setFillColor(colors[layer + 2])
+                c.move(to: CGPoint(x: 0, y: base))
+                if scene == 1 || scene == 5 {
+                    for i in 1...8 {
+                        let shift = CGFloat((i * 43 + layer * 89 + scene * 67) % 161)
+                        c.addLine(to: CGPoint(x: CGFloat(i * 90), y: base - shift))
+                    }
+                } else if scene == 3 || (scene == 0 && layer == 0) {
+                    c.addLine(to: CGPoint(x: 720, y: base))
+                } else {
+                    let rise = CGFloat((scene * 95 + layer * 147) % 400 - 200)
+                    c.addCurve(to: CGPoint(x: 720, y: base - 45),
+                               control1: CGPoint(x: 210, y: base - rise), control2: CGPoint(x: 515, y: base + rise))
+                }
+                c.addLine(to: CGPoint(x: 720, y: 540))
+                c.addLine(to: CGPoint(x: 0, y: 540))
                 c.fillPath()
             }
+            if scene == 3 {
+                c.setFillColor(tone(0xFFF9E5))
+                c.move(to: CGPoint(x: 413, y: 124))
+                c.addLine(to: CGPoint(x: 413, y: 290))
+                c.addLine(to: CGPoint(x: 302, y: 290))
+                c.fillPath()
+                c.setFillColor(colors[4])
+                c.fill(CGRect(x: 288, y: 299, width: 168, height: 14))
+            }
         }
-        return picture.jpegData(compressionQuality:0.88)
+        return image.jpegData(compressionQuality: 0.88)
     }
 
     static func toggleNetwork(_ store: Store) async {

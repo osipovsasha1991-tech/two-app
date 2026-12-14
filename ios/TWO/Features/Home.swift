@@ -3,7 +3,9 @@ import SwiftUI
 struct Home: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
+    @Environment(\.colorScheme) private var appearance
     @State private var adding = false
+    @State private var milestone: Milestone?
 
     var body: some View {
         Loaded(fetch: { try await store.repository.home() }) { result in
@@ -18,11 +20,17 @@ struct Home: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Ink.leaf).fixedSize()
                                 .accessibilityIdentifier("home.environment")
+                                .accessibilityValue(appearance == .light ? "Светлая" : "Другая")
                         }
                     }
                     Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                 }
                 hero(result.value)
+                if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
+                    NavigationLink(value: Destination.gallery("")) {
+                        Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
+                    }.buttonStyle(SoftButton())
+                }
                 quickActions
                 agenda(result.value)
                 extras(result.value)
@@ -31,22 +39,35 @@ struct Home: View {
                 }
             }
         }
-        .navigationTitle("TWO.").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NavigationLink(value: Destination.inbox) { Label("Уведомления", systemImage: "bell") }
+                NavigationLink(value: Destination.inbox) { Label("Уведомления", systemImage: "bell") }.accessibilityIdentifier("home.inbox")
             }
+        }
+        .task(id: store.revision) {
+            milestone = nil
+            guard !store.offline else { return }
+            do {
+                let dates: MilestoneList = try await store.repository.get(.dates)
+                guard !Task.isCancelled else { return }
+                milestone = dates.dates.filter { !$0.sensitive && $0.showOnHome && $0.kind != "relationship_start" }
+                    .sorted { $0.eventDate > $1.eventDate }.first
+            } catch { await store.handle(error) }
         }
         .sheet(isPresented: $adding) { EntryEditor(module: .plan, entry: nil) }
     }
 
+    @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 62
+
     private func hero(_ data: Summary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Spacer(minLength: 100)
+            Spacer(minLength: 78)
             Text(data.daysFromRelationshipStart == true ? "ВАША ИСТОРИЯ" : "ОБЩИЙ МИР")
                 .font(.caption.weight(.medium)).tracking(1.8).foregroundStyle(Ink.champagne)
             if let count = data.daysTogether {
-                Text(String(count)).font(.system(.largeTitle, design: .serif).weight(.medium))
+                Text(String(count)).font(.system(size: counterSize, weight: .medium, design: .serif))
+                    .minimumScaleFactor(0.65).lineLimit(1)
                     .foregroundStyle(Ink.champagne).monospacedDigit()
                 Text(Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
                     .font(.system(.title2, design: .serif))
@@ -63,7 +84,7 @@ struct Home: View {
                 Ink.forest
                 if let path = data.couple?.coverPhotoUrl {
                     Picture(path: path)
-                    LinearGradient(colors: [.black.opacity(0.06), .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.61), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
                 } else {
                     Image(systemName: "infinity").font(.system(size: 165, weight: .ultraLight))
                         .foregroundStyle(.white.opacity(0.08)).rotationEffect(.degrees(-28)).accessibilityHidden(true)
@@ -88,7 +109,7 @@ struct Home: View {
     private func quick(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 10) {
-                Image(systemName: symbol).font(.title3)
+                Image(systemName: symbol).font(.title3).frame(width: 40, height: 40).background(Ink.wash, in: Circle())
                 Text(title).font(.subheadline)
             }.padding(.vertical, 16).frame(maxWidth: .infinity)
                 .background(Ink.surface, in: RoundedRectangle(cornerRadius: 18))
@@ -97,7 +118,7 @@ struct Home: View {
 
     @ViewBuilder private func agenda(_ data: Summary) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Kicker("Скоро")
+            Text("На горизонте").editorial(.title2)
             if let events = data.nextEvents, !events.isEmpty {
                 ForEach(Array(events.prefix(4).enumerated()), id: \.offset) { _, event in
                     Button {
@@ -111,12 +132,18 @@ struct Home: View {
             ForEach(data.nextTasks ?? []) { task in
                 NavigationLink(value: Destination.module(.task)) { Row(icon: "circle", title: task.title, detail: Dates.label(task.dueDate)) }
             }
-            NavigationLink(value: Destination.module(.plan)) { Label("Все планы", systemImage: "arrow.right") }
+            NavigationLink(value: Destination.module(.plan)) { Label("Все планы", systemImage: "arrow.right").frame(minHeight: 44) }
         }.card()
     }
 
     @ViewBuilder private func extras(_ data: Summary) -> some View {
-        let moments = (data.onThisDay ?? []) + (data.recentMemories ?? [])
+        let today = data.onThisDay ?? []
+        let moments = today + (data.recentMemories ?? []).filter { photo in !today.contains { $0.id == photo.id } }
+        if let milestone {
+            NavigationLink(value: Destination.dates) {
+                Row(icon: "heart", title: milestone.title, detail: Dates.label(milestone.eventDate)).card()
+            }
+        }
         if !moments.isEmpty {
             Kicker("Ваша фотолента")
             ScrollView(.horizontal) {
@@ -141,6 +168,6 @@ struct Home: View {
                 Row(icon: "creditcard", title: amount.amount.text + " " + amount.currency, detail: "Расходы").card()
             }
         }
-        NavigationLink(value: Destination.dates) { Row(icon: "heart", title: "Памятные даты").card() }
+        if milestone == nil { NavigationLink(value: Destination.dates) { Row(icon: "heart", title: "Памятные даты").card() } }
     }
 }

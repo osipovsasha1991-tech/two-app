@@ -65,6 +65,7 @@ struct EventSheet: UIViewControllerRepresentable {
             draft.endDate = end > start ? end : start.addingTimeInterval(3600)
         }
         let controller = EKEventEditViewController()
+        controller.overrideUserInterfaceStyle = .light
         controller.eventStore = source
         controller.event = draft
         controller.editViewDelegate = context.coordinator
@@ -114,6 +115,7 @@ struct Camera: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         if UIImagePickerController.isSourceTypeAvailable(.camera) { picker.sourceType = .camera }
+        picker.overrideUserInterfaceStyle = .light
         picker.delegate = context.coordinator
         return picker
     }
@@ -130,7 +132,7 @@ struct FullImage: View {
         Group {
             if let image { ZoomImage(image: image, caption: label) }
             else if let problem { RetryView(message: problem) { await load() } }
-            else { ProgressView().tint(.white) }
+            else { ProgressView().tint(Ink.forest) }
         }.task(id: path) { await load() }
     }
     private func load() async {

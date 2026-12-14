@@ -9,32 +9,46 @@ struct People: View {
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.profile, as: ProfileReply.self) }) { reply in
             Page {
-                Kicker("Наши профили")
+                HStack(spacing: 16) {
+                    if let cover = store.membership.couple?.coverPhotoUrl {
+                        Picture(path: cover).frame(width: 86, height: 96).clipShape(RoundedRectangle(cornerRadius: 22))
+                    } else { PairMark(size: 36) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Kicker("Наше пространство")
+                        Text(store.membership.couple?.name ?? store.membership.display).editorial(.title)
+                    }
+                }.padding(.vertical, 8)
+                Kicker("Участники")
+                VStack(alignment: .leading, spacing: 8) {
                 ForEach(store.membership.members) { member in
                     let mine = member.id == store.userID
                     let path = mine ? reply.profile.avatarUrl : member.avatar_url
                     HStack(spacing: 16) {
                         if let path, !path.isEmpty {
-                            Picture(path: path).frame(width: 76, height: 76).clipShape(Circle()).accessibilityHidden(true)
+                            Picture(path: path).frame(width: 56, height: 56).clipShape(Circle()).accessibilityHidden(true)
                         } else {
-                            Image(systemName: "person.crop.circle").font(.largeTitle).foregroundStyle(Ink.leaf)
+                            Text(String((member.display_name ?? "П").prefix(1)).uppercased())
+                                .font(.system(.title2, design: .serif)).foregroundStyle(Ink.leaf)
+                                .frame(width: 56, height: 56).background(Ink.wash, in: Circle()).accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             Text(mine ? reply.profile.displayName : member.display_name ?? "Партнёр").editorial(.title2)
                             if mine {
                                 Text([reply.profile.city, Dates.label(reply.profile.birthday)].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline)
-                                Button("Изменить профиль") { edit = reply.profile }.accessibilityIdentifier("profile.edit")
+                                Button("Изменить профиль") { edit = reply.profile }.buttonStyle(TextAction()).accessibilityIdentifier("profile.edit")
                             } else { Text("Партнёр").font(.subheadline).foregroundStyle(.secondary) }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).card()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    if member.id != store.membership.members.last?.id { Divider() }
                 }
+                }.card()
                 VStack(alignment: .leading, spacing: 8) {
-                    link(.preferences, "heart.text.square", "Предпочтения")
+                    link(.preferences, "heart.text.square", "Предпочтения").accessibilityIdentifier("profile.preferences")
                     Divider()
-                    link(.wishes, "gift", "Желания и сюрпризы")
+                    link(.wishes, "gift", "Желания и сюрпризы").accessibilityIdentifier("profile.wishes")
                     Divider()
-                    link(.dates, "calendar.badge.clock", "Памятные даты")
+                    link(.dates, "calendar.badge.clock", "Памятные даты").accessibilityIdentifier("profile.dates")
                     Divider()
                     link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
                 }.card()
@@ -45,7 +59,9 @@ struct People: View {
     }
 
     private func link(_ destination: Destination, _ icon: String, _ title: String) -> some View {
-        NavigationLink(value: destination) { Row(icon: icon, title: title) }
+        NavigationLink(value: destination) {
+            HStack { Row(icon: icon, title: title); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.detail) }
+        }
     }
 }
 
@@ -112,19 +128,29 @@ struct PairScreen: View {
         let solo = store.membership.solo
         Page {
             Kicker("Участники")
+            VStack(spacing: 8) {
             ForEach(store.membership.members) { member in
                 Row(icon: "person", title: member.display_name ?? "Профиль", detail: member.role == "owner" ? "Владелец" : "Участник")
             }
+            }.card()
             if store.membership.owner {
-                TextField("Название пары", text: $name).accessibilityIdentifier("pair.name").textFieldStyle(.roundedBorder)
+                Kicker("Оформление")
+                VStack(alignment: .leading, spacing: 12) {
+                FieldLabel(title: "Название пары") {
+                    TextField("Название пары", text: $name).accessibilityIdentifier("pair.name")
+                }
                 Button("Сохранить название") {
                     Task { await store.perform {
                         try await store.change(.mine,.patch,["name":.s(name)])
                         await store.restore()
                     } }
-                }.disabled(name.isEmpty)
-                NavigationLink("Выбрать общую фотографию", value: Destination.gallery(""))
+                }.buttonStyle(SoftButton()).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.offline || store.busy)
+                NavigationLink(value: Destination.gallery("")) {
+                    Row(icon: "photo", title: "Общая фотография", detail: "Откройте общий снимок и выберите «Обложка пары» в меню.")
+                }
+                }.card()
                 if solo {
+                    Kicker("Приглашение")
                     Loaded(fetch: { try await store.repository.get(.invite, as: ActiveInvite.self) }) { active in
                         VStack(alignment: .leading, spacing: 14) {
                             if active.active {
@@ -152,8 +178,13 @@ struct PairScreen: View {
                     }
                 }
             }
-            NavigationLink("Дата начала отношений", value: Destination.dates)
-            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }
+            NavigationLink(value: Destination.dates) { Row(icon: "calendar", title: "Дата начала отношений").card() }
+            Kicker("Управление доступом")
+            VStack(alignment: .leading, spacing: 8) {
+            Text(solo ? "Удаление затронет все данные пространства." : "После выхода общие данные останутся у партнёра.")
+                .font(.subheadline).foregroundStyle(Ink.detail)
+            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }.frame(minHeight: 44).disabled(store.offline)
+            }.card()
         }
         .onAppear { name = store.membership.couple?.name ?? "" }
         .navigationTitle("Пространство")
@@ -179,7 +210,11 @@ struct Preferences: View {
                 ForEach([true,false], id: \.self) { mine in
                     Kicker(mine ? "Мои ответы" : "От партнёра")
                     let items = data.preferences.filter { $0.isMine == mine }
-                    if items.isEmpty { Text("Здесь ещё нет ответов").foregroundStyle(.secondary) }
+                    if items.isEmpty {
+                        if mine {
+                            EmptyPanel(icon: "heart.text.square", title: "Расскажите о себе", message: "Поделитесь любимыми блюдами или идеями для свиданий.", button: "Добавить ответ") { add = true }
+                        } else { Text("Здесь появятся ответы, которыми партнёр поделится с вами.").foregroundStyle(Ink.detail) }
+                    }
                     ForEach(items) { item in
                         VStack(alignment: .leading, spacing: 12) {
                             Row(icon: item.visibility == "private" ? "lock" : "heart", title: item.categoryLabel, detail: item.answer)
@@ -241,7 +276,7 @@ struct Wishes: View {
                     Text("Партнёра").tag(false)
                 }.pickerStyle(.segmented)
                 let items = response.0.items.filter { $0.isMine == mine }
-                if items.isEmpty { ContentUnavailableView("Пока нет желаний", systemImage: "gift") }
+                if items.isEmpty { EmptyPanel(icon: "gift", title: "Загадайте желание", message: "Добавьте идею подарка и решите, делиться ли ею с партнёром.", button: store.offline ? nil : "Добавить желание") { add = true } }
                 ForEach(items) { item in wish(item, planned: response.1.plannedItemIds.contains(item.id)) }
             }
         }.navigationTitle("Желания")
@@ -406,7 +441,7 @@ struct SettingsScreen: View {
         Form {
             Section("Аккаунт") {
                 Text(store.workspace?.user.email ?? "")
-                Button("Сменить пароль") { password = true }
+                Button("Сменить пароль") { password = true }.accessibilityIdentifier("settings.password")
                 NavigationLink("Уведомления", value: Destination.inbox)
             }
             Section("На этом iPhone") {
@@ -419,8 +454,8 @@ struct SettingsScreen: View {
                         else { Platform.disableWidgets(store); widgets = WidgetSnapshot.enabled }
                     }))
                 } else {
-                    Text("Демонстрационные данные. Keychain, виджеты и биометрия отключены.")
                     #if TWO_MOCK
+                    Text("Демо · Системная биометрия и виджеты недоступны.").font(.footnote).foregroundStyle(Ink.detail)
                     Button(store.offline ? "Подключить сеть" : "Отключить сеть") {
                         Task { await Platform.toggleNetwork(store) }
                     }.accessibilityIdentifier("mock.network")
@@ -428,12 +463,16 @@ struct SettingsScreen: View {
                 }
                 NavigationLink("Конфиденциальность") { PrivacyPage() }
             }
+            Section("Сеанс") {
             Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
                 .accessibilityIdentifier("settings.logout")
             if store.offline {
                 Button("Удалить вход с этого устройства", role:.destructive) { forget = true }
             }
-            Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }
+            }
+            Section("Управление данными") {
+                Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }.accessibilityIdentifier("settings.deletion")
+            }
         }.paper().navigationTitle("Настройки")
         .sheet(isPresented:$password) { PasswordEditor() }
         .sheet(isPresented:$deletion) { DeletionForm() }

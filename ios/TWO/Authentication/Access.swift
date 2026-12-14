@@ -19,55 +19,88 @@ struct SignIn: View {
 
     var body: some View {
         NavigationStack {
-            Page(spacing: 24) {
-                Text("TWO.").font(.system(.title2, design: .serif)).tracking(3).foregroundStyle(Ink.leaf)
-                    .padding(.top, 30)
-                VStack(alignment: .leading, spacing: 10) {
-                    Kicker("Ваш общий мир")
-                    Text(step.rawValue).editorial(.largeTitle)
-                    Text(store.pendingInvite == nil ? "Маленькие моменты и большие планы. Для вас двоих." :
-                            "Войдите, чтобы принять приглашение.").foregroundStyle(.secondary)
-                }
-                VStack(spacing: 16) {
-                    if store.environment == .mock {
-                        Text("Локальная демонстрация · синтетические данные").font(.footnote).foregroundStyle(Ink.detail)
+            Page(spacing: 20) {
+                BrandHeader(title: step == .signIn ? "Всё важное.\nВместе." : step.rawValue,
+                            subtitle: introduction)
+                    .padding(.top, 12)
+                VStack(alignment: .leading, spacing: 16) {
+                    FieldLabel(title: "Электронная почта") {
+                        TextField("name@example.com", text: $email)
+                            .keyboardType(.emailAddress).textContentType(.username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: 0)
+                            .submitLabel(hasPassword ? .next : .send)
+                            .accessibilityIdentifier("auth.email")
                     }
-                    TextField("Email", text: $email, prompt: Text("Email").foregroundColor(Ink.detail))
-                        .keyboardType(.emailAddress).textContentType(.emailAddress)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: 0)
-                        .accessibilityIdentifier("auth.email")
+                    if problemField == 0 { feedback }
                     if step == .register {
-                        Divider()
-                        TextField("Ваше имя", text: $name, prompt: Text("Ваше имя").foregroundColor(Ink.detail))
-                            .textContentType(.givenName).accessibilityIdentifier("auth.name")
+                        FieldLabel(title: "Как вас зовут") {
+                            TextField("Имя", text: $name).textContentType(.givenName)
+                                .focused($focus, equals: 2).submitLabel(.next).accessibilityIdentifier("auth.name")
+                        }
+                        if problemField == 2 { feedback }
                     }
-                    if step == .signIn || step == .register {
-                        Divider()
-                        SecureField("Пароль", text: $password, prompt: Text("Пароль").foregroundColor(Ink.detail))
-                            .textContentType(step == .register ? .newPassword : .password)
-                            .focused($focus, equals: 1).accessibilityIdentifier("auth.password")
+                    if hasPassword {
+                        FieldLabel(title: "Пароль") {
+                            SecureField(step == .register ? "От 6 символов" : "Введите пароль", text: $password)
+                                .textContentType(step == .register ? .newPassword : .password)
+                                .focused($focus, equals: 1).submitLabel(.go).accessibilityIdentifier("auth.password")
+                        }
                     }
-                    if !status.isEmpty { Text(status).font(.callout).accessibilityLabel(status).accessibilityIdentifier("auth.status") }
-                    Button(step == .signIn ? "Войти" : step == .register ? "Зарегистрироваться" : "Отправить письмо") {
+                    if problemField == nil || problemField == 1 { feedback }
+                    Button {
                         Task { await submit() }
-                    }
-                    .buttonStyle(ForestButton()).accessibilityIdentifier("auth.submit")
+                    } label: {
+                        if busy { ProgressView().tint(.white).accessibilityLabel("Отправляем") }
+                        else { Text(step == .signIn ? "Войти" : step == .register ? "Зарегистрироваться" : "Отправить письмо") }
+                    }.buttonStyle(ForestButton()).accessibilityIdentifier("auth.submit")
                     if step == .signIn {
-                        Button("Забыли пароль?") { select(.recover) }
-                        Button("Отправить подтверждение ещё раз") { select(.resend) }
+                        HStack {
+                            Button("Забыли пароль?") { select(.recover) }.buttonStyle(TextAction()).accessibilityIdentifier("auth.recover")
+                            Spacer()
+                            Button("Подтвердить почту") { select(.resend) }.buttonStyle(TextAction())
+                        }
                     }
                 }.card()
                 Button(step == .signIn ? "Создать аккаунт" : "Вернуться ко входу") {
                     select(step == .signIn ? .register : .signIn)
-                }.frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("auth.mode")
-                NavigationLink("Конфиденциальность") { PrivacyPage() }.font(.footnote)
+                }.buttonStyle(SoftButton()).accessibilityIdentifier("auth.mode")
+                NavigationLink("Конфиденциальность") { PrivacyPage() }
+                    .buttonStyle(TextAction()).frame(maxWidth: .infinity)
+                #if TWO_MOCK
+                Text("Демо · Данные остаются на устройстве").font(.footnote)
+                    .foregroundStyle(Ink.detail).frame(maxWidth: .infinity)
+                #endif
             }
-            .disabled(busy).overlay { if busy { ProgressView() } }
-            .onSubmit { if focus == 0 && step == .signIn { focus = 1 } else { Task { await submit() } } }
+            .disabled(busy)
+            .onSubmit {
+                if focus == 0 && step == .register { focus = 2 }
+                else if (focus == 0 || focus == 2) && hasPassword { focus = 1 }
+                else { Task { await submit() } }
+            }
+        }
+    }
+
+    @State private var problemField: Int?
+    private var hasPassword: Bool { step == .register || step == .signIn }
+    private var introduction: String {
+        switch step {
+        case .signIn: return store.pendingInvite == nil ? "Ваши планы, фотографии и памятные даты в одном пространстве для двоих." : "Войдите, чтобы принять приглашение."
+        case .register: return "Сначала создайте личный аккаунт. Затем пригласите партнёра или введите его код."
+        case .recover: return "Укажите адрес аккаунта. Мы отправим ссылку для смены пароля."
+        case .resend: return "Запросите новое письмо и перейдите по ссылке в нём."
+        }
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if !status.isEmpty {
+            Text(status).font(.callout).foregroundStyle(problemField == nil ? Ink.forest : Color(red: 0.60, green: 0.15, blue: 0.11))
+                .accessibilityLabel(status).accessibilityIdentifier("auth.status")
         }
     }
 
     private func select(_ next: Step) {
+        focus = nil
+        problemField = nil
         step = next
         password = ""
         status = ""
@@ -76,7 +109,9 @@ struct SignIn: View {
     private func submit() async {
         guard !busy else { return }
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard address.contains("@") else { status = "Введите email."; return }
+        problemField = nil
+        status = ""
+        guard address.contains("@") else { problemField = 0; status = "Введите email."; return }
         busy = true
         focus = nil
         defer { busy = false; password = "" }
@@ -84,10 +119,14 @@ struct SignIn: View {
         do {
             switch step {
             case .signIn:
-                guard !password.isEmpty else { status = "Введите пароль."; return }
+                guard !password.isEmpty else { problemField = 1; status = "Введите пароль."; return }
                 try await store.signIn(email: address, password: password)
             case .register:
-                guard !name.isEmpty, password.count >= 6, password.utf8.count <= 72 else {
+                guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    problemField = 2; status = "Введите имя."; return
+                }
+                guard password.count >= 6, password.utf8.count <= 72 else {
+                    problemField = 1
                     status = "Введите имя и пароль от 6 символов до 72 байт."; return
                 }
                 let check = try await store.client.write(.check, body:["email":address], as:AccountCheck.self)
@@ -106,9 +145,12 @@ struct SignIn: View {
                 select(.signIn)
                 status = "Если адрес подходит, на него придёт письмо."
             }
-            if store.environment == .mock { status = "В демонстрации письма не отправляются." }
+            #if TWO_MOCK
+            status = "В демонстрации письма не отправляются."
+            #endif
         } catch {
             if error as? Failure == .verification { select(.resend) }
+            problemField = hasPassword ? 1 : 0
             status = Failure.message(error)
         }
     }
@@ -150,24 +192,29 @@ struct Setup: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Text("Ваш общий мир").editorial(.largeTitle)
-                    Text("Создайте пространство для двоих или примите приглашение.")
-                }
-                Section("Новое пространство") {
-                    TextField("Название пары", text: $name).accessibilityIdentifier("setup.name")
-                    Button("Создать") { join(false) }.disabled(name.isEmpty).accessibilityIdentifier("setup.create")
-                }
-                Section("У меня есть приглашение") {
-                    if store.pendingInvite == nil {
-                        TextField("Код приглашения", text: $code).textInputAutocapitalization(.characters)
+            Page(spacing: 20) {
+                BrandHeader(title: "Ваш общий мир", subtitle: "Создайте пространство для двоих или примите приглашение.")
+                VStack(alignment: .leading, spacing: 16) {
+                    FieldLabel(title: "Название пространства") {
+                        TextField("Например, Наш дом", text: $name).accessibilityIdentifier("setup.name")
                     }
-                    Button("Принять приглашение") { join(true) }.disabled(code.isEmpty && store.pendingInvite == nil)
-                }
-                Button("Выйти из аккаунта") { Task { await store.perform { try await store.logout() } } }
-                Button("Удалить аккаунт", role: .destructive) { deletion = true }
-            }.paper().disabled(store.busy)
+                    Button("Создать пространство") { join(false) }.buttonStyle(ForestButton())
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("setup.create")
+                }.card()
+                VStack(alignment: .leading, spacing: 12) {
+                    if store.pendingInvite == nil {
+                        FieldLabel(title: "Код от партнёра") {
+                            TextField("Код приглашения", text: $code).textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled().accessibilityIdentifier("setup.code")
+                        }
+                    } else { Label("У вас есть приглашение", systemImage: "envelope.open") }
+                    Button("Принять приглашение") { join(true) }.buttonStyle(SoftButton())
+                        .disabled(code.isEmpty && store.pendingInvite == nil).accessibilityIdentifier("setup.join")
+                }.card()
+                Button("Выйти из аккаунта") { Task { await store.perform { try await store.logout() } } }.buttonStyle(TextAction())
+                Button("Запросить удаление аккаунта", role: .destructive) { deletion = true }.frame(minHeight: 44)
+            }.disabled(store.busy).overlay { if store.busy { ProgressView() } }
             .sheet(isPresented: $deletion) { DeletionForm() }
         }
     }

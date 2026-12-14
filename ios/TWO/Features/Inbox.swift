@@ -12,14 +12,14 @@ struct Inbox: View {
                         Task { await store.perform { try await store.change(.notices,.post,["action":"read-all"]) } }
                     }
                 }
-                if response.notifications.isEmpty { ContentUnavailableView("Здесь пока тихо", systemImage:"bell") }
+                if response.notifications.isEmpty { EmptyPanel(icon: "bell", title: "Здесь пока тихо", message: "Выберите события и время, когда хотите получать напоминания.", button: "Настроить уведомления") { settings = true } }
                 ForEach(response.notifications) { note in
                     Button { open(note) } label: {
                         Row(icon: note.read_at == nil ? "bell.badge.fill" : "bell", title: note.title, detail: note.body).card()
                     }.accessibilityHint(note.read_at == nil ? "Отметить прочитанным" : "Прочитано")
                 }
             }
-            .toolbar { Button("Настроить",systemImage:"slider.horizontal.3") { settings = true } }
+            .toolbar { Button("Настроить",systemImage:"slider.horizontal.3") { settings = true }.accessibilityIdentifier("inbox.settings") }
             .sheet(isPresented:$settings) { NotificationEditor(value:response.settings) }
         }.navigationTitle("Уведомления")
     }

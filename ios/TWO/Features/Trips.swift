@@ -10,21 +10,70 @@ struct Trips: View {
             Page {
                 Toggle("Показать архив", isOn: $archived)
                 let trips = data.trips.filter { ($0.status == "archived") == archived }
-                if trips.isEmpty { ContentUnavailableView("Поездок пока нет", systemImage: "airplane") }
+                if trips.isEmpty {
+                    EmptyPanel(icon: "airplane", title: archived ? "Архив пуст" : "Куда отправимся?",
+                               message: archived ? "Здесь будут завершённые поездки из архива." : "Объедините маршрут, билеты, багаж и бюджет в одной поездке.",
+                               button: archived ? "Вернуться к поездкам" : (store.offline ? nil : "Запланировать поездку")) {
+                        if archived { archived = false } else { add = true }
+                    }
+                }
                 ForEach(trips) { trip in
                     NavigationLink(value: Destination.trip(trip.id)) {
-                        Row(icon: "map", title: trip.title, detail: trip.dates).card()
+                        TripCover(trip: trip)
                     }.accessibilityIdentifier("trip." + trip.id)
                 }
             }
         }.navigationTitle("Путешествия")
-        .toolbar { Button("Новая поездка", systemImage: "plus") { add = true } }
+        .toolbar { Button("Новая поездка", systemImage: "plus") { add = true }.disabled(store.offline).accessibilityIdentifier("trip.new") }
         .sheet(isPresented: $add) { TripEditor(trip: nil) }
     }
 }
 
 private extension Trip {
     var dates: String { Dates.label(startsOn) + " — " + Dates.label(endsOn) }
+}
+
+private struct TripCover: View {
+    let trip: Trip
+    private var status: String {
+        if trip.status == "archived" { return "В архиве" }
+        if trip.status == "completed" { return "Завершена" }
+        if let date = Dates.parse(trip.startsOn), date > Date() {
+            let days = Dates.days(from: Date(), through: date) - 1
+            return "До отъезда · \(days) " + Home.days(days)
+        }
+        if let start = Dates.parse(trip.startsOn), start <= Date(),
+           let end = Dates.parse(trip.endsOn), Dates.day(end) >= Dates.day(Date()) { return "В пути" }
+        return "Запланирована"
+    }
+
+    var body: some View {
+        let photo = trip.coverPhotoId ?? trip.albumCoverPhotoId
+        let place = [trip.country, trip.cities?.joined(separator: ", ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(status, systemImage: "airplane").font(.subheadline.weight(.semibold))
+            Spacer(minLength: 48)
+            Text(trip.title).editorial(.largeTitle)
+            if !place.isEmpty { Text(place).font(.headline) }
+            Text(trip.dates).font(.subheadline)
+        }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(20)
+            .foregroundStyle(photo == nil ? Ink.forest : Color.white)
+            .background {
+                if let photo {
+                    ZStack {
+                        Ink.forest
+                        Picture(path: "/api/couples/photos/" + photo)
+                        LinearGradient(colors: [.black.opacity(0.58),.black.opacity(0.20),.black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
+                    }
+                } else {
+                    LinearGradient(colors: [Ink.wash,Ink.accent.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: "globe.europe.africa").font(.system(size: 166, weight: .ultraLight))
+                                .foregroundStyle(Ink.forest.opacity(0.11)).offset(x: 28, y: -38).accessibilityHidden(true)
+                        }
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 24))
+    }
 }
 
 private struct TripEditor: View {
@@ -81,6 +130,7 @@ struct TripDetail: View {
     let id: String
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(Navigator.self) private var nav
     @State private var part = Part.itinerary
     @State private var edit = false
     @State private var album = false
@@ -92,10 +142,8 @@ struct TripDetail: View {
         Loaded(fetch: { try await store.repository.get(.trips, as: TripsList.self) }) { data in
             if let trip = data.trips.first(where: { $0.id == id }) {
                 Page {
-                    Kicker(trip.dates)
-                    Text(trip.title).editorial(.largeTitle)
-                    let locations = [trip.country, trip.cities?.joined(separator: ", "), trip.description]
-                    Text(locations.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    TripCover(trip: trip)
+                    if let notes = trip.description, !notes.isEmpty { Text(notes).font(.body) }
                     HStack {
                         if let album = trip.albumId {
                             NavigationLink("Альбом", value: Destination.gallery(album))
@@ -103,22 +151,24 @@ struct TripDetail: View {
                         Spacer()
                         NavigationLink("Бюджет", value: Destination.finance(id)).accessibilityIdentifier("trip.budget")
                     }.card()
+                    if let event = trip.calendarEventId {
+                        Button("Событие в календаре", systemImage: "calendar") {
+                            nav.go(SpaceRoute(tab: .calendar, eventDate: trip.startsOn, eventID: event))
+                        }.buttonStyle(TextAction())
+                    }
+                    preparation(data)
                     Picker("Раздел", selection: $part) {
                         ForEach(Part.allCases) { Text($0.name).tag($0) }
                     }.pickerStyle(.segmented)
-                    ForEach(part.items(data, trip: id)) { row in line(row) }
-                    Button("Добавить", systemImage: "plus") { add = true }.buttonStyle(ForestButton())
-                    Button("Изменить поездку") { edit = true }
-                    let archived = trip.status == "archived"
-                    Button(archived ? "Вернуть из архива" : "В архив") {
-                        Task { await store.perform {
-                            try await store.change(.trips, .patch, ["id":.s(id),"action":archived ? "restore" : "archive"])
-                        } }
+                    let rows = part.items(data, trip: id)
+                    if rows.isEmpty {
+                        EmptyPanel(icon: part == .booking ? "ticket" : "suitcase", title: part.name, message: hint,
+                                   button: store.offline ? nil : "Добавить") { add = true }
+                    } else {
+                        ForEach(rows) { row in line(row) }
+                        Button("Добавить", systemImage: "plus") { add = true }.buttonStyle(SoftButton()).disabled(store.offline)
                     }
-                    DeleteButton(title: "Удалить поездку и связанные данные") {
-                        try await store.remove(.trips, id: id)
-                        dismiss()
-                    }
+                    management(trip)
                 }
                 .sheet(isPresented: $edit) { TripEditor(trip: trip) }
                 .sheet(isPresented: $album) { AlbumEditor(album: nil, calendarEventID: trip.calendarEventId) }
@@ -127,6 +177,48 @@ struct TripDetail: View {
                 .sheet(item: $documents) { BookingFiles(id: $0.id) }
             } else { ContentUnavailableView("Поездка не найдена", systemImage: "map") }
         }.navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var hint: String {
+        switch part {
+        case .itinerary: return "Составьте маршрут по дням. Добавьте первую остановку и адрес для Карт."
+        case .booking: return "Добавьте бронь, чтобы хранить рядом билеты и документы."
+        case .packing: return "Соберите список вещей и отметьте то, что уже в чемодане."
+        case .task: return "Запишите, что нужно успеть до отъезда."
+        }
+    }
+
+    private func preparation(_ data: TripsList) -> some View {
+        let items = Part.packing.items(data, trip: id) + Part.task.items(data, trip: id)
+        let done = items.filter { $0.ready == true || $0.completed == true || $0.completedAt != nil }.count
+        let stops = Part.itinerary.items(data, trip: id).count
+        let reservations = Part.booking.items(data, trip: id).count
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Подготовка").editorial(.title3)
+            Text("Остановок · \(stops)     Броней · \(reservations)").foregroundStyle(Ink.detail)
+            if !items.isEmpty {
+                ProgressView(value: Double(done), total: Double(items.count)) { Text("Вещи и задачи · \(done) из \(items.count)") }
+            }
+        }.card()
+    }
+
+    private func management(_ trip: Trip) -> some View {
+        let archived = trip.status == "archived"
+        return DisclosureGroup("Управление поездкой") {
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Изменить поездку") { edit = true }.buttonStyle(TextAction())
+                Button(archived ? "Вернуть из архива" : "В архив") {
+                    Task { await store.perform {
+                        try await store.change(.trips, .patch, ["id":.s(id),"action":archived ? "restore" : "archive"])
+                    } }
+                }.buttonStyle(TextAction())
+                Divider()
+                DeleteButton(title: "Удалить поездку и связанные данные") {
+                    try await store.remove(.trips, id: id)
+                    dismiss()
+                }
+            }
+        }.card().disabled(store.offline)
     }
 
     private func patch(_ row: TripItem, _ field: String, _ value: Value) {

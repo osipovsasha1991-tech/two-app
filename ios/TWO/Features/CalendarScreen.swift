@@ -13,18 +13,29 @@ struct CalendarScreen: View {
         Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: { try await store.repository.events(month: nav.date) }) { result in
             Page {
                 CachedLabel(saved: result.saved)
-                DatePicker("День", selection: $router.date, displayedComponents: .date)
-                    .datePickerStyle(.graphical).card().accessibilityIdentifier("calendar.picker")
-                Kicker(Dates.label(Dates.day(nav.date)))
-                let events = result.value.events.filter { $0.includes(nav.date) || $0.id == nav.eventID }
-                if events.isEmpty { Text("На этот день пока нет событий.").foregroundStyle(.secondary).card() }
+                let month = MonthIndex(day: nav.date, items: result.value.events)
+                MonthPicker(day: $router.date, month: month)
+                HStack {
+                    Text(Dates.label(Dates.day(nav.date))).editorial(.title3)
+                    Spacer()
+                    if month.events[Dates.calendar().startOfDay(for: nav.date)] == nil {
+                        NavigationLink("Все планы", value: Destination.module(.plan)).buttonStyle(TextAction())
+                    }
+                }
+                let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
+                if events.isEmpty {
+                    EmptyPanel(icon: "calendar", title: "Свободный день",
+                               message: "Выберите другую дату или запланируйте время вдвоём.",
+                               button: store.offline ? nil : "Добавить событие") { showEditor = true }
+                }
                 ForEach(events, id: \.key) { event in eventCard(event) }
-                Button("Создать событие") { editing = nil; showEditor = true }
-                    .buttonStyle(ForestButton()).disabled(store.offline)
-                NavigationLink("Список планов", value: Destination.module(.plan))
+                if !events.isEmpty {
+                    NavigationLink("Все планы пары", value: Destination.module(.plan)).buttonStyle(TextAction())
+                        .accessibilityIdentifier("calendar.end")
+                }
             }
         }
-        .navigationTitle("Планы")
+        .navigationTitle("Планы").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
                 .accessibilityIdentifier("event.new").disabled(store.offline)
@@ -48,10 +59,22 @@ struct CalendarScreen: View {
 
     private func eventCard(_ event: Event) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Kicker(event.automatic == true ? "Памятная дата" : category(event.category))
+                Spacer()
+                PrivacyBadge(personal: event.visibility == "private")
+            }
             Text(event.title).editorial()
+            if let rule = event.recurrence, rule.frequency != "none" {
+                Label(event.hasOccurrenceOverride == true ? "Изменённый повтор" : "Повторяется", systemImage: "repeat")
+                    .font(.subheadline).foregroundStyle(Ink.detail)
+            }
             Text(event.allDay == true ? "Весь день" : Dates.label(event.occurrenceStart, time: true))
             if event.occurrenceEnd != nil, let end = event.end {
                 Text("До " + Dates.label(event.allDay == true ? Dates.day(end) : Dates.instant(end), time: event.allDay != true)).font(.footnote)
+            }
+            if event.allDay != true, event.zone != .current {
+                Text("Время на этом устройстве · Пояс события " + event.zone.identifier).font(.footnote)
             }
             if let text = event.description, !text.isEmpty { Text(text).foregroundStyle(.secondary) }
             if let place = event.location, !place.isEmpty { MapButton(place: place) }
@@ -66,20 +89,101 @@ struct CalendarScreen: View {
                 if event.editable {
                     Menu {
                         Button("Изменить") { editing = event }.accessibilityIdentifier("event.edit")
-                        Button("Удалить", role: .destructive) { clearing = event }
+                        Button("Удалить", role: .destructive) { clearing = event }.accessibilityIdentifier("event.delete")
                     } label: { Label("Действия", systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(width: 44, height: 44) }
-                    .accessibilityIdentifier("event.more")
+                    .accessibilityIdentifier("event.more").disabled(store.offline)
                 }
             }
         }.card()
     }
 
+    private func category(_ value: String?) -> String {
+        switch value {
+        case "date": return "Свидание"
+        case "travel": return "Поездка"
+        case "plan": return "Планы"
+        default: return "Событие"
+        }
+    }
+
     private func delete(_ event: Event, _ scope: String) {
         Task { await store.perform {
-            try await store.remove(.events, id: event.id, extra: ["scope":scope, "occurrenceStart":event.anchor,
-                "occurrenceDate":event.anchorDay])
+            try await store.remove(.events, id: event.id, extra: event.deletionQuery(scope: scope))
         } }
     }
+}
+
+private struct MonthPicker: View {
+    @Binding var day: Date
+    let month: MonthIndex
+    @State private var jump = false
+    @Environment(\.dynamicTypeSize) private var size
+    private let c = Dates.calendar()
+    private var title: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "LLLL yyyy"
+        return formatter.string(from: day).capitalized
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Button { jump = true } label: {
+                    HStack { Text(title).editorial(.title3); Image(systemName: "chevron.down").font(.caption) }
+                }.frame(minHeight: 44).accessibilityIdentifier("calendar.picker")
+                Spacer(minLength: 0)
+                Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Предыдущий месяц")
+                Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Следующий месяц")
+            }
+            if size.isAccessibilitySize {
+                DatePicker("Дата", selection: $day, displayedComponents: .date)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
+                    ForEach(["Пн","Вт","Ср","Чт","Пт","Сб","Вс"], id: \.self) { label in
+                        Text(label).font(.caption.weight(.medium)).foregroundStyle(Ink.detail).accessibilityHidden(true)
+                    }
+                    ForEach(0..<month.offset, id: \.self) { _ in Color.clear.frame(height: 44) }
+                    ForEach(month.days, id: \.self) { date in cell(date) }
+                }
+            }
+            if !c.isDateInToday(day) {
+                Button("Сегодня") { day = Date() }.buttonStyle(TextAction()).accessibilityIdentifier("calendar.today")
+            }
+        }.padding(.horizontal, 8).padding(.vertical, 12).background(Ink.surface, in: RoundedRectangle(cornerRadius: 20))
+        .sheet(isPresented: $jump) {
+            NavigationStack {
+                DatePicker("Выбор даты", selection: $day, displayedComponents: .date)
+                    .datePickerStyle(.wheel).labelsHidden()
+                    .navigationTitle("Перейти к дате").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Готово") { jump = false }.accessibilityIdentifier("month.done") }
+            }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private func cell(_ date: Date) -> some View {
+        let selected = c.isDate(day, inSameDayAs: date)
+        let today = c.isDateInToday(date)
+        let count = month.events[date]?.count ?? 0
+        return Button { day = date } label: {
+            Text(String(c.component(.day, from: date))).font(.body.weight(selected || today ? .semibold : .regular))
+                .foregroundStyle(selected ? .white : Ink.text)
+                .frame(width: 40, height: 40)
+                .background(selected ? Ink.forest : Color.clear, in: Circle())
+                .overlay(Circle().strokeBorder(today ? Ink.accent : .clear, lineWidth: 2))
+                .overlay(alignment: .bottom) {
+                    if count > 0 { Circle().fill(selected ? .white : Ink.forest).frame(width: 5, height: 5).padding(.bottom, 4) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(date, format: .dateTime.day().month(.wide).year()))
+        .accessibilityValue((today ? "Сегодня. " : "") + "Событий · \(count)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func move(_ step: Int) { day = c.date(byAdding: .month, value: step, to: day) ?? day }
 }
 
 struct EventEditor: View {
@@ -133,7 +237,7 @@ struct EventEditor: View {
                 }
             }.environment(\.timeZone, allDay ? .current : TimeZone(identifier: zone) ?? .current)
             Section("Повторение и напоминание") {
-                if let event, event.recurrence?.frequency != "none" {
+                if let event, let rule = event.recurrence, rule.frequency != "none" {
                     Picker("Изменить", selection: $editScope) {
                         Text("Этот повтор").tag("one"); Text("Этот и следующие").tag("future"); Text("Всю серию").tag("series")
                     }
@@ -187,6 +291,12 @@ struct EventEditor: View {
     private func save() async throws {
         if ends && (allDay ? Dates.day(end) < Dates.day(start) : end < start) {
             throw Failure.input("Окончание раньше начала.")
+        }
+        if limited && frequency != "none" && editScope != "one" && Dates.day(until) < Dates.day(start) {
+            throw Failure.input("Серия заканчивается раньше первого события.")
+        }
+        if editScope == "future" && frequency == "none" {
+            throw Failure.input("Для будущей части серии выберите повторение. Один экземпляр можно изменить отдельно.")
         }
         let startText = allDay ? Dates.day(start) + "T00:00:00.000Z" : Dates.instant(start)
         let endText = allDay ? Dates.day(end) + "T23:59:59.999Z" : Dates.instant(end)
