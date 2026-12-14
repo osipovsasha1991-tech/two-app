@@ -171,7 +171,20 @@ test("staging health and cleanup exceptions are narrow and disclose no diagnosti
 test("staging proxy protects every route and robots metadata prevents indexing", async () => {
   const proxy = await readFile(new URL("../src/proxy.ts", import.meta.url), "utf8");
   const robots = await readFile(new URL("../src/app/robots.ts", import.meta.url), "utf8");
-  assert.match(proxy, /matcher: \["\/:path\*"\]/u);
+  const matcher = new RegExp("^" + proxy.match(/matcher: \["([^"]+)"\]/u)[1] + "$");
+  const booking = "/api/couples/trips/bookings/123e4567-e89b-12d3-a456-426614174000/attachments";
+  assert.equal(matcher.test(booking), false);
+  for (const path of ["/", "/space", "/api/messaging", booking+"/anything", booking+"-other", "/api/couples/trips/attachments/id"]) {
+    assert.equal(matcher.test(path), true);
+  }
+  const route = await readFile(new URL("../src/app/api/couples/trips/bookings/[bookingId]/attachments/route.ts", import.meta.url), "utf8");
+  assert.match(route, /if \(process.env.TWO_DEPLOYMENT_ENV !== "staging"\) return;/);
+  assert.match(route, /!isStagingBasicAuthorizationAllowed\(request.headers.get\("authorization"\)/);
+  assert.match(route, /status: 401/);
+  assert.match(route, /X-Robots-Tag/);
+  for (const method of ["GET","POST","OPTIONS"]) {
+    assert.match(route.split("function "+method+"(")[1].split("\n}")[0].split("getContext()")[0], /stagingChallenge\(request\)/);
+  }
   assert.match(proxy, /status: 401/u);
   assert.match(proxy, /Cache-Control", "no-store"/u);
   assert.match(proxy, /X-Robots-Tag/u);

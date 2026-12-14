@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import AppDialog from "@/components/app-dialog";
+import { MAX_TRIP_ATTACHMENT_BYTES as MAX_FILE_BYTES } from "@/lib/trip-attachment-core.mjs";
 
 type Attachment = { id: string; fileName: string; contentType: string; byteSize: string; createdAt: string };
-type UploadItem = { key: string; file: File; progress: number; error: string };
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+type UploadItem = { key: string; file: File; progress: number; error: string; invalid: boolean };
+
 const noStore = { cache: "no-store" as RequestCache };
 
 function formatBytes(value: string | number) {
@@ -15,54 +18,64 @@ function formatBytes(value: string | number) {
 
 export default function TripBookingAttachments({ bookingId }: { bookingId: string }) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const active = useRef<{key:string; xhr:XMLHttpRequest} | null>(null);
+  const cancelled = useRef(new Set<string>());
   const busyRef = useRef(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await fetch(`/api/couples/trips/bookings/${bookingId}/attachments`, noStore);
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Не удалось загрузить список файлов.");
-      setAttachments(Array.isArray(result.attachments) ? result.attachments : []);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Не удалось загрузить список файлов.");
-    } finally { setLoading(false); }
+  useEffect(() => {
+    let live = true;
+    const controller = new AbortController();
+    fetch(`/api/couples/trips/bookings/${bookingId}/attachments`, { ...noStore, signal:controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (live) setAttachments(data.attachments);
+      })
+      .catch(() => { if (live) setMessage("Не удалось загрузить список файлов."); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => {
+      live = false;
+      controller.abort();
+      busyRef.current = false;
+      active.current?.xhr.abort();
+    };
   }, [bookingId]);
 
-  useEffect(() => { void Promise.resolve().then(load); }, [load]);
+  function update(key: string, patch: Partial<UploadItem>) {
+    setUploads(current => current.map(item => item.key === key ? {...item,...patch} : item));
+  }
 
   function uploadOne(item: UploadItem) {
-    return new Promise<void>((resolve) => {
+    return new Promise<void>(resolve => {
       const xhr = new XMLHttpRequest();
+      active.current = {key:item.key, xhr};
       const form = new FormData();
       form.append("file", item.file, item.file.name);
       xhr.open("POST", `/api/couples/trips/bookings/${bookingId}/attachments`);
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) setUploads((current) => current.map((upload) => upload.key === item.key ? { ...upload, progress: Math.round(event.loaded / event.total * 100) } : upload));
+      xhr.timeout = 90000;
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable) update(item.key, {progress:Math.round(event.loaded / event.total * 100)});
       };
       xhr.onload = () => {
-        let body: { error?: string } = {};
-        try { body = JSON.parse(xhr.responseText) as { error?: string }; } catch { /* use the safe fallback below */ }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          setUploads((current) => current.filter((upload) => upload.key !== item.key));
-          resolve();
-          return;
+        let body: {error?:string;attachment?:Attachment} = {};
+        try { body = JSON.parse(xhr.responseText); } catch { /* proxy error */ }
+        const saved = body?.attachment;
+        if (xhr.status === 201 && saved?.id) {
+          setAttachments(current => [...current.filter(a => a.id !== saved.id),saved]);
+          setUploads(current => current.filter(upload => upload.key !== item.key));
+          setMessage("Сохранено · " + saved.fileName);
+        } else {
+          update(item.key,{error:body?.error || "Не удалось загрузить файл.",invalid:[413,415].includes(xhr.status)});
         }
-        setUploads((current) => current.map((upload) => upload.key === item.key ? { ...upload, error: body.error || "Не удалось загрузить файл." } : upload));
-        resolve();
       };
-      xhr.onerror = () => {
-        setUploads((current) => current.map((upload) => upload.key === item.key ? { ...upload, error: "Соединение прервалось. Повторите загрузку." } : upload));
-        resolve();
-      };
-      xhr.onabort = () => {
-        setUploads((current) => current.map((upload) => upload.key === item.key ? { ...upload, error: "Загрузка отменена." } : upload));
-        resolve();
-      };
+      xhr.onerror = xhr.ontimeout = () => update(item.key,{error:"Соединение прервалось. Проверьте список и повторите загрузку."});
+      xhr.onloadend = () => { active.current = null; resolve(); };
       xhr.send(form);
     });
   }
@@ -74,18 +87,32 @@ export default function TripBookingAttachments({ bookingId }: { bookingId: strin
     setMessage("");
     try {
       for (const item of items) {
-        if (!uploads.some((upload) => upload.key === item.key)) continue;
+        if (!busyRef.current || cancelled.current.has(item.key) || item.invalid) continue;
+        update(item.key,{error:"",progress:0});
         await uploadOne(item);
       }
-      await load();
-    } finally { busyRef.current = false; setBusy(false); }
+    } finally {
+      cancelled.current.clear();
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   function chooseFiles(files: FileList | null) {
-    if (!files?.length) return;
-    const accepted = Array.from(files).map((file) => ({ key: `${file.name}:${file.size}:${file.lastModified}`, file, progress: 0, error: file.size > MAX_FILE_BYTES ? "Файл больше 20 МБ." : "" }));
-    setUploads((current) => [...current, ...accepted.filter((item) => !current.some((existing) => existing.key === item.key))]);
-    setMessage("");
+    if (!files?.length || busyRef.current) return;
+    const selected = Array.from(files, file => {
+      const error = !file.size ? "Файл пуст." : file.size > MAX_FILE_BYTES ? "Файл больше 20 МБ." :
+        !/\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(file.name) ? "Выберите PDF или изображение." : "";
+      return {key:crypto.randomUUID(),file,progress:0,error,invalid:!!error};
+    });
+    setUploads(current => [...current,...selected]);
+    void uploadQueue(selected);
+  }
+
+  function cancel(key: string) {
+    if (busyRef.current) cancelled.current.add(key);
+    if (active.current?.key === key) active.current.xhr.abort();
+    setUploads(current => current.filter(item => item.key !== key));
   }
 
   async function remove(attachment: Attachment) {
@@ -102,26 +129,53 @@ export default function TripBookingAttachments({ bookingId }: { bookingId: strin
   return <section className="mt-4 border-t border-[var(--line)] pt-3" aria-label="Вложения бронирования">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h4 className="text-sm font-medium">Билеты и документы</h4>
-      <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-[var(--line)] px-3 text-sm text-[var(--forest)]">
-        Добавить файлы
-        <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" className="sr-only" onChange={(event) => { chooseFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
-      </label>
+      <button type="button" disabled={busy || loading} onClick={() => picker.current?.click()}
+        className="min-h-11 scroll-mb-24 rounded-full border border-[var(--line)] px-3 text-sm text-[var(--forest)] disabled:opacity-60">
+        {busy ? "Загрузка…" : "Добавить документ"}
+      </button>
+      <input ref={picker} hidden type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
+        onChange={event => { chooseFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
     </div>
     <p className="mt-1 text-xs text-[var(--muted)]">PDF и изображения, до 20 МБ на файл. Доступны только вам и партнёру.</p>
-    {!!uploads.length && <ul className="mt-3 grid gap-2">{uploads.map((upload) => <li key={upload.key} className="rounded-xl bg-[var(--ivory)] p-3 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2"><span className="min-w-0 break-all">{upload.file.name}</span><span className="text-xs text-[var(--muted)]">{formatBytes(upload.file.size)}</span></div>
-      {upload.error ? <p role="status" className="mt-2 text-xs text-[var(--color-error)]">{upload.error}</p> : <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white"><div className="h-full bg-[var(--forest)] transition-[width]" style={{ width: `${upload.progress}%` }} /></div>}
-      <button type="button" disabled={busy || !upload.error && upload.file.size > MAX_FILE_BYTES} onClick={() => void uploadQueue([upload])} className="mt-2 min-h-11 text-sm text-[var(--forest)] underline">{upload.error ? "Повторить" : "Загрузить"}</button>
-      <button type="button" onClick={() => setUploads((current) => current.filter((item) => item.key !== upload.key))} className="ml-4 min-h-11 text-sm text-[var(--muted)] underline">Убрать</button>
-    </li>)}</ul>}
-    {uploads.some((item) => !item.error) && <button type="button" onClick={() => void uploadQueue(uploads.filter((item) => !item.error))} className="mt-2 min-h-11 text-sm font-medium text-[var(--forest)] underline">Загрузить оставшиеся</button>}
-    {message && <p role="status" className="mt-2 text-xs text-[var(--muted)]">{message}</p>}
-    {loading ? <p className="mt-2 text-xs text-[var(--muted)]">Загружаем файлы…</p> : attachments.length > 0 ? <ul className="mt-2 grid gap-2">{attachments.map((attachment) => <li key={attachment.id} className="flex min-w-0 items-center gap-2 rounded-xl bg-[var(--ivory)] p-3 text-sm">
-      <span aria-hidden="true" className="shrink-0 text-[var(--gold)]">{attachment.contentType === "application/pdf" ? "PDF" : "Фото"}</span>
-      <a href={`/api/couples/trips/attachments/${attachment.id}`} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 truncate text-[var(--forest)] underline">{attachment.fileName}</a>
-      <span className="shrink-0 text-xs text-[var(--muted)]">{formatBytes(attachment.byteSize)}</span>
-      <a href={`/api/couples/trips/attachments/${attachment.id}?download=1`} className="min-h-11 shrink-0 px-1 text-xs text-[var(--forest)] underline">Скачать</a>
-      <button type="button" onClick={() => void remove(attachment)} aria-label={`Удалить ${attachment.fileName}`} className="min-h-11 shrink-0 px-1 text-sm text-[var(--color-error)]">×</button>
-    </li>)}</ul> : <p className="mt-2 text-xs text-[var(--muted)]">Пока нет вложений.</p>}
+    {!!uploads.length && <ul className="mt-3 grid min-w-0 gap-2">{uploads.map(upload =>
+      <li key={upload.key} className="min-w-0 rounded-xl bg-[var(--ivory)] p-3 text-sm">
+        <p className="break-all">{upload.file.name} · {formatBytes(upload.file.size)}</p>
+        {upload.error ? <p role="alert" className="text-[var(--color-error)]">{upload.error}</p> :
+          <p role="status">{upload.progress === 100 ? "Сохраняем…" : `Загрузка · ${upload.progress}%`}</p>}
+        {upload.error && !upload.invalid && <button type="button" disabled={busy} onClick={() => void uploadQueue([upload])}
+          className="mr-4 min-h-11 scroll-mb-24 text-[var(--forest)] underline">Повторить</button>}
+        <button type="button" onClick={() => cancel(upload.key)} className="min-h-11 scroll-mb-24 text-[var(--muted)] underline">{upload.error ? "Убрать" : "Отменить"}</button>
+      </li>)}</ul>}
+    {message && <p role="status" className="mt-2 break-all text-xs text-[var(--muted)]">{message}</p>}
+    {loading ? <p className="mt-2 text-xs text-[var(--muted)]">Загружаем файлы…</p> : attachments.length > 0 ?
+      <ul className="mt-2 grid min-w-0 gap-2">{attachments.map(attachment =>
+        <li key={attachment.id} className="min-w-0 rounded-xl bg-[var(--ivory)] px-3 py-1 text-sm">
+          <a href={`/api/couples/trips/attachments/${attachment.id}`} target="_blank" rel="noopener noreferrer"
+            onClick={event => {
+              if (attachment.contentType.startsWith("image/") && !event.ctrlKey && !event.metaKey) {
+                event.preventDefault();
+                setPreview(attachment);
+              }
+            }}
+            className="flex min-h-11 scroll-mb-24 items-center gap-2 text-[var(--forest)] underline">
+            <svg aria-hidden="true" className="shrink-0 text-[var(--gold)]" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+              {attachment.contentType === "application/pdf" ? <path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6"/> :
+                <><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="2"/><path d="M4 18l5-5 3 3 4-5 5 6"/></>}
+            </svg>
+            <span className="min-w-0 break-all">{attachment.fileName}</span>
+          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-xs text-[var(--muted)]">{formatBytes(attachment.byteSize)}</span>
+            <a href={`/api/couples/trips/attachments/${attachment.id}?download=1`} download
+              className="inline-flex min-h-11 scroll-mb-24 items-center text-[var(--forest)] underline">Скачать</a>
+            <button type="button" onClick={() => void remove(attachment)} aria-label={`Удалить ${attachment.fileName}`}
+              className="size-11 scroll-mb-24 text-xl text-[var(--color-error)]">×</button>
+          </div>
+        </li>)}</ul> : <p className="mt-2 text-xs text-[var(--muted)]">Пока нет вложений.</p>}
+    {preview && <AppDialog title="Документ" description={preview.fileName} stickyHeader fullScreen onClose={() => setPreview(null)}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="mx-auto max-h-[60dvh] object-contain" src={`/api/couples/trips/attachments/${preview.id}`} alt={preview.fileName}/>
+      <a className="inline-flex min-h-11 items-center underline" href={`/api/couples/trips/attachments/${preview.id}?download=1`} download>Скачать</a>
+    </AppDialog>}
   </section>;
 }

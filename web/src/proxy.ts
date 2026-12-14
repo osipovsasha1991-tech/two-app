@@ -29,4 +29,6 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/:path*"] };
+// Proxy truncates multipart at 10 MiB. This exact route runs the staging
+// challenge itself before reading a bounded body. All other paths stay here.
+export const config = { matcher: ["/((?!api/couples/trips/bookings/[0-9a-fA-F-]{36}/attachments/?$).*)"] };

@@ -719,6 +719,109 @@ test("messaging: two independent clients, receipts, reconnect and personal archi
   }finally{await b.close();await outsider.close();}
 });
 
+test("booking documents: picker, private upload, retry and deletion", async ({ page, browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const owner = page.context();
+  const partner = await browser.newContext({ baseURL: appOrigin, ignoreHTTPSErrors: true });
+  const third = await browser.newContext({ baseURL: appOrigin, ignoreHTTPSErrors: true });
+  try {
+    await registerAndVerify(owner, "Мария");
+    await registerAndVerify(partner, "Иван");
+    await registerAndVerify(third, "Антон");
+    const space = await api(owner, "POST", "/api/couples/create", { name: "Озеро" }, 201);
+    const token = new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1);
+    await api(partner, "POST", "/api/couples/join", { token });
+    await api(third, "POST", "/api/couples/create", { name: "Горы" }, 201);
+    const trip = await api(owner, "POST", "/api/couples/trips", {
+      title: "Тест билетов", country: "Россия", cities: ["Москва"], startsOn: "2027-06-10",
+      endsOn: "2027-06-14", status: "planned", description: "",
+    }, 201);
+    const tripId = String(asRecord(trip.data.trip).id);
+    const booking = await api(owner, "POST", "/api/couples/trips/items", {
+      type: "booking", tripId, bookingType: "lodging", title: "Озёрный отель",
+      startsAt: "2027-06-10T12:00:00.000Z", endsAt: "2027-06-14T10:00:00.000Z",
+      address: "Тест", reference: "TWO", amount: "1000", currency: "RUB", url: "", status: "planned",
+    }, 201);
+    const path = "/api/couples/trips/bookings/" + asRecord(booking.data.item).id + "/attachments";
+    await page.goto(appOrigin + "/space?tab=collection");
+    await page.getByRole("button", { name: "Путешествия" }).click();
+    await page.getByRole("button", { name: /Тест билетов/ }).click();
+    const tab = page.getByRole("button", { name: "Бронирования", exact: true });
+    await tab.click();
+    const section = page.getByRole("region", { name: "Вложения бронирования" });
+    const add = section.getByRole("button", { name: "Добавить документ" });
+    const choose = async (files: {name:string;mimeType:string;buffer:Buffer}[]) => {
+      await expect(add).toBeEnabled();
+      await add.evaluate(el => el.scrollIntoView({ block:"center", behavior:"instant" }));
+      expect(await add.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 44 && r.height >= 44 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })).toBe(true);
+      const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+        testInfo.project.name === "chromium-desktop" ? add.click() : add.tap()]);
+      expect(picker.isMultiple()).toBe(true);
+      await picker.setFiles(files);
+    };
+    const pdf = { name:"ticket.pdf", mimeType:"application/pdf",
+      buffer:Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n") };
+    const image = sharp({create:{width:80,height:60,channels:3,background:"green"}});
+    const png = { name:"lake.png", mimeType:"image/png", buffer:await image.png().toBuffer() };
+    const link = (name:string) => section.getByRole("link",{name,exact:true});
+    await page.route("**"+path, route => route.abort(), {times:1});
+    await choose([pdf,png]);
+    await expect(link("lake.png")).toBeVisible({timeout:15000});
+    await section.getByRole("button",{name:"Повторить"}).click();
+    await expect(link(pdf.name)).toBeVisible();
+    await expect(link("lake.png")).toHaveCount(1);
+    await choose([
+      {name:"map.jpeg",mimeType:"image/jpeg",buffer:await image.jpeg().toBuffer()},
+      {name:"map.webp",mimeType:"image/webp",buffer:await image.webp().toBuffer()},
+      {name:"a.heic",mimeType:"image/heic",buffer:await readFile("tests/fixtures/heic/basic-8bit-srgb.heic")},
+      {name:"b.heif",mimeType:"image/heif",buffer:await readFile("tests/fixtures/heic/generic-mif1-brand.heif")},
+    ]);
+    for (const name of ["map.jpeg","map.webp","a.jpg","b.jpg"]) await expect(link(name)).toBeVisible({timeout:20000});
+    await page.reload();
+    await tab.click();
+    await expect(link("lake.png")).toBeVisible();
+    await expect(link(pdf.name)).toBeVisible();
+    await link("lake.png").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("img").evaluate((el:HTMLImageElement) => el.decode());
+    await closeDialogAndWaitForHistory(page, () => dialog.getByRole("button",{name:"Закрыть окно"}).click());
+    await expect(add).toBeEnabled();
+    const listed = (await api(partner,"GET",path)).data.attachments as JsonRecord[];
+    expect(listed).toHaveLength(6);
+    const src = "/api/couples/trips/attachments/"+listed.find(item => item.fileName===pdf.name)!.id;
+    const response = await partner.request.get(appOrigin+src+"?download=1");
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    expect(await response.body()).toEqual(pdf.buffer);
+    await api(third,"GET",src,undefined,404);
+    await api(third,"DELETE",src,undefined,404);
+    const post = (context:BrowserContext,file:typeof pdf) => context.request.post(appOrigin+path,{headers:{origin:appOrigin!},multipart:{file}});
+    expect((await post(third,pdf)).status()).toBe(404);
+    expect((await post(owner,{...png,buffer:pdf.buffer})).status()).toBe(415);
+    if(testInfo.project.name==="chromium-desktop"){
+      expect((await post(owner,{...pdf,buffer:Buffer.alloc(21*1024*1024)})).status()).toBe(413);
+      const large = Buffer.concat([pdf.buffer.subarray(0,-6),Buffer.alloc(11*1024*1024,32),Buffer.from("%%EOF\n")]);
+      expect((await post(owner,{...pdf,name:"large.pdf",buffer:large})).status()).toBe(201);
+    }
+    await choose([{...pdf,name:"unsafe.exe"}]);
+    await expect(section.getByRole("alert")).toContainText("Выберите PDF");
+    await section.getByRole("button",{name:"Убрать"}).click();
+    const remove = section.getByRole("button",{name:"Удалить ticket.pdf"});
+    page.once("dialog", d=>d.dismiss());
+    await remove.click();
+    await expect(link(pdf.name)).toBeVisible();
+    page.once("dialog", d=>d.accept());
+    await remove.click();
+    await expect(link(pdf.name)).toHaveCount(0);
+    await api(partner,"GET",src,undefined,404);
+    await page.getByRole("button",{name:"← Все путешествия"}).click();
+    await expect(page.getByRole("button",{name:/Тест билетов/})).toBeVisible();
+  } finally { await partner.close(); await third.close(); }
+});
+
 test("rich messaging: encrypted media, revisions and archive", async ({page,browser},testInfo)=>{
   test.setTimeout(120000);
   const a=page.context();
