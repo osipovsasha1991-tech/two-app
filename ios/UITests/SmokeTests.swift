@@ -66,6 +66,8 @@ final class SmokeTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(control.isHittable, "Control not reachable: \(key)", file: file, line: line)
+        let frame = control.frame
+        print("TWO_TARGET \(key) w=\(frame.width) h=\(frame.height)")
         control.tap()
     }
 
@@ -78,6 +80,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(environment.label, "Демо")
         XCTAssertEqual(environment.value as? String, "Светлая")
         XCTAssertTrue(app.tabBars.buttons["Главная"].isHittable)
+        let tab = app.tabBars.buttons["Главная"].frame
+        print("TWO_TARGET tab.home w=\(tab.width) h=\(tab.height)")
     }
 
     @MainActor private func back(_ app: XCUIApplication) {
