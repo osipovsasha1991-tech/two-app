@@ -9,7 +9,9 @@ export const WORKER_TIMEOUT_MS = 45_000;
 export const NEXT_STARTUP_TIMEOUT_MS = 90_000;
 export const SHUTDOWN_GRACE_MS = 10_000;
 const MAX_WORKER_RESPONSE_BYTES = 4096;
-const VALID_WORKER_FAILURES = new Set(["http", "invalid_response", "network", "timeout", "internal"]);
+export const CLEANUP_INTERVAL_MS = 300_000;
+export const CLEANUP_TIMEOUT_MS = 120_000;
+const VALID_WORKER_FAILURES = new Set(["http", "invalid_response", "network", "timeout", "internal", "busy", "retrying"]);
 
 function safePort(value) {
   const raw = value || "3000";
@@ -33,7 +35,17 @@ export function validateProductionSchedulerConfig(env, nodeVersion = process.ver
   if (!parseNotificationSubscriptionSecret(env.NOTIFICATION_SUBSCRIPTION_SECRET) || !isValidVapidConfig(env)) {
     throw new Error("Notification delivery configuration is incomplete.");
   }
-  return { port, secret };
+  const flag = env.TWO_STORAGE_CLEANUP_ENABLED;
+  if (flag === undefined || flag === "0") return { port, secret };
+  const cleanupSecret = env.STORAGE_CLEANUP_SECRET;
+  if (flag !== "1" || !validCleanupSecret(cleanupSecret) || cleanupSecret === secret) {
+    return { port, secret, cleanupInvalid: true };
+  }
+  return { port, secret, cleanupSecret };
+}
+
+function validCleanupSecret(value) {
+  return typeof value === "string" && /^[!-~]{32,512}$/u.test(value);
 }
 
 function boundedStatus(status) {
@@ -63,13 +75,23 @@ async function readBoundedResponseBody(response) {
 }
 
 /** Calls only the local, bearer-protected endpoint. Raw response/error data is discarded. */
-export function createNotificationWorkerRequest({ port, secret, fetchImpl = fetch, timeoutMs = WORKER_TIMEOUT_MS }) {
+export function createNotificationWorkerRequest(options) {
+  return workerRequest(options, false);
+}
+
+export function createStorageCleanupRequest(options) {
+  if (!validCleanupSecret(options.secret)) throw Error("Invalid cleanup configuration.");
+  return workerRequest(options, true);
+}
+
+function workerRequest(options, cleanup) {
+  const { port, secret, fetchImpl = fetch, timeoutMs = cleanup ? CLEANUP_TIMEOUT_MS : WORKER_TIMEOUT_MS } = options;
   if (!safePort(String(port)) || typeof secret !== "string" || Buffer.byteLength(secret, "utf8") < 32
       || typeof fetchImpl !== "function" || !Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error("Notification worker request configuration is invalid.");
   }
 
-  return async function requestNotificationWorker(parentSignal) {
+  return async function requestWorker(parentSignal) {
     const controller = new AbortController();
     let timedOut = false;
     const abortFromParent = () => controller.abort();
@@ -77,7 +99,9 @@ export function createNotificationWorkerRequest({ port, secret, fetchImpl = fetc
     const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     timeout.unref?.();
     try {
-      const response = await fetchImpl(`http://127.0.0.1:${port}/api/internal/notification-delivery`, {
+      const url = cleanup ? localUrl(port, "/api/internal/storage-cleanup")
+        : `http://127.0.0.1:${port}/api/internal/notification-delivery`;
+      const response = await fetchImpl(url, {
         method: "POST",
         headers: { authorization: `Bearer ${secret}` },
         cache: "no-store",
@@ -92,6 +116,15 @@ export function createNotificationWorkerRequest({ port, secret, fetchImpl = fetc
       let payload;
       try { payload = JSON.parse(body); }
       catch { return { ok: false, category: "invalid_response", status: boundedStatus(response.status) }; }
+      if (cleanup) {
+        const status = boundedStatus(response.status);
+        if (status !== 200) return { ok: false, category: status === 409 ? "busy" : "http", status };
+        const count = (n) => Number.isInteger(n) && n >= 0 && n <= 20;
+        if (payload?.success !== true || !count(payload.deleted) || !count(payload.retrying)
+            || payload.deleted + payload.retrying > 20) return { ok: false, category: "invalid_response", status };
+        if (payload.retrying) return { ok: false, category: "retrying", status };
+        return { ok: true, status };
+      }
       if (response.status === 200 && payload?.ok === true) return { ok: true, status: 200 };
       return { ok: false, category: "http", status: boundedStatus(response.status) };
     } catch {
@@ -227,13 +260,13 @@ async function waitForHealth(port, childExited, fetchImpl = fetch, shutdownSigna
   return false;
 }
 
-function safeLogWorkerResult(result, logger = console) {
+function safeLogWorkerResult(result, logger, name) {
   if (result.ok) {
-    logger.info("[notification-scheduler] tick result=PASS status=200");
+    logger.info(`[${name}] tick result=PASS status=200`);
     return;
   }
   const status = result.status ? ` status=${result.status}` : "";
-  logger.warn(`[notification-scheduler] tick result=FAIL category=${result.category}${status}`);
+  logger.warn(`[${name}] tick result=FAIL category=${result.category}${status}`);
 }
 
 function nextCliPath() {
@@ -251,7 +284,8 @@ export async function runProductionSupervisor(config, {
 } = {}) {
   let stopping = false;
   let currentChild = null;
-  let currentScheduler = null;
+  let schedulers = [];
+  const stopSchedulers = () => Promise.all(schedulers.map(worker => worker.stop()));
   let shutdownPromise = null;
   const shutdownController = new AbortController();
 
@@ -260,7 +294,7 @@ export async function runProductionSupervisor(config, {
     stopping = true;
     shutdownController.abort();
     logger.info(`[notification-supervisor] received ${signal}; stopping scheduler and Next.js.`);
-    const schedulerStopped = currentScheduler?.stop() ?? Promise.resolve();
+    const schedulerStopped = stopSchedulers();
     shutdownPromise = (async () => {
       if (currentChild) await stopChildGracefully(currentChild, { wait: delayImpl });
       await Promise.race([schedulerStopped, delayImpl(5000)]);
@@ -278,6 +312,7 @@ export async function runProductionSupervisor(config, {
   let healthyAt = 0;
   try {
     logger.info("[notification-supervisor] configuration accepted; credentials suppressed.");
+    if (config.cleanupInvalid) logger.warn("[storage-cleanup-scheduler] disabled category=configuration");
     while (!stopping) {
       let child;
       try {
@@ -302,22 +337,26 @@ export async function runProductionSupervisor(config, {
       if (ready) {
         healthyAt = Date.now();
         logger.info("[notification-supervisor] Next.js health check passed.");
-        currentScheduler = createNonOverlappingScheduler({
+        schedulers = [createNonOverlappingScheduler({
           runOnce: createNotificationWorkerRequest({ port: config.port, secret: config.secret, fetchImpl }),
-          onResult: (result) => safeLogWorkerResult(result, logger),
-        });
-        currentScheduler.start();
+          onResult: (result) => safeLogWorkerResult(result, logger, "notification-scheduler"),
+        })];
+        if (config.cleanupSecret) {
+          schedulers.push(createNonOverlappingScheduler({
+            intervalMs: CLEANUP_INTERVAL_MS,
+            runOnce: createStorageCleanupRequest({ port: config.port, secret: config.cleanupSecret, fetchImpl }),
+            onResult: (result) => safeLogWorkerResult(result, logger, "storage-cleanup-scheduler"),
+          }));
+        }
+        for (const worker of schedulers) worker.start();
       } else {
         logger.error("[notification-supervisor] Next.js did not become healthy; restarting it.");
         await stopChildGracefully(child, { wait: delayImpl });
       }
 
       const result = await exited;
-      if (currentScheduler) {
-        const scheduler = currentScheduler;
-        currentScheduler = null;
-        await Promise.race([scheduler.stop(), delayImpl(5000)]);
-      }
+      if (schedulers.length) await Promise.race([stopSchedulers(), delayImpl(5000)]);
+      schedulers = [];
       currentChild = null;
       if (stopping) break;
       if (healthyAt && Date.now() - healthyAt >= 60_000) restartDelay = 1000;
@@ -333,7 +372,7 @@ export async function runProductionSupervisor(config, {
     signalSource.removeListener("SIGINT", onSigint);
     if (shutdownPromise) await shutdownPromise;
     else {
-      if (currentScheduler) await Promise.race([currentScheduler.stop(), delayImpl(5000)]);
+      if (schedulers.length) await Promise.race([stopSchedulers(), delayImpl(5000)]);
       if (currentChild) await stopChildGracefully(currentChild, { wait: delayImpl });
     }
   }

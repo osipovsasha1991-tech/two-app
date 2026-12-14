@@ -198,7 +198,7 @@ export async function deleteStoredImage(key: string): Promise<void> {
   const s3 = getClient();
   if (!config || !s3) throw new Error("Object storage is not configured.");
   if (!assertAllowedStagingObjectKey(key)) throw new Error("Object key is outside an allowed private storage prefix.");
-  await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+  await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }), { abortSignal: AbortSignal.timeout(20_000) });
 }
 
 export async function putPrivateTripAttachment(key: string, body: Buffer, contentType: string): Promise<void> {

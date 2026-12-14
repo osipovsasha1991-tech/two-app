@@ -41,6 +41,7 @@ export async function POST(request: Request) {
   if (!await emptyBody(request)) return NextResponse.json({ error: "Тело запроса не поддерживается." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   try {
     const result = await processObjectDeletionQueue(10);
+    if (result.busy) return NextResponse.json({ success: false }, { status: 409, headers: { "Cache-Control": "no-store" } });
     if (result.unavailable) return NextResponse.json({ error: "Хранилище недоступно." }, { status: 503, headers: { "Cache-Control": "no-store" } });
     return NextResponse.json({ success: true, deleted: result.deleted, retrying: result.failed }, { headers: { "Cache-Control": "no-store" } });
   } catch {

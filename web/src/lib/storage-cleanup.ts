@@ -21,30 +21,11 @@ export async function enqueueObjectDeletions(client: PoolClient, keys: string[],
 }
 
 export async function processObjectDeletionQueue(limit = 10) {
-  if (!objectStorage.isConfigured()) return { deleted: 0, failed: 0, unavailable: true };
-  const client = await db.connect();
-  const result = await processObjectDeletionBatch(client, objectStorage, limit);
-  if(process.env.TWO_MESSAGING_ENABLED==="1"){
-    const worker=await db.connect();
-    try{
-      await worker.query("BEGIN");
-      await worker.query("SELECT set_config('app.storage_worker','1',true)");
-      const {rows}=await worker.query("SELECT id FROM messaging.files WHERE expires<=now() ORDER BY expires LIMIT $1 FOR UPDATE SKIP LOCKED",[Math.min(limit,10)]);
-      for(const row of rows){
-        try{
-          await chatObject(row.id,true,null);
-          await chatObject(row.id,false,null);
-        }catch{
-          await worker.query("UPDATE messaging.files SET attempts=attempts+1,expires=now()+interval '30 seconds'*power(2,least(attempts,7)) WHERE id=$1",[row.id]);
-          result.failed++;
-          continue;
-        }
-        await worker.query("DELETE FROM messaging.files WHERE id=$1",[row.id]);
-        result.deleted++;
-      }
-      await worker.query("COMMIT");
-    }catch(error){await worker.query("ROLLBACK");throw error;}
-    finally{worker.release();}
-  }
-  return { ...result, unavailable: false };
+  if (!objectStorage.isConfigured()) return { deleted: 0, failed: 0, unavailable: true, busy: false };
+  const deleteChatFile = process.env.TWO_MESSAGING_ENABLED === "1" ? async (id: string) => {
+    await chatObject(id, true, null);
+    await chatObject(id, false, null);
+  } : undefined;
+  const result = await processObjectDeletionBatch(await db.connect(), objectStorage, limit, deleteChatFile);
+  return { ...result, unavailable: false, busy: "busy" in result && result.busy };
 }

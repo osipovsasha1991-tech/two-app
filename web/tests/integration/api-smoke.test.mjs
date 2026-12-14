@@ -1,6 +1,8 @@
+import { Client } from "pg";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LOCAL_INTEGRATION_APP_URL, LOCAL_INTEGRATION_CONFIRMATION } from "../../src/lib/local-integration-config-core.mjs";
+import { assertLocalIntegrationTestTarget, LOCAL_INTEGRATION_APP_URL, LOCAL_INTEGRATION_CONFIRMATION } from "../../src/lib/local-integration-config-core.mjs";
 
 const enabled = process.env.TWO_ENABLE_API_SMOKE_TESTS === "1";
 
@@ -41,6 +43,18 @@ test("API smoke: auth, couple and photo endpoints enforce origin and session bou
     const headers = { Authorization: "Bearer " + process.env.STORAGE_CLEANUP_SECRET };
     assert.equal((await fetch(url, { method: "POST" })).status, 401);
     assert.equal((await fetch(url, { method: "POST", headers, body: "{}" })).status, 400);
+    assert.equal((await fetch(url, {method:"POST",headers:{Authorization:"Bearer wrong"}})).status,401);
+    const env = process.env;
+    const client = new Client({...assertLocalIntegrationTestTarget(env),user:env.TWO_TEST_DB_RUNTIME_USER,
+      password:env.TWO_TEST_DB_RUNTIME_PASSWORD,ssl:{ca:await readFile(env.TWO_TEST_DB_CA_FILE),rejectUnauthorized:true}});
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(341,300)");
+      const blocked = await Promise.all([1,2].map(()=>fetch(url,{method:"POST",headers})));
+      assert.deepEqual(blocked.map(r=>r.status),[409,409]);
+      await client.query("ROLLBACK");
+    } finally { await client.end(); }
     const cleanup = await fetch(url, { method: "POST", headers });
     assert.equal(cleanup.status, 200);
     assert.equal((await cleanup.json()).success, true);

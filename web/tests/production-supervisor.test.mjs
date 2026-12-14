@@ -6,6 +6,7 @@ import { createSingleFlight } from "../src/lib/single-flight-core.mjs";
 import {
   createNonOverlappingScheduler,
   createNotificationWorkerRequest,
+  createStorageCleanupRequest, CLEANUP_INTERVAL_MS, CLEANUP_TIMEOUT_MS,
   stopChildGracefully,
   validateProductionSchedulerConfig,
   runProductionSupervisor,
@@ -284,4 +285,110 @@ test("production startup is isolated from build, development and maintenance com
   assert.match(endpoint, /createSingleFlight\(runNotificationWorker\)/u);
   assert.match(endpoint, /status: 409/u);
   assert.doesNotMatch(pkg.scripts.build + pkg.scripts.dev + pkg.scripts.maintenance, /production-supervisor/u);
+});
+
+test("cleanup is opt-in and configuration errors isolate only the cleanup worker", () => {
+  const config = (flag, secret) => validateProductionSchedulerConfig(validEnv({
+    TWO_STORAGE_CLEANUP_ENABLED: flag, STORAGE_CLEANUP_SECRET: secret,
+  }));
+  for (const flag of [undefined, "0"]) assert.equal(config(flag).cleanupSecret, undefined);
+  for (const key of [undefined, "short", workerSecret, " ".repeat(40), "x".repeat(513)]) {
+    assert.equal(config("1", key).cleanupInvalid, true);
+    assert.equal(config("1", key).secret, workerSecret);
+  }
+  assert.equal(config("true", cleanupSecret).cleanupInvalid, true);
+  assert.equal(config("1", cleanupSecret).cleanupSecret, cleanupSecret);
+});
+
+const cleanupSecret = "synthetic-cleanup-worker-for-unit-tests";
+test("cleanup uses the local no-body POST and validates the cleanup contract, not just 200", async () => {
+  const payload = {success:true,deleted:1,retrying:0};
+  let observed;
+  for (const [status, body, category] of [
+    [200, payload, undefined], [401, {}, "http"], [409, {}, "busy"], [503, {}, "http"],
+    [200, {...payload,retrying:1}, "retrying"], [200, {ok:true}, "invalid_response"],
+    [200, {...payload,success:false}, "invalid_response"], [200, {...payload,deleted:-1}, "invalid_response"],
+    [200, {...payload,deleted:21}, "invalid_response"], [200, {...payload,retrying:"0"}, "invalid_response"],
+    [200, {...payload,data:"x".repeat(4096)}, "invalid_response"], [200,"{","invalid_response"],
+  ]) {
+    const result = await createStorageCleanupRequest({port:3000, secret:cleanupSecret, fetchImpl:async(url,options)=>{
+      observed={url,options};
+      return new Response(typeof body==="string"?body:JSON.stringify(body),{status});
+    }})();
+    assert.equal(result.ok, !category);
+    assert.equal(result.category,category);
+    assert.equal(observed.url,"http://127.0.0.1:3000/api/internal/storage-cleanup");
+    assert.equal(observed.options.method,"POST");
+    assert.equal(observed.options.headers.authorization,"Bearer "+cleanupSecret);
+    assert.equal(observed.options.body,undefined);
+    assert.equal(observed.options.redirect,"error");
+  }
+});
+
+test("cleanup timeout and network failure recover on independent 300s ticks without overlap", async () => {
+  assert.equal(CLEANUP_INTERVAL_MS,300000);
+  assert.equal(CLEANUP_TIMEOUT_MS,120000);
+  const timers=[], results=[];
+  let calls=0;
+  const worker=createNonOverlappingScheduler({
+    runOnce:createStorageCleanupRequest({port:3000,secret:cleanupSecret,timeoutMs:5,fetchImpl:async(_,opts)=>{
+      calls++;
+      if(calls===1) return new Promise((_,reject)=>opts.signal.addEventListener("abort",()=>reject(Error(cleanupSecret))));
+      if(calls===2) throw Error(cleanupSecret);
+      return Response.json({success:true,deleted:0,retrying:0});
+    }}),
+    now:()=>0, intervalMs:CLEANUP_INTERVAL_MS,
+    schedule:(fn,ms)=>{timers.push({fn,ms});return 1;},cancel:()=>{},
+    onResult:r=>results.push(r),
+  });
+  assert.equal(worker.start(),true);
+  assert.equal(worker.start(),false);
+  await new Promise(resolve=>setTimeout(resolve,25));
+  for(let i=0;i<2;i++){
+    const timer=timers.shift();
+    assert.equal(timer.ms,300000);
+    timer.fn();
+    await flushMicrotasks();
+  }
+  await worker.stop();
+  assert.deepEqual(results.map(r=>r.category??"ok"),["timeout","network","ok"]);
+  assert.ok(!JSON.stringify(results).includes(cleanupSecret));
+});
+
+for(const signal of ["SIGINT","SIGTERM"]) test("both workers follow health, crash, restart and "+signal,async()=>{
+  const events=new EventEmitter(), logs=[], requests=[], children=[], ready=[];
+  const log=line=>logs.push(line);
+  const running=runProductionSupervisor({port:3000,secret:workerSecret,cleanupSecret},{
+    signalSource:events,logger:{info:log,warn:log,error:log}, delayImpl:async()=>{},
+    spawnImpl:()=>{
+      const child=new EventEmitter();
+      child.kill=()=>{child.emit("exit",0,"SIGTERM");return true;};
+      children.push(child);
+      return child;
+    },
+    waitForHealthImpl:()=>new Promise(resolve=>ready.push(resolve)),
+    fetchImpl:async(url,opts)=>{
+      requests.push({url,signal:opts.signal});
+      if(url.endsWith("notification-delivery"))return Response.json({ok:true});
+      if(children.length===1)return Response.json({success:true,deleted:0,retrying:1,details:cleanupSecret});
+      return new Promise((_,reject)=>opts.signal.addEventListener("abort",()=>reject(Error(cleanupSecret))));
+    },
+  });
+  assert.equal(requests.length,0);
+  ready.shift()(true);
+  await flushMicrotasks();
+  assert.equal(requests.length,2);
+  children[0].emit("exit",1,null);
+  await flushMicrotasks();
+  assert.equal(requests.length,2);
+  ready.shift()(true);
+  await flushMicrotasks();
+  assert.equal(requests.length,4);
+  events.emit(signal);
+  await running;
+  assert.ok(requests.at(-1).signal.aborted);
+  assert.equal(logs.filter(line=>line.includes("[notification-scheduler] tick result=PASS")).length,2);
+  assert.ok(logs.some(line=>line.includes("[storage-cleanup-scheduler] tick result=FAIL category=retrying")));
+  assert.ok(!logs.join("").includes(cleanupSecret));
+  assert.ok(!logs.join("").includes(workerSecret));
 });

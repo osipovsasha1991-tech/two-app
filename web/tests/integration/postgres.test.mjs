@@ -1,3 +1,4 @@
+import { exerciseLocalCleanup } from "./local-cleanup.mjs";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
@@ -587,6 +588,9 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     const secondAttempt = await processObjectDeletionBatch(retryWorker, { async deleteStoredImage() {} }, 1);
     assert.deepEqual(secondAttempt, { deleted: 1, failed: 0 });
 
+    const checkArchive = process.env.TWO_ENABLE_LOCAL_S3_INTEGRATION_TESTS === "1"
+      ? await exerciseLocalCleanup(runtimePool, fixtureUsers[0], firstCoupleId, chatId, setContext)
+      : undefined;
     const leave = await runtimePool.connect();
     try {
       await leave.query("BEGIN");
@@ -598,6 +602,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await leave.query("COMMIT");
       firstCoupleOwnerIndex = partnerIndex;
     } finally { leave.release(); }
+    await checkArchive?.();
     const transferredAccess = await runtimePool.connect();
     try {
       await transferredAccess.query("BEGIN");
