@@ -28,10 +28,11 @@ actor MockServer: Transport {
     private let event = "0b4b12b1-e0f3-490c-ac72-739198c24a34"
 
     init(offline: Bool = false, paired: Bool = true, image: Data? = nil, slowHome: Bool = false,
-         postcards: [Data] = [], populated: Bool = false) {
+         postcards: [Data] = [], populated: Bool = false, owner: Bool = true) {
         self.slowHome = slowHome
         self.offline = offline
         self.paired = paired
+        if !owner { couple["role"] = "member" }
         demoImage = image
         let date = Dates.instant(Dates.calendar().date(bySettingHour: 20, minute: 30, second: 0, of: Date()) ?? Date())
         tables["events"] = [["id":.s(event), "title":"Ужин на набережной", "occurrenceStart":.s(date),
@@ -58,20 +59,27 @@ actor MockServer: Transport {
             tables["albums"]?[0]["coverUrl"] = .s("/api/couples/photos/" + photo + "?variant=thumbnail")
         }
         let titles = ["Горы в дымке", "Тёплый вечер", "Белый парус", "Зелёные холмы", "Сумерки"]
-        for (i, data) in postcards.prefix(titles.count).enumerated() {
-            let id = "13396836-bfe3-4767-aa44-8dcdb644906\(i)"
+        for (i, data) in postcards.enumerated() {
+            let id = String(format: "13396836-bfe3-4767-aa44-8dcdb6449%03d",i)
             let path = "/api/couples/photos/" + id
             images[id] = MediaFile(bytes: data, type: "image/jpeg")
             if i == 0 { couple["coverPhotoUrl"] = .s(path) }
             let shared = i != 4
             let item: Fields = ["id":.s(id), "url":.s(path), "thumbnailUrl":.s(path + "?variant=thumbnail"),
-                                "caption":.s(titles[i]), "albumIds": shared ? .list([.s(album)]) : .list([]),
+                                "caption":.s(i < titles.count ? titles[i] : "Открытка \(i + 2)"), "albumIds": shared ? .list([.s(album)]) : .list([]),
                                 "visibility":shared ? "shared" : "private", "isFavorite":.flag(i == 2),
-                                "isMine":.flag(true), "takenAt":.s("2025-07-2\(8 - i)T08:00:00.000Z")]
+                                "isMine":.flag(true), "takenAt":.s(String(format:"2025-07-%02dT08:00:00.000Z",max(1,29 - i)))]
             tables["photos", default: []].append(item)
         }
-        tables["albums"]?[0]["photoCount"] = .number(Double(1 + min(postcards.count, 4)))
+        tables["albums"]?[0]["photoCount"] = .number(Double(1 + postcards.count - (postcards.count > 4 ? 1 : 0)))
         if populated {
+            let recipe: Fields = ["id":"pie","kind":"collection","collectionCategory":"recipe","title":"Сливовый пирог",
+                                  "details":.object(["servings":.number(4),"prepMinutes":.number(45),"favorite":.flag(true),
+                                       "ingredients":.list([.object(["name":"Сливы","quantity":"400","unit":"г"]),
+                                                            .object(["name":"Мука","quantity":"160","unit":"г"]),
+                                                            .object(["name":"Яйца","quantity":"2","unit":"шт"])]),
+                                       "steps":.list(["Взбейте яйца и вмешайте муку.","Разложите сливы и испеките пирог."])])]
+            tables["entries", default: []].append(recipe)
             let today = Value.s(Dates.day(Date()))
             tables["expense"] = [
                 ["id":"a","title":"Обед","paidBy":"me","paidOn":today,"category":"Кафе","currency":"RUB","amount":"2200"],
@@ -82,7 +90,8 @@ actor MockServer: Transport {
                                  "location":"Сочи","tripDate":.s(Dates.day(Date())),"completed":.flag(false)]]
         tables["packing"] = [["id":"bag","tripId":.s(journey),"title":"Купальник","ready":.flag(true)],
                              ["id":"bag2","tripId":.s(journey),"title":"Книга","ready":.flag(false)]]
-        tables["task"] = [["id":"check","tripId":.s(journey),"title":"Подтвердить бронь","completed":.flag(false)]]
+        tables["task"] = [["id":"check","tripId":.s(journey),"title":"Подтвердить бронь","completed":.flag(false)],
+                          ["id":"extra","title":"Продлить страховку","completed":.flag(false)]]
         tables["items"] = [["id":"gift", "title":"Билеты в театр", "category":"other", "priority":.number(2),
                              "visibility":"partner", "isMine":.flag(false), "status":"want"]]
         tables["preferences"] = [["id":"choice", "categoryKey":"other", "categoryLabel":"Люблю", "answer":"Полевые цветы",
@@ -99,7 +108,7 @@ actor MockServer: Transport {
             let id = UUID().uuidString.lowercased()
             let path = "/api/couples/photos/" + id
             tables["photos", default: []].append(["id":.s(id),"url":.s(path),"thumbnailUrl":.s(path + "?variant=thumbnail"),
-                "caption":.s("Кадр \(index + 1)"),"albumIds":.list([.s(album)]),"visibility":index.isMultiple(of: 3) ? "private" : "shared",
+                "caption":.s("Кадр \(index + 1)"),"albumIds":index.isMultiple(of: 3) ? .list([]) : .list([.s(album)]),"visibility":index.isMultiple(of: 3) ? "private" : "shared",
                 "isFavorite":.flag(index.isMultiple(of: 7)),"isMine":.flag(true)])
         }
     }
@@ -111,8 +120,9 @@ actor MockServer: Transport {
     private func list(_ table: String) -> Value { .list(tables[table, default: []].map(Value.object)) }
 
     private func read(_ r: Resource, params: [String: String]) throws -> Reply {
-        let people: [Value] = [.object(["user_id":"me", "display_name":profile["displayName"] ?? "Анна", "role":"owner"]),
-                               .object(["user_id":"partner", "display_name":"Миша", "role":"member"])]
+        let owner = couple["role"] == "owner"
+        let people: [Value] = [.object(["user_id":"me", "display_name":profile["displayName"] ?? "Анна", "role":owner ? "owner" : "member"]),
+                               .object(["user_id":"partner", "display_name":"Миша", "role":owner ? "member" : "owner"])]
         if !paired && r.rawValue.hasPrefix("couples/") && r != .mine { return try answer([:], 403) }
         switch r {
         case .me: return try answer(["user":.object(["id":"me","email":"anna@example.invalid","display_name":"Анна"])])
@@ -185,6 +195,7 @@ actor MockServer: Transport {
         let action = body["action"]?.text
         if path.hasPrefix("/api/couples/photos/") || (path == Resource.avatar.path || path == Resource.wishImage.path) && method == "GET" {
             guard signedIn else { return try answer([:], 401) }
+            if path.hasPrefix("/api/couples/photos/") && !paired { return try answer([:], 403) }
             if let file = images[params["itemId"] ?? url.lastPathComponent] { return Reply(status: 200, data: file.bytes, type: file.type) }
             if let demoImage { return Reply(status: 200, data: demoImage, type: "image/jpeg") }
             return try answer([:], 404)
@@ -205,6 +216,8 @@ actor MockServer: Transport {
         }
         if r.anonymous { return try answer(["success":.flag(true)]) }
         guard signedIn && request.value(forHTTPHeaderField: "Cookie") != nil else { return try answer([:], 401) }
+        if (r == .invite || (r == .mine && method != "GET")) && couple["role"] != "owner" { return try answer([:], 403) }
+        if !paired && r.rawValue.hasPrefix("couples/") && ![Resource.mine, .join, .create].contains(r) { return try answer([:], 403) }
         if r == .home && slowHome {
             slowHome = false
             try await Task.sleep(nanoseconds: 9_000_000_000)
@@ -249,6 +262,20 @@ actor MockServer: Transport {
             var table = names[r]
             if r == .finance { table = body["kind"]?.text ?? params["kind"] }
             if r == .tripItems { table = body["type"]?.text ?? params["type"] }
+            if r == .tripItems && table == "task" {
+                if let task = body["taskId"] {
+                    guard let i = tables["task"]?.firstIndex(where: { $0["id"] == task && $0["tripId"] == nil }),
+                          let trip = body["tripId"] else { return try answer([:],404) }
+                    tables["task"]?[i]["tripId"] = trip
+                    return try answer(["success":.flag(true)])
+                }
+                if method == "DELETE" {
+                    guard let i = tables["task"]?.firstIndex(where: { $0["id"]?.text == id && $0["tripId"]?.text == params["tripId"] })
+                    else { return try answer([:],404) }
+                    tables["task"]?[i]["tripId"] = nil
+                    return try answer(["success":.flag(true)])
+                }
+            }
             if action == "child" || params["type"] == "child" { table = "children" }
             guard let table else { throw Failure.unavailable }
             if r == .events {
@@ -259,6 +286,9 @@ actor MockServer: Transport {
                 body["canEdit"] = .flag(true)
             }
             if r == .entries {
+                if body["createCalendarEvent"] == .flag(true) {
+                    throw Failure.input("Одновременное создание записи и события требует подключения к серверу.")
+                }
                 let details = body["details"]?.fields
                 if let list = details?["shoppingListId"] { body["shoppingListId"] = list }
                 if let list = details?["taskListId"] { body["taskListId"] = list }

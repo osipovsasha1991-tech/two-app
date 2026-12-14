@@ -78,6 +78,19 @@ enum Dates {
     }
 }
 
+enum CalendarCategory {
+    static let choices = [
+        ("relationship", "Отношения"), ("date", "Свидание"), ("birthday", "День рождения"),
+        ("holiday", "Праздник"), ("trip", "Путешествие"), ("family", "Семья"),
+        ("task", "Дела"), ("shopping", "Покупки"), ("other", "Другое")
+    ]
+    static func label(_ key: String?) -> String {
+        if key == "travel" { return "Путешествие" }
+        if key == "plan" { return "Планы" }
+        return choices.first { $0.0 == key }?.1 ?? "Событие"
+    }
+}
+
 extension Event {
     func deletionQuery(scope: String) throws -> [String: String] {
         guard editable else { throw Failure.blocked }
@@ -92,6 +105,7 @@ struct MonthIndex {
     let days: [Date]
     let offset: Int
     let events: [Date: [Event]]
+    let ordered: [Event]
 
     init(day: Date, items: [Event]) {
         let c = Dates.calendar()
@@ -100,6 +114,7 @@ struct MonthIndex {
         days = (0..<31).compactMap { c.date(byAdding: .day, value: $0, to: range.start) }.filter { $0 < range.end }
         var result = [Date: [Event]]()
         let sorted = items.compactMap { item in item.start.map { ($0, item) } }.sorted { $0.0 < $1.0 }
+        ordered = sorted.map { $0.1 }
         for (start, event) in sorted {
             guard let end = event.end else { continue }
             var date = max(c.startOfDay(for: start), range.start)

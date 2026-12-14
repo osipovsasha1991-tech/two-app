@@ -172,6 +172,56 @@ struct Entry: Decodable, Identifiable {
     let shoppingListId, taskListId, shoppingListName, taskListName, updatedAt: String?
     let details: Fields?
 }
+
+extension Entry {
+    func matches(_ text: String, favoritesOnly: Bool) -> Bool {
+        if favoritesOnly && details?["favorite"] != .flag(true) { return false }
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return true }
+        func contains(_ value: Value) -> Bool {
+            switch value {
+            case .list(let values): return values.contains(where: contains)
+            case .object(let fields): return fields.values.contains(where: contains)
+            default: return value.text.localizedCaseInsensitiveContains(query)
+            }
+        }
+        let labels = [title, description, url, shoppingListName, taskListName].compactMap { $0 }
+        return labels.contains { $0.localizedCaseInsensitiveContains(query) } ||
+            (details?.values.contains(where: contains) ?? false)
+    }
+}
+
+struct RecipeIngredient: Identifiable {
+    let id = UUID()
+    var name: String
+    var quantity: String
+    var unit: String
+
+    init(_ raw: Value = .null) {
+        let fields = raw.fields
+        name = fields["name"]?.text ?? ""
+        quantity = fields["quantity"]?.text ?? ""
+        unit = fields["unit"]?.text ?? ""
+    }
+
+    var value: Value { .object(["name":.s(name), "quantity":.s(quantity), "unit":.s(unit)]) }
+
+    func scaled(from base: Int, to portions: Int) -> String {
+        let decimal = quantity.replacingOccurrences(of: ",", with: ".")
+        guard base > 0, portions > 0, base != portions,
+              decimal.range(of: #"^\d{1,9}([.]\d{1,5})?$"#, options: .regularExpression) != nil,
+              let original = Decimal(string: decimal, locale: Locale(identifier: "en_US_POSIX")) else { return quantity }
+        let amount = original * Decimal(portions) / Decimal(base)
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 5
+        let formatted = formatter.string(from: NSDecimalNumber(decimal: amount))
+        if formatted == "0", amount > 0 { return "< 0,00001" }
+        return formatted ?? quantity
+    }
+}
+
 struct NamedLists: Decodable { let lists: [NamedList] }
 struct NamedList: Decodable, Identifiable { let id, name: String }
 struct PhotoPage: Decodable { let photos: [Photo]; let nextCursor: String? }
@@ -190,7 +240,18 @@ struct Photo: Decodable, Identifiable {
 struct AlbumList: Decodable { let albums: [Album] }
 struct Album: Decodable, Identifiable {
     let id, title, visibility: String
-    let description, startsOn, endsOn, coverUrl, tripId: String?
+    let description, startsOn, endsOn, coverUrl, tripId, tripTitle: String?
+    func matches(scope: String, search: String) -> Bool {
+        guard visibility == "shared" || (visibility == "private" && isMine) else { return false }
+        switch scope {
+        case "private": guard visibility == "private" else { return false }
+        case "shared": guard visibility == "shared", tripId == nil else { return false }
+        case "trips": guard tripId != nil else { return false }
+        default: break
+        }
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return q.isEmpty || [title, description, tripTitle].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(q) }
+    }
     let photoCount: Value?
     let isMine: Bool
 }
@@ -207,6 +268,7 @@ struct Trip: Decodable, Identifiable {
 }
 struct TripItem: Decodable, Identifiable {
     let id, title: String
+    let placeEntryId, calendarEventId: String?
     let tripId, tripDate, startsAt, endsAt, bookingType, address, reference, location, description, comment: String?
     let amount, quantity: Value?
     let category, currency, dueDate, completedAt, url, status, departure, arrival, assigneeId: String?

@@ -447,6 +447,35 @@ final class IntegrationTests: XCTestCase {
 }
 
 final class StageThreeTests: XCTestCase {
+    func testSearchNestedFieldsAndAdaptRecipeWithoutChangingSource() throws {
+        let item = try decode(Entry.self, """
+        {"id":"abc","kind":"collection","title":"Пирог","url":"https://example.invalid/pie",
+         "details":{"ingredients":[{"name":"Слива","quantity":"1,5","unit":"кг"}],"favorite":true}}
+        """)
+        XCTAssertTrue(item.matches(" слиВА ", favoritesOnly:true))
+        XCTAssertTrue(item.matches("pie", favoritesOnly:false))
+        XCTAssertFalse(item.matches("яблоко", favoritesOnly:false))
+        var ingredient = RecipeIngredient(try XCTUnwrap(item.details?["ingredients"]?.items.first))
+        XCTAssertEqual(ingredient.scaled(from:2,to:3), "2,25")
+        XCTAssertEqual(ingredient.quantity,"1,5")
+        ingredient.quantity = "по вкусу"
+        XCTAssertEqual(ingredient.scaled(from:2,to:3), "по вкусу")
+        ingredient.quantity = "1/2"
+        XCTAssertEqual(ingredient.scaled(from:2,to:3), "1/2")
+    }
+
+    func testAlbumVisibilityAndTripSearch() throws {
+        let albums = try decode([Album].self, """
+        [{"id":"a","title":"А","visibility":"shared","isMine":false,"tripId":"t","tripTitle":"Казань"},
+         {"id":"b","title":"Б","visibility":"private","isMine":false},
+         {"id":"c","title":"В","visibility":"private","isMine":true}]
+        """)
+        XCTAssertTrue(albums[0].matches(scope:"trips",search:"казань"))
+        XCTAssertFalse(albums[0].matches(scope:"shared",search:""))
+        XCTAssertFalse(albums[1].matches(scope:"",search:""))
+        XCTAssertTrue(albums[2].matches(scope:"private",search:""))
+    }
+
     func testSeriesAndExceptionDeletionContracts() throws {
         let event = try decode(Event.self, """
         {"id":"a","title":"Обед","canEdit":true,"occurrenceStart":"2026-03-20T08:00:00.000Z",
@@ -496,6 +525,78 @@ final class StageThreeTests: XCTestCase {
         _ = try await client.write(.login,body:Login(email:"example@example.invalid",password:UUID().uuidString),as:Acknowledged.self)
         _ = try await repo.attach()
         return repo
+    }
+
+    func testTripLinkAndUnlinkPreserveOriginalTask() async throws {
+        let repo = try await ready(MockServer())
+        let before: TripsList = try await repo.get(.trips)
+        let trip = try XCTUnwrap(before.trips.first)
+        let task = try XCTUnwrap(before.tasks?.first { $0.tripId == nil })
+        try await repo.change(.tripItems, fields:["type":"task","tripId":.s(trip.id),"taskId":.s(task.id)])
+        let linked: TripsList = try await repo.get(.trips)
+        XCTAssertEqual(linked.tasks?.first { $0.id == task.id }?.tripId, trip.id)
+        try await repo.change(.tripItems, .delete, query:["type":"task","tripId":trip.id,"id":task.id])
+        let unlinked: TripsList = try await repo.get(.trips)
+        let restored = try XCTUnwrap(unlinked.tasks?.first { $0.id == task.id })
+        XCTAssertNil(restored.tripId)
+        XCTAssertEqual(task.title, restored.title)
+    }
+
+    func testPartnerCannotManageOwnerAccessOrChangeCover() async throws {
+        let repo = try await ready(MockServer(owner: false))
+        let membership: Membership = try await repo.get(.mine)
+        let page: PhotoPage = try await repo.get(.photos)
+        XCTAssertFalse(membership.owner)
+        XCTAssertFalse(Permission.mayCover(try XCTUnwrap(page.photos.first), membership: membership))
+        for resource in [Resource.mine, .invite] {
+            do {
+                try await repo.change(resource, resource == .mine ? .patch : .post, fields: ["name":"Другое"])
+                XCTFail("Owner action allowed for partner")
+            } catch Failure.blocked {}
+        }
+        let after: Membership = try await repo.get(.mine)
+        XCTAssertEqual(after.couple?.name, membership.couple?.name)
+    }
+
+    func testListsTripsAndCollectionItemRoundTrips() async throws {
+        let repo = try await ready(MockServer())
+        for resource in [Resource.shopping, .tasks] {
+            try await repo.change(resource, fields:["name":"Новый"])
+            let lists: NamedLists = try await repo.get(resource)
+            let id = try XCTUnwrap(lists.lists.first?.id)
+            try await repo.change(resource, .patch, fields:["id":.s(id),"name":"Список"])
+            let edited: NamedLists = try await repo.get(resource)
+            XCTAssertEqual(edited.lists.first?.name,"Список")
+            try await repo.change(resource, .delete, query:["id":id])
+            let removed: NamedLists = try await repo.get(resource)
+            XCTAssertFalse(removed.lists.contains { $0.id == id })
+        }
+        try await repo.change(.trips, fields:["title":"В горы","country":"Россия","status":"planned"])
+        let trips: TripsList = try await repo.get(.trips)
+        let trip = try XCTUnwrap(trips.trips.first)
+        try await repo.change(.trips, .patch, fields:["id":.s(trip.id),"title":"Алтай"])
+        let updated: TripsList = try await repo.get(.trips)
+        XCTAssertEqual(updated.trips.first?.title,"Алтай")
+        try await repo.change(.trips, .delete, query:["id":trip.id])
+        let rest: TripsList = try await repo.get(.trips)
+        XCTAssertFalse(rest.trips.contains { $0.id == trip.id })
+        for module in [Module.recipe, .task, .shopping, .place, .link, .habit, .media, .date_idea, .note, .goal, .plan, .memory] {
+            var query = ["kind":module.kind]
+            var body: Fields = ["kind":.s(module.kind), "title":"Запись"]
+            if module.kind == "collection" {
+                query["category"] = module.category
+                body["collectionCategory"] = .s(module.category)
+            }
+            try await repo.change(.entries, fields:body)
+            let items: EntryList = try await repo.get(.entries,query:query)
+            let id = try XCTUnwrap(items.entries.first?.id)
+            try await repo.change(.entries,.patch,fields:["id":.s(id),"title":"Изменено"])
+            let after: EntryList = try await repo.get(.entries,query:query)
+            XCTAssertEqual(after.entries.first?.title,"Изменено")
+            try await repo.change(.entries,.delete,query:["id":id,"kind":module.kind])
+            let remaining: EntryList = try await repo.get(.entries,query:query)
+            XCTAssertFalse(remaining.entries.contains { $0.id == id })
+        }
     }
 
     func testPagedAlbumAndPrivateFilters() async throws {
