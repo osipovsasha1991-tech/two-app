@@ -923,6 +923,34 @@ final class StageFourTests: XCTestCase {
         XCTAssertEqual(kept.map(\.anchor),list.prefix(2).map(\.anchor))
     }
 
+    func testExactMoneyAndShareValidation() throws {
+        let fields = try ExpenseShares.validated(["a":"59,9999","b":"40.0001"],ids:["a","b"],method:"amount",amount:100)
+        XCTAssertEqual(fields["a"],"59.9999")
+        XCTAssertThrowsError(try ExpenseShares.validated(fields,ids:["a","b"],method:"percent",amount:100))
+        XCTAssertThrowsError(try ExpenseShares.validated(["a":"49","b":"50"],ids:["a","b"],method:"percent",amount:99))
+        XCTAssertNoThrow(try ExpenseShares.validated(["a":"99.99","b":"0.01"],ids:["a","b"],method:"percent",amount:167))
+    }
+
+    func testIntervalLabelAndInboxSettings() async throws {
+        XCTAssertEqual(Recurrence(frequency:"weekly",interval:2).label,"Интервал · 2 нед.")
+        let repo = try await ready()
+        let inbox: InboxReply = try await repo.get(.notices)
+        XCTAssertTrue(inbox.visible(unread:true,category:"task").isEmpty)
+        let event = try XCTUnwrap(inbox.visible(unread:true,category:"event").first)
+        XCTAssertEqual(event.route?.eventID,event.calendar_event_id)
+        var settings = inbox.settings
+        settings.quietHoursStart = "23:59"
+        settings.quietHoursEnd = "08:00"
+        XCTAssertTrue(settings.validHours)
+        settings.quietHoursStart = "24:00"
+        XCTAssertFalse(settings.validHours)
+        try await repo.change(.notices,fields:["action":"read-all"])
+        let after: InboxReply = try await repo.get(.notices)
+        XCTAssertEqual(after.unreadCount,0)
+        XCTAssertTrue(after.visible(unread:true,category:"").isEmpty)
+        XCTAssertEqual(after.notifications.count,inbox.notifications.count)
+    }
+
     func testIntervalValidatorAllDayAndWholeSeriesEdit() async throws {
         let repo = try await ready()
         for rule: Fields in [["frequency":"daily","interval":.number(0)],["frequency":"daily","interval":.number(366)],

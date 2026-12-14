@@ -111,6 +111,13 @@ struct Recurrence: Codable {
     var frequency: String
     var interval: Int?
     var until: String?
+    var label: String {
+        let units = ["monthly":"мес.","yearly":"г.","weekly":"нед."]
+        let unit = units[frequency] ?? "дн."
+        var result = "Интервал · \(interval ?? 1) \(unit)"
+        if let until { result += " до " + Dates.label(until) }
+        return result
+    }
 }
 struct Event: Codable, Identifiable {
     let id, title, occurrenceStart: String
@@ -172,7 +179,7 @@ struct Completion: Decodable { let habitId, userId, completionDate: String }
 struct Entry: Decodable, Identifiable {
     let id, kind, title: String
     let description, collectionCategory, url, startsAt, completedAt, calendarEventId, recipePhotoId: String?
-    let shoppingListId, taskListId, shoppingListName, taskListName, updatedAt: String?
+    let shoppingListId, taskListId, shoppingListName, taskListName, updatedAt, calendarEventStartsAt: String?
     let details: Fields?
 }
 
@@ -378,6 +385,28 @@ struct NoticeSettings: Codable {
     var eventsEnabled, birthdaysEnabled, anniversariesEnabled, travelEnabled, tasksEnabled: Bool
     var timeZone: String
     var quietHoursStart, quietHoursEnd: String?
+}
+
+enum ExpenseShares {
+    static func validated(_ fields: Fields, ids: [String], method: String, amount: Decimal) throws -> Fields {
+        let percent = method == "percent"
+        let pattern = percent ? #"^\d{1,3}(\.\d{1,2})?$"# : #"^\d{1,14}(\.\d{1,4})?$"#
+        var sum = Decimal.zero
+        var result = Fields()
+        for id in ids {
+            let text = (fields[id]?.text ?? "").trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
+            guard text.range(of:pattern,options:.regularExpression) != nil,
+                  let value = Decimal(string:text,locale:Locale(identifier:"en_US_POSIX")) else {
+                throw Failure.input("Проверьте значения долей обоих участников.")
+            }
+            result[id] = .s(text)
+            sum += value
+        }
+        guard sum == (percent ? 100 : amount) else {
+            throw Failure.input(percent ? "В сумме должно быть 100 %." : "Доли должны совпадать с суммой расхода.")
+        }
+        return result
+    }
 }
 
 struct ExpenseBreakdown: Identifiable {

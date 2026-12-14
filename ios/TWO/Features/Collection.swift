@@ -415,6 +415,11 @@ struct Entries: View {
             if module == .note, let body = details["text"]?.text, !body.isEmpty {
                 Text(body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let event = item.calendarEventId {
+                Button("Событие в календаре",systemImage:"calendar") {
+                    nav.go(SpaceRoute(tab:.calendar,eventDate:item.calendarEventStartsAt ?? item.startsAt,eventID:event))
+                }.buttonStyle(TextAction())
+            }
             if let url = safeURL(item.url) { Link("Открыть ссылку", destination: url) }
             if let place = details["address"]?.text, !place.isEmpty { MapButton(place: place) }
             if module == .recipe || module == .memory {
@@ -760,6 +765,7 @@ struct EntryEditor: View {
             d.date("endsOn","Окончание")
             d.lines("places","Места по строкам")
             d.lines("hotels","Отели по строкам")
+            d.text("notes","Заметки поездки")
             d.lines("transport","Транспорт по строкам")
             d.lines("bookingUrls","Ссылки на бронирования")
             d.lines("checklist","Что взять с собой")
@@ -772,6 +778,9 @@ struct EntryEditor: View {
     private func save() async throws {
         var payload = data
         var fields = details
+        if module == .habit && fields["frequency"] == "custom" && (fields["customDays"]?.items.isEmpty ?? true) {
+            throw Failure.input("Выберите хотя бы один день.")
+        }
         if module == .media {
             payload["description"] = .s(MediaLabel.join(medium,data["description"]?.text ?? ""))
             payload["completed"] = .flag(fields["mediaStatus"] == "watched")

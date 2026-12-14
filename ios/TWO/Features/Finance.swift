@@ -212,8 +212,8 @@ private struct PaymentEditor: View {
             var initial: Fields = [:]
             for split in item?.splits ?? [] {
                 guard let user = split["userId"]?.text else { continue }
-                if item?.splitMethod == "percent", let points = Double(split["shareBasisPoints"]?.text ?? "") {
-                    initial[user] = .number(points / 100)
+                if item?.splitMethod == "percent", let points = Decimal(string:split["shareBasisPoints"]?.text ?? "") {
+                    initial[user] = .s((points / 100).description)
                 } else { initial[user] = split["amount"] }
             }
             _shares = State(initialValue: initial)
@@ -234,7 +234,24 @@ private struct PaymentEditor: View {
         Editor(title: selection.kind.name, save: save) {
             f.text("amount","Сумма").keyboardType(.decimalPad).accessibilityIdentifier("expense.amount")
             f.text("currency","Валюта").textInputAutocapitalization(.characters)
-            if selection.kind != .settlement { f.text("category","Категория") }
+            if selection.kind != .settlement {
+                f.text("category","Категория")
+                if let categories = ledger.categories, !categories.isEmpty {
+                    Menu("Выбрать категорию") {
+                        ForEach(categories,id:\.self) { name in Button(name) { data["category"] = .s(name) } }
+                    }
+                }
+                Loaded(fetch: { try await store.repository.get(.trips,as:TripsList.self) }) { result in
+                    let selected = data["tripId"]?.text ?? ""
+                    let trips = result.trips.filter { $0.status != "archived" || $0.id == selected }
+                    if !trips.isEmpty {
+                        Picker("Поездка",selection:Binding(get:{selected},set:{data["tripId"] = .optional($0)})) {
+                            Text("Без поездки").tag("")
+                            ForEach(trips) { Text($0.title).tag($0.id) }
+                        }
+                    }
+                }
+            }
             switch selection.kind {
             case .expense:
                 f.text("title","На что потратили").accessibilityIdentifier("expense.title")
@@ -271,7 +288,8 @@ private struct PaymentEditor: View {
             request["toUserId"] = .optional(ledger.members.first { $0.id != data["fromUserId"]?.text }?.id)
         }
         if ["amount","percent"].contains(data["splitMethod"]?.text ?? "") {
-            request["distribution"] = .object(shares.mapValues { .s($0.text.replacingOccurrences(of: ",", with: ".")) })
+            request["distribution"] = .object(try ExpenseShares.validated(shares,ids:ledger.members.map(\.id),
+                method:data["splitMethod"]?.text ?? "",amount:decimal))
         }
         try await store.change(.finance, selection.payment == nil ? .post : .patch, request)
     }

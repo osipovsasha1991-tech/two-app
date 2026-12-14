@@ -72,8 +72,7 @@ struct CalendarScreen: View {
             }
             Text(event.title).editorial()
             if let rule = event.recurrence, rule.frequency != "none" {
-                let unit = ["monthly":"мес.","yearly":"г.","weekly":"нед."][rule.frequency] ?? "дн."
-                Text("Интервал · " + String(rule.interval ?? 1) + " " + unit + (rule.until.map { " до " + Dates.label($0) } ?? "")).font(.subheadline)
+                Text(rule.label).font(.subheadline)
                 Label(event.hasOccurrenceOverride == true ? "Изменённый повтор" : "Повторяется", systemImage: "repeat")
                     .font(.subheadline).foregroundStyle(Ink.detail)
             }
@@ -265,8 +264,12 @@ struct EventEditor: View {
             }.environment(\.timeZone, allDay ? .current : TimeZone(identifier: zone) ?? .current)
             Section("Повторение и напоминание") {
                 if let event, let rule = event.recurrence, rule.frequency != "none" {
+                    if event.hasOccurrenceOverride == true {
+                        Text("У этого повтора свои данные. Чтобы изменить всю серию, откройте неизменённый повтор.").font(.footnote)
+                    }
                     Picker("Изменить", selection: $editScope) {
-                        Text("Этот повтор").tag("one"); Text("Этот и следующие").tag("future"); Text("Всю серию").tag("series")
+                        Text("Этот повтор").tag("one"); Text("Этот и следующие").tag("future")
+                        if event.hasOccurrenceOverride != true { Text("Всю серию").tag("series") }
                     }
                 }
                 if editScope != "one" {

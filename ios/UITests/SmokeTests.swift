@@ -256,6 +256,11 @@ final class SmokeTests: XCTestCase {
         tap(app,"module.recipe")
         XCTAssertTrue(element(app,"entries.empty").waitForExistence(timeout: 6))
         capture("empty-recipes")
+        tap(app,"entry.new")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout:6))
+        XCTAssertFalse(element(app,"editor.done").isEnabled)
+        capture("large-text-form")
+        tap(app,"editor.cancel")
     }
 
     @MainActor func testMainScreensInLightMode() { screens("light") }
@@ -372,6 +377,8 @@ final class SmokeTests: XCTestCase {
         home(app)
         app.swipeUp()
         capture("home-bottom")
+        app.swipeUp()
+        capture("home-more")
         app.tabBars.buttons["Коллекция"].tap()
         tap(app,"module.recipe")
         XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 8))
@@ -472,6 +479,29 @@ final class SmokeTests: XCTestCase {
         tap(app,"task.check.0")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label == 'Просрочено · 0'")).firstMatch.waitForExistence(timeout:8))
         capture("task-completed")
+    }
+
+    @MainActor func testHabitProgressGoalAndReading() {
+        let app = launch(["--rich"])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.goal")
+        XCTAssertTrue(app.staticTexts["40 %"].waitForExistence(timeout:8))
+        capture("goal-progress")
+        back(app)
+        tap(app,"module.habit")
+        XCTAssertTrue(element(app,"habit.toggle").waitForExistence(timeout:8))
+        tap(app,"habit.toggle")
+        let updated = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Снять отметку'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Серия · 5'")).firstMatch.waitForExistence(timeout:5))
+        capture("habit-streak")
+        back(app)
+        tap(app,"module.media")
+        XCTAssertTrue(app.staticTexts["В процессе"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Оценок · 1'")).firstMatch.waitForExistence(timeout:5))
+        capture("media-ratings")
     }
 
     @MainActor private func sample(_ name: String, _ trial: Int, _ work: () -> Void) {

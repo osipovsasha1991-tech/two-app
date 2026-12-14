@@ -159,7 +159,9 @@ actor MockServer: Transport {
                                "nextEvents":list("events"), "recentMemories":.list(tables["photos", default: []].filter { $0["visibility"] == "shared" }.prefix(3).map(Value.object)), "nextTasks":.list([])]
             if tables["expense"] != nil {
                 summary["nextTrip"] = .object(["id":.s(journey),"tripId":.s(journey),"title":"У моря","startsAt":.s(Dates.day(Date())),"daysUntil":.number(0)])
-                summary["nextTasks"] = .list(tables["entries",default:[]].filter { $0["collectionCategory"] == "task" }.prefix(1).map(Value.object))
+                summary["nextTasks"] = .list(tables["entries",default:[]].filter {
+                    $0["collectionCategory"] == "task" && $0["details"]?.fields["status"] != "done"
+                }.prefix(3).map { row in .object(row.merging(row["details"]?.fields ?? [:]) { current,_ in current }) })
                 summary["partnerWishlist"] = .list(tables["items",default:[]].filter { $0["visibility"] == "partner" && $0["isMine"] == .flag(false) && $0["status"] == "want" }.map(Value.object))
                 summary["suggestions"] = .list([.object(["category":"Люблю","answer":"Полевые цветы"])])
                 let groups = Dictionary(grouping:tables["expense",default:[]],by:{ $0["currency"]?.text ?? "" })
@@ -208,7 +210,10 @@ actor MockServer: Transport {
         case .trips: return try answer(["trips":list("trips"),"itinerary":list("itinerary"),
                                          "bookings":list("booking"),"packing":list("packing"),"tasks":list("task")])
         case .finance:
+            let utc = Dates.day(Date(),zone:TimeZone(secondsFromGMT:0)!)
+            let length = ["month":7,"year":4][params["period"] ?? "month"] ?? 0
             let expenses = tables["expense", default: []].filter { row in
+                if let day = row["paidOn"]?.text, day.prefix(length) != utc.prefix(length) { return false }
                 guard let trip = params["tripId"] else { return true }
                 return row["tripId"]?.text == trip
             }
