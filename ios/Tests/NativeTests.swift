@@ -669,10 +669,11 @@ private actor UploadFixture: Transport {
     var leaked = false
     init(_ code: Int) { self.code = code }
     func cancel() {}
-    func execute(_ request: URLRequest) throws -> Reply {
+    func execute(_ request: URLRequest) async throws -> Reply {
         if request.url?.host == "s3.twcstorage.ru" {
             leaked = request.value(forHTTPHeaderField:"Cookie") != nil
             actions.append("multipart")
+            if code == -1 { try await Task.sleep(nanoseconds:5_000_000_000) }
             return Reply(status:code == 403 ? 403 : 204,data:Data())
         }
         let fields = try JSONDecoder().decode(Fields.self,from:request.httpBody ?? Data())
@@ -942,6 +943,8 @@ final class StageFourTests: XCTestCase {
         settings.quietHoursStart = "23:59"
         settings.quietHoursEnd = "08:00"
         XCTAssertTrue(settings.validHours)
+        settings.quietHoursStart = "08:00"
+        XCTAssertFalse(settings.validHours)
         settings.quietHoursStart = "24:00"
         XCTAssertFalse(settings.validHours)
         try await repo.change(.notices,fields:["action":"read-all"])
@@ -949,6 +952,123 @@ final class StageFourTests: XCTestCase {
         XCTAssertEqual(after.unreadCount,0)
         XCTAssertTrue(after.visible(unread:true,category:"").isEmpty)
         XCTAssertEqual(after.notifications.count,inbox.notifications.count)
+    }
+
+    @MainActor func testInboxDoesNotInvalidateHomeAndDisablingQuietHoursSendsNull() async throws {
+        let server = MockServer()
+        let repo = try await ready(server)
+        let store = Store(repository:repo)
+        await store.restore()
+        _ = try await repo.home()
+        let revision = store.revision
+        let inbox: InboxReply = try await repo.get(.notices)
+        let fields = inbox.settings.payload
+        XCTAssertEqual(fields["quietHoursStart"],.null)
+        XCTAssertEqual(fields["quietHoursEnd"],.null)
+        try await store.change(.notices,.post,["action":"settings","settings":.object(fields)])
+        XCTAssertEqual(store.revision,revision)
+        XCTAssertEqual(store.noticeRevision,1)
+        await server.setOffline(true)
+        let saved = try await repo.home()
+        XCTAssertNotNil(saved.saved)
+    }
+
+    @MainActor func testExpiryClosesVisibleOfflineWorkspace() async throws {
+        let clock = Clock()
+        let server = MockServer()
+        let client = Client(environment:.mock,transport:server,vault:MemoryVault())
+        let repo = Repository(client:client,cache:OfflineCache(now:{clock.now()}))
+        let store = Store(repository:repo)
+        try await store.signIn(email:"anna@example.invalid",password:UUID().uuidString)
+        _ = try await repo.home()
+        await server.setOffline(true)
+        await store.restore()
+        let original = store.sessionID
+        XCTAssertEqual(store.access,.ready)
+        clock.advance(43200)
+        await store.guardOfflineAccess()
+        XCTAssertEqual(store.access,.unavailable)
+        XCTAssertNil(store.workspace)
+        XCTAssertNotEqual(store.sessionID,original)
+        await server.setOffline(false)
+        await server.revokeMembership()
+        await store.restore()
+        XCTAssertEqual(store.access,.setup)
+    }
+
+    func testCancellationCleansUpOnlyBeforeComplete() async throws {
+        let fixture = UploadFixture(-1)
+        let client = await signed(fixture)
+        let sending = Task {
+            try await client.image(MediaFile(bytes:Data([1]),type:"image/jpeg"),target:.gallery(["visibility":"private"]))
+        }
+        for _ in 0..<100 {
+            if await fixture.actions.contains("multipart") { break }
+            try await Task.sleep(nanoseconds:10_000_000)
+        }
+        sending.cancel()
+        do { try await sending.value; XCTFail() } catch is CancellationError {}
+        let actions = await fixture.actions
+        XCTAssertEqual(actions,["upload","multipart","cancel"])
+    }
+
+    @MainActor func testPendingRouteSurvivesSignInButNotPairChange() async throws {
+        let server = MockServer()
+        let client = Client(environment:.mock,transport:server,vault:MemoryVault())
+        let store = Store(repository:Repository(client:client,cache:OfflineCache()))
+        let link = SpaceRoute(tab:.profile,destination:.preferences)
+        store.receive(.space(link))
+        await store.restore()
+        XCTAssertEqual(store.pendingSpace,link)
+        try await store.signIn(email:"anna@example.invalid",password:UUID().uuidString)
+        XCTAssertEqual(store.pendingSpace,link)
+        await server.revokeMembership()
+        await store.restore()
+        XCTAssertNil(store.pendingSpace)
+        XCTAssertEqual(store.access,.setup)
+    }
+
+    func testPhotoOfMovedInstanceUsesOriginalAnchorAndRejectsRemovedInstance() async throws {
+        let repo = try await ready()
+        try await repo.change(.events,fields:weekly)
+        let list = try await series(repo)
+        let event = try XCTUnwrap(list.first)
+        let file = MediaFile(bytes:Data([1]),type:"image/jpeg")
+        let metadata: Fields = ["visibility":"shared","calendarEventId":.s(event.id),"occurrenceStart":.s(event.anchor)]
+        do { try await repo.client.image(file,target:.gallery(metadata)); XCTFail() } catch Failure.blocked {}
+        let allowed = metadata.merging(["confirmShare":.flag(true)]) { _,new in new }
+        try await repo.client.image(file,target:.gallery(allowed))
+        var moved = weekly
+        moved["editScope"] = "one"
+        moved["splitAt"] = .s(event.anchor)
+        moved["startsAt"] = "2026-03-02T09:00:00.000Z"
+        moved["endsAt"] = nil
+        moved["id"] = .s(event.id)
+        try await repo.change(.events,.patch,fields:moved)
+        let after = try await series(repo)
+        let linked = after.filter { $0.linkedPhotoId != nil }
+        XCTAssertEqual(linked.map(\.anchor),[event.anchor])
+        XCTAssertEqual(linked.first?.occurrenceStart,moved["startsAt"]?.text)
+        try await repo.change(.events,.delete,query:["id":event.id,"scope":"one","occurrenceStart":event.anchor])
+        do { try await repo.client.image(file,target:.gallery(allowed)); XCTFail() } catch Failure.invalid {}
+    }
+
+    @MainActor func testTransferOnlyDetachesSourceAfterSuccessfulLink() async throws {
+        let repo = try await ready()
+        let store = Store(repository:repo)
+        await store.restore()
+        let page: PhotoPage = try await repo.get(.photos)
+        let photo = try XCTUnwrap(page.photos.first)
+        let source = try XCTUnwrap(photo.albumIds?.first)
+        do { try await store.transferPhoto(photo.id,from:source,to:"missing"); XCTFail() } catch Failure.missing {}
+        let original: PhotoPage = try await repo.get(.photos,query:["albumId":source])
+        XCTAssertEqual(original.photos.first?.id,photo.id)
+        try await repo.change(.albums,fields:["title":"Цель","visibility":"shared"])
+        let albums: AlbumList = try await repo.get(.albums)
+        let target = try XCTUnwrap(albums.albums.first { $0.title == "Цель" }?.id)
+        try await store.transferPhoto(photo.id,from:source,to:target)
+        let final: PhotoPage = try await repo.get(.photos)
+        XCTAssertEqual(final.photos.first?.albumIds,[target])
     }
 
     func testIntervalValidatorAllDayAndWholeSeriesEdit() async throws {

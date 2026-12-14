@@ -62,7 +62,7 @@ extension Client {
         try file.validate(attachment: false)
         #if TWO_MOCK || SWIFT_PACKAGE
         if let mock = transport as? MockServer {
-            await mock.insert(file, target: target, caption: caption, date: takenAt)
+            try await mock.insert(file, target: target, caption: caption, date: takenAt)
             return
         }
         #endif
@@ -76,32 +76,34 @@ extension Client {
             start["id"] = .s(UUID().uuidString.lowercased())
         }
         let endpoint = target.endpoint
-        let sessionBefore = try await session()
+        guard let sessionBefore = try await session() else { throw Failure.unauthorized }
         let ticket = try await write(endpoint, body: start, as: UploadTicket.self)
         if ticket.alreadyCompleted == true { return }
         common["id"] = .s(ticket.id)
-        guard let address = ticket.url, let fields = ticket.fields else { throw Failure.invalid }
-        let url = try Self.storageURL(address)
-        let boundary = UUID().uuidString
-        var upload = URLRequest(url: url, timeoutInterval: 150)
-        upload.httpMethod = "POST"
-        upload.httpBody = try file.multipart(fields: fields, boundary: boundary)
-        upload.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
         do {
+            try Task.checkCancellation()
+            guard let address = ticket.url, let fields = ticket.fields else { throw Failure.invalid }
+            let url = try Self.storageURL(address)
+            let boundary = UUID().uuidString
+            var upload = URLRequest(url: url, timeoutInterval: 150)
+            upload.httpMethod = "POST"
+            upload.httpBody = try file.multipart(fields: fields, boundary: boundary)
+            upload.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
             if let limit = ticket.maxBytes, file.bytes.count > limit { throw Failure.http(413) }
             guard try await session() == sessionBefore else { throw CancellationError() }
             let response = try await send(upload, retry: false)
             if [401,403].contains(response.status) { throw Failure.input("Ссылка на загрузку отклонена. Получите новую повторной отправкой.") }
             guard (200..<300).contains(response.status) else { throw Failure.http(response.status) }
+            try Task.checkCancellation()
         } catch {
-            if !Task.isCancelled, (try? await session()) == sessionBefore {
-                var cancel = common
-                cancel["action"] = "cancel"
-                _ = try? await write(endpoint, body: cancel, as: Acknowledged.self)
-            }
+            // The caller may have cancelled its own task. Cleanup has its own cancellation state.
+            let payload = common.merging(["action":Value.s("cancel")]) { _,new in new }
+            await Task {
+                guard (try? await self.session()) == sessionBefore else { return }
+                _ = try? await self.write(endpoint, body:payload, as:Acknowledged.self)
+            }.value
             throw error
         }
-        try Task.checkCancellation()
         guard try await session() == sessionBefore else { throw CancellationError() }
         var finish = common
         finish["action"] = "complete"
@@ -113,6 +115,7 @@ extension Client {
             _ = try await write(endpoint, body: finish, as: Acknowledged.self)
         } catch {
             // Complete may already have committed. Never cancel it or retry with a new UUID.
+            if error is CancellationError { throw Failure.uncertain }
             switch error as? Failure {
             case .offline, .invalid: throw Failure.uncertain
             case .http(let code) where code >= 500: throw Failure.uncertain
@@ -128,13 +131,17 @@ extension Client {
         var query = [String: String]()
         for item in c.queryItems ?? [] {
             guard ["variant", "userId", "itemId", "download"].contains(item.name) else { throw Failure.invalid }
-            query[item.name] = item.value
+            guard query[item.name] == nil, let value = item.value else { throw Failure.invalid }
+            query[item.name] = value
         }
         let previous = try await session()
         var response = try await raw(c.path, query: query)
         if response.status == 302, let location = response.location {
             let url = try Self.storageURL(location)
             response = try await send(URLRequest(url: url, timeoutInterval: 45), retry: true)
+            if [401,403].contains(response.status) {
+                throw Failure.input("Ссылка на файл больше не действует. Обновите снимок или документ.")
+            }
         }
         guard response.status == 200, try await session() == previous else { throw Failure.invalid }
         let file = MediaFile(bytes: response.data, type: response.type)

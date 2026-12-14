@@ -111,7 +111,8 @@ actor Repository {
         } else {
             _ = try await client.write(resource, method, body: fields, as: Acknowledged.self)
         }
-        await invalidate()
+        // Inbox changes do not affect either offline model or the image cache.
+        if resource != .notices { await invalidate() }
     }
 
     func invalidate() async {
@@ -127,7 +128,7 @@ actor Repository {
         let version = revision
         let file = try await client.media(path)
         guard version == revision else { throw CancellationError() }
-        if file.bytes.count < 4_000_000, file.type.hasPrefix("image/") {
+        if media[path] == nil, file.bytes.count < 4_000_000, file.type.hasPrefix("image/") {
             if mediaBytes + file.bytes.count > 16_000_000 { media.removeAll(); mediaBytes = 0 }
             media[path] = file
             mediaBytes += file.bytes.count

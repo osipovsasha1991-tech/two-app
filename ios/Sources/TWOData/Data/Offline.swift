@@ -56,6 +56,13 @@ actor OfflineCache {
         return age >= 0 && age < ttl
     }
 
+    func remaining() -> TimeInterval {
+        guard let session, let snapshot, valid(snapshot.date) else { return 0 }
+        let oldest = snapshot.blocks.values.map(\.date).min() ?? snapshot.date
+        let deadline = min(session.expires,min(snapshot.date,oldest).addingTimeInterval(ttl))
+        return max(0,deadline.timeIntervalSince(now()))
+    }
+
     func identity() -> ReadResult<Workspace>? {
         guard let snapshot, valid(snapshot.date) else { return nil }
         return ReadResult(value: snapshot.identity, saved: snapshot.date)

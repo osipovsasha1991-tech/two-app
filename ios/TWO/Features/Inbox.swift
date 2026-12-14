@@ -7,7 +7,7 @@ struct Inbox: View {
     @State private var unread = false
     @State private var category = ""
     var body: some View {
-        Loaded(fetch: { try await store.repository.get(.notices, query:["limit":"100"], as: InboxReply.self) }) { response in
+        Loaded(refreshToken:store.noticeRevision,fetch: { try await store.repository.get(.notices, query:["limit":"100"], as: InboxReply.self) }) { response in
             Page {
                 Picker("Показать", selection:$unread) {
                     Text("История").tag(false)
@@ -67,7 +67,7 @@ private struct NotificationEditor: View {
     @State var value: NoticeSettings
     var body: some View {
         Editor(title:"Уведомления",valid:value.validHours,save:{
-            let settings = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
+            let settings = Value.object(value.payload)
             try await store.change(.notices,.post,["action":"settings","settings":settings])
         }) {
             Toggle("События",isOn:$value.eventsEnabled)
@@ -86,7 +86,7 @@ private struct NotificationEditor: View {
                 TextField("С ЧЧ:ММ", text:Binding(get:{ value.quietHoursStart ?? "" },set:{ value.quietHoursStart = $0 }))
                 TextField("До ЧЧ:ММ", text:Binding(get:{ value.quietHoursEnd ?? "" },set:{ value.quietHoursEnd = $0 }))
             }
-            if !value.validHours { Issue(message:"Укажите время в формате ЧЧ:ММ.") }
+            if !value.validHours { Issue(message:"Укажите разное время начала и конца в формате ЧЧ:ММ.") }
             Text("Настройки относятся к уведомлениям TWO. Доставка через Apple Push пока недоступна.").font(.caption)
         }
     }

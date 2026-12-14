@@ -81,6 +81,9 @@ struct Root: View {
             }
         }
         .animation(reduced ? nil : .easeInOut(duration: 0.22), value: store.access)
+        .task(id: "\(store.offline):\(store.sessionID):\(store.revision)") {
+            await store.guardOfflineAccess()
+        }
         .onChange(of: store.sessionID) { _, _ in nav.reset() }
         .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
         .onChange(of: store.access) { _, _ in navigate() }
@@ -111,6 +114,7 @@ struct Loaded<ValueType, Content: View>: View {
     @State private var loadID = UUID()
 
     var key = ""
+    var refreshToken = 0
     let fetch: () async throws -> ValueType
     @ViewBuilder var content: (ValueType) -> Content
 
@@ -130,7 +134,7 @@ struct Loaded<ValueType, Content: View>: View {
             else if let problem { RetryView(message: problem) { await reload() } }
             else { Skeleton() }
         }
-        .task(id: "\(key):\(store.revision)") { await reload() }
+        .task(id: "\(key):\(store.revision):\(refreshToken)") { await reload() }
         .refreshable { await reload() }
     }
 
@@ -147,7 +151,7 @@ struct Loaded<ValueType, Content: View>: View {
             return
         } catch {
             guard !Task.isCancelled, loadID == id else { return }
-            if error as? Failure == .blocked || error as? Failure == .unauthorized || loadedKey != key { result = nil }
+            if error as? Failure == .blocked || error as? Failure == .unauthorized || error as? Failure == .missing || loadedKey != key { result = nil }
             problem = Failure.message(error)
             await store.handle(error)
         }

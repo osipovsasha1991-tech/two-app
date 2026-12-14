@@ -484,11 +484,17 @@ extension InboxReply {
     }
 }
 extension NoticeSettings {
+    var payload: Fields {
+        ["eventsEnabled":.flag(eventsEnabled), "birthdaysEnabled":.flag(birthdaysEnabled),
+         "anniversariesEnabled":.flag(anniversariesEnabled), "travelEnabled":.flag(travelEnabled),
+         "tasksEnabled":.flag(tasksEnabled), "timeZone":.s(timeZone),
+         "quietHoursStart":.optional(quietHoursStart), "quietHoursEnd":.optional(quietHoursEnd)]
+    }
     var validHours: Bool {
         guard let start = quietHoursStart, let end = quietHoursEnd else {
             return quietHoursStart == nil && quietHoursEnd == nil
         }
-        return [start, end].allSatisfy {
+        return start != end && [start, end].allSatisfy {
             $0.range(of: #"^(?:[01]\d|2[0-3]):[0-5]\d$"#, options:.regularExpression) != nil
         }
     }

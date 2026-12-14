@@ -194,7 +194,16 @@ actor MockServer: Transport {
             let page = photos.dropFirst(start).prefix(24)
             let after = start + page.count
             return try answer(["photos":.list(page.map(Value.object)), "nextCursor":after < photos.count ? .s(String(after)) : .null])
-        case .albums: return try answer(["albums":list("albums")])
+        case .albums:
+            let photos = tables["photos",default:[]]
+            let folders = tables["albums",default:[]].map { row -> Value in
+                var item = row
+                let linked = photos.filter { $0["albumIds"]?.items.contains(item["id"] ?? .null) == true }
+                item["photoCount"] = .number(Double(linked.count))
+                if let cover = item["coverPhotoId"], !linked.contains(where:{ $0["id"] == cover }) { item["coverUrl"] = nil }
+                return .object(item)
+            }
+            return try answer(["albums":.list(folders)])
         case .events:
             let from = Dates.parse(params["from"]) ?? Dates.range(containing:Date()).start
             let to = Dates.parse(params["to"]) ?? Dates.range(containing:Date()).end
@@ -352,7 +361,12 @@ actor MockServer: Transport {
             invited = method == "POST"
             if invited { return try answer(["code":"ПРИМЕР","link":"https://mock.two.invalid/setup","expiresInDays":.number(1)]) }
         case .notices:
-            if let fields = body["settings"]?.fields { settings = fields }
+            if action == "settings" {
+                guard let payload = body["settings"], let value = try? JSONDecoder().decode(NoticeSettings.self,from:JSONEncoder().encode(payload)),
+                      value.payload == payload.fields, value.validHours, TimeZone(identifier:value.timeZone) != nil
+                else { return try answer([:],400) }
+                settings = payload.fields
+            }
             if action == "read-all" || action == "read" {
                 tables["notifications"] = tables["notifications"]?.map { row in
                     var next = row
@@ -471,9 +485,11 @@ actor MockServer: Transport {
                 let marks = tables["habitCompletions",default:[]].filter { $0["habitId"]?.text == id && $0["userId"] == "me" }
                 guard let habit = rows.first(where:{ $0["id"]?.text == id && $0["kind"] == "habit" }),
                       let zone = TimeZone(identifier:body["timeZone"]?.text ?? ""), let day = Dates.parse(date.text), date.text.count == 10,
-                      let today = Dates.parse(Dates.day(Date(),zone:zone)),
-                      HabitLog(habit["details"]?.fields ?? [:],marks.compactMap { $0["completionDate"]?.text }).allows(day,today:today)
+                      let today = Dates.parse(Dates.day(Date(),zone:zone)), day <= today
                 else { return try answer([:],400) }
+                let log = HabitLog(habit["details"]?.fields ?? [:],marks.compactMap { $0["completionDate"]?.text })
+                guard log.scheduled(day) else { return try answer([:],400) }
+                if !log.allows(day,today:today) { return try answer([:],409) }
                 let match: Fields = ["habitId":.s(id),"userId":"me","completionDate":date]
                 var days = tables["habitCompletions", default:[]]
                 if let i = days.firstIndex(of:match) { days.remove(at:i) } else { days.append(match) }
@@ -531,6 +547,7 @@ actor MockServer: Transport {
             }
             if action == "album-link", let album = body["albumId"], let i = rows.firstIndex(where:{ $0["id"]?.text == id }) {
                 var links = rows[i]["albumIds"]?.items.filter { $0 != album } ?? []
+                guard body["operation"] == "add" || body["operation"] == "remove" else { return try answer([:],400) }
                 if body["operation"] == "add" { links.append(album) }
                 body["albumIds"] = .list(links)
             }
@@ -559,10 +576,25 @@ actor MockServer: Transport {
         return try answer(["success":.flag(true)])
     }
 
-    func insert(_ image: MediaFile, target: MediaTarget, caption: String, date: Date?) {
+    func insert(_ image: MediaFile, target: MediaTarget, caption: String, date: Date?) throws {
+        guard !offline else { throw Failure.offline }
+        guard signedIn else { throw Failure.unauthorized }
         let id = UUID().uuidString.lowercased()
         switch target {
         case .gallery(let metadata):
+            guard paired else { throw Failure.blocked }
+            let visibility = metadata["visibility"] ?? "private"
+            guard visibility == "private" || (visibility == "shared" && metadata["confirmShare"] == .flag(true)) else { throw Failure.blocked }
+            if let album = metadata["albumId"] {
+                guard tables["albums"]?.contains(where:{ $0["id"] == album && $0["visibility"] == visibility }) == true else { throw Failure.missing }
+            }
+            if let event = metadata["calendarEventId"] {
+                guard visibility == "shared", let row = tables["events"]?.first(where:{ $0["id"] == event && $0["scope"] == "couple" }),
+                      let series = MockSeries(row) else { throw Failure.missing }
+                if let key = metadata["occurrenceStart"]?.text {
+                    guard series.valid(key), row["_exceptions"]?.fields[key] != .null else { throw Failure.invalid }
+                }
+            } else if metadata["occurrenceStart"] != nil { throw Failure.invalid }
             images[id] = image
             var row: Fields = ["id":.s(id),"caption":.s(caption),"takenAt":.optional(date.map(Dates.instant)),
                                "url":.s(Resource.photos.path + "/" + id),"isFavorite":.flag(false),"isMine":.flag(true),

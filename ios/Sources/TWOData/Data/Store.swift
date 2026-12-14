@@ -18,6 +18,7 @@ final class Store {
     var busy = false
     var biometric = false
     var revision = 0
+    private(set) var noticeRevision = 0
     var successes = 0
     var sessionID = UUID()
     private var restoring = false
@@ -98,7 +99,7 @@ final class Store {
         catch { await handle(error); notice = Failure.message(error) }
     }
 
-    func mutation(invalidate: Bool = true, _ action: () async throws -> Void) async throws {
+    func mutation(invalidate: Bool = true, inboxOnly: Bool = false, _ action: () async throws -> Void) async throws {
         guard !busy else { throw Failure.busy }
         guard !offline else { throw Failure.offline }
         let current = epoch
@@ -109,9 +110,13 @@ final class Store {
             guard epoch == current else { throw CancellationError() }
             if invalidate { await repository.invalidate() }
             guard epoch == current else { throw CancellationError() }
-            revision += 1
             successes += 1
-            refreshDevice()
+            if inboxOnly {
+                noticeRevision += 1
+            } else {
+                revision += 1
+                refreshDevice()
+            }
         } catch {
             guard epoch == current else { throw CancellationError() }
             await handle(error)
@@ -139,7 +144,9 @@ final class Store {
 
     func change(_ resource: Resource, _ method: Method = .post, _ fields: Fields = [:],
                 query: [String: String] = [:]) async throws {
-        try await mutation(invalidate: false) { try await repository.change(resource, method, fields: fields, query: query) }
+        try await mutation(invalidate: false, inboxOnly: resource == .notices) {
+            try await repository.change(resource, method, fields: fields, query: query)
+        }
     }
 
     func remove(_ resource: Resource, id: String, extra: [String: String] = [:]) async throws {
@@ -157,6 +164,27 @@ final class Store {
         case .setup: break
         case .join(let key): pendingInvite = key
         case .reset, .verify: pendingLink = link
+        }
+    }
+
+    // Never let an already visible screen bypass the offline read limit.
+    func guardOfflineAccess() async {
+        let version = epoch
+        while offline && access == .ready && version == epoch && !Task.isCancelled {
+            let time = await repository.cache.remaining()
+            guard version == epoch, offline, access == .ready, !Task.isCancelled else { return }
+            if time <= 0 {
+                access = .unavailable
+                workspace = nil
+                pendingSpace = nil
+                sessionID = UUID()
+                epoch = UUID()
+                clearDevice()
+                await repository.clear()
+                return
+            }
+            do { try await Task.sleep(nanoseconds:UInt64(min(time,60) * 1_000_000_000)) }
+            catch { return }
         }
     }
 
