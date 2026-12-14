@@ -37,7 +37,8 @@ jobs:
       fail-fast: false
       matrix:
         device: [pro-max, compact, small]
-    timeout-minutes: 160
+    # Intel needs room for two complete UI runs plus the three unsigned configurations.
+    timeout-minutes: ${{ inputs.intel && 240 || 160 }}
     defaults:
       run:
         shell: bash
@@ -181,7 +182,9 @@ jobs:
           done
 
       - name: Run XCUITest on synthetic data
-        timeout-minutes: 96
+        # On Intel, two suites plus a reboot reached 96 min before the result export.
+        # This is the job step budget only. No UI wait or assertion changes.
+        timeout-minutes: ${{ inputs.intel && 160 || 96 }}
         if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
           set -euo pipefail
