@@ -67,6 +67,8 @@ struct CollectionScreen: View {
         do {
             let entries: EntryList = try await store.repository.get(.entries, query: ["kind":"collection"])
             guard !Task.isCancelled else { return }
+            // The unfiltered API caps a page at 200. Never present a partial total as exact.
+            guard entries.entries.count < 200 else { counts = [:]; return }
             counts = Dictionary(grouping: entries.entries.compactMap(\.collectionCategory), by: { $0 }).mapValues(\.count)
         } catch { counts = [:]; await store.handle(error) }
     }
@@ -98,7 +100,11 @@ struct FieldsForm {
     }
 
     func text(_ key: String, _ title: String, _ fallback: String = "") -> some View {
-        TextField(title, text: value(key, fallback), axis: .vertical).frame(minHeight: 44).accessibilityIdentifier("field." + key)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Ink.detail).accessibilityHidden(true)
+            TextField("Введите значение", text: value(key, fallback), axis: .vertical)
+                .frame(minHeight: 44).accessibilityLabel(title).accessibilityIdentifier("field." + key)
+        }
     }
 
     func check(_ key: String, _ title: String) -> some View {
@@ -120,6 +126,7 @@ struct FieldsForm {
                 set: { if $0 { selected.wrappedValue = Date() } else { data.wrappedValue[key] = .null } }))
             if Dates.parse(data.wrappedValue[key]?.text) != nil {
                 DatePicker(title, selection: selected, displayedComponents: time ? [.date, .hourAndMinute] : [.date])
+                    .labelsHidden().accessibilityLabel(title)
             }
         }
     }
@@ -128,18 +135,11 @@ struct FieldsForm {
         TextField(title, text: Binding(get: {
             (data.wrappedValue[key]?.items ?? []).map { item -> String in
                 let obj = item.fields
-                if format == "ingredients" {
-                    return ["name","quantity","unit"].map { obj[$0]?.text ?? "" }.joined(separator: "|")
-                }
                 if format == "check" { return (obj["done"] == .flag(true) ? "[x] " : "") + (obj["text"]?.text ?? "") }
                 return item.text
             }.joined(separator: "\n")
         }, set: { input in
             data.wrappedValue[key] = .list(input.components(separatedBy: "\n").map { line -> Value in
-                if format == "ingredients" {
-                    let parts = line.components(separatedBy: "|") + ["",""]
-                    return .object(["name": .s(parts[0]), "quantity": .s(parts[1]), "unit": .s(parts[2])])
-                }
                 if format == "check" {
                     let done = line.hasPrefix("[x] ")
                     return .object(["text": .s(done ? String(line.dropFirst(4)) : line), "done": .flag(done)])
@@ -155,6 +155,7 @@ struct Entries: View {
     @Environment(Store.self) private var store
     @Environment(Navigator.self) private var nav
     @State private var search = ""
+    @State private var favorites = false
     @State private var listID = ""
     @State private var editing: Entry?
     @State private var adding = false
@@ -172,11 +173,14 @@ struct Entries: View {
             return try await store.repository.get(.entries, query: query, as: EntryList.self)
         }) { response in
             let filtered = response.entries.filter {
-                (search.isEmpty || ($0.title + " " + ($0.description ?? "")).localizedCaseInsensitiveContains(search))
+                $0.matches(search, favoritesOnly: favorites)
                 && (listID.isEmpty || $0.taskListId == listID || $0.shoppingListId == listID)
             }
             ScrollViewReader { reader in
                 Page {
+                    if [.place, .recipe].contains(module) && !response.entries.isEmpty {
+                        Toggle("Только избранное", isOn: $favorites).tint(Ink.forest)
+                    }
                     if [.shopping, .task].contains(module) {
                         Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { names in
                             Picker("Список", selection: $listID) {
@@ -193,8 +197,8 @@ struct Entries: View {
                     }
                     if module == .habit { DatePicker("Отметки", selection: $date, in: ...Date(), displayedComponents: .date) }
                     if filtered.isEmpty {
-                        if !search.isEmpty || !listID.isEmpty {
-                            EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { search = ""; listID = "" }
+                        if favorites || !search.isEmpty || !listID.isEmpty {
+                            EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { search = ""; listID = ""; favorites = false }
                         } else {
                             EmptyPanel(icon: module.symbol, title: module.invitation.0, message: module.invitation.1,
                                        button: store.offline ? nil : (module == .recipe ? "Добавить первый рецепт" : "Добавить запись")) { adding = true }
@@ -229,12 +233,17 @@ struct Entries: View {
     private func card(_ item: Entry, _ response: EntryList) -> some View {
         let details = item.details ?? [:]
         let checks = details["checklist"]?.items ?? []
+        let cost = details["price"]?.text.isEmpty == false ? details["currency"]?.text : nil
+        let info: [String?] = [item.shoppingListName, item.taskListName, item.description, details["address"]?.text,
+                               details["dueDate"]?.text, details["method"]?.text, details["quantity"]?.text,
+                               details["unit"]?.text, details["price"]?.text, cost]
         return VStack(alignment: .leading, spacing: 12) {
             Button { editing = item } label: {
                 Row(icon: item.completedAt == nil ? module.symbol : "checkmark.circle.fill", title: item.title,
-                    detail: [item.shoppingListName, item.taskListName, item.description, details["address"]?.text,
-                             details["dueDate"]?.text, details["method"]?.text, details["quantity"]?.text,
-                             details["unit"]?.text, details["price"]?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+            if module == .note, details["pinned"] == .flag(true) {
+                Label("Закреплено", systemImage: "pin").font(.subheadline)
             }
             if module == .note, let body = details["text"]?.text, !body.isEmpty {
                 Text(body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -248,11 +257,11 @@ struct Entries: View {
                 Button("Добавить фото", systemImage: "photo") { illustrate = item }
             }
             if module == .recipe {
-                ForEach(Array((details["ingredients"]?.items ?? []).enumerated()), id: \.offset) { _, ingredient in
-                    Text(["name","quantity","unit"].compactMap { ingredient.fields[$0]?.text }.joined(separator: " "))
+                RecipeSteps(details: details)
+                if details["ingredients"]?.items.isEmpty == false {
+                    Button("В покупки", systemImage: "basket") { transfer = item }
+                        .buttonStyle(SoftButton()).disabled(store.offline)
                 }
-                Text(details["steps"]?.items.map(\.text).joined(separator: "\n") ?? "")
-                Button("В покупки", systemImage: "basket") { transfer = item }
             }
             if module == .goal {
                 ProgressView(value: Double(details["progress"]?.text ?? "") ?? 0, total: 100).accessibilityLabel("Прогресс")
@@ -300,6 +309,46 @@ struct Entries: View {
             }.font(.subheadline).disabled(store.offline)
         }.card().contextMenu {
             Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)
+        }
+    }
+}
+
+private struct RecipeSteps: View {
+    let details: Fields
+    @State private var portions: Int?
+    @State private var done = Set<Int>()
+
+    var body: some View {
+        let base = max(1, Int(details["servings"]?.text ?? "") ?? 2)
+        let count = portions ?? base
+        let ingredients = details["ingredients"]?.items ?? []
+        let steps = details["steps"]?.items ?? []
+        HStack {
+            Label(details["status"]?.text == "made" ? "Уже готовили" : "Хочется попробовать", systemImage: "fork.knife")
+            Spacer()
+            if let time = details["prepMinutes"]?.text, !time.isEmpty { Text(time + " мин") }
+        }.font(.subheadline)
+        Stepper("Порций · \(count)", value: Binding(get: { count }, set: { portions = $0 }), in: 1...100)
+        ForEach(ingredients.indices, id: \.self) { i in
+            let item = RecipeIngredient(ingredients[i])
+            LabeledContent(item.name, value: [item.scaled(from: base, to: count), item.unit].joined(separator: " "))
+        }
+        if count != base {
+            Text("Пересчитаны числовые количества. В список покупок попадёт исходный рецепт.").font(.footnote).foregroundStyle(Ink.detail)
+            Button("Вернуть исходные порции") { portions = nil }.buttonStyle(TextAction())
+        }
+        if !steps.isEmpty {
+            DisclosureGroup("Готовим по шагам · \(done.count) из \(steps.count)") {
+                ForEach(steps.indices, id: \.self) { i in
+                    Button {
+                        if !done.insert(i).inserted { done.remove(i) }
+                    } label: {
+                        Label(steps[i].text, systemImage: done.contains(i) ? "checkmark.circle.fill" : "circle")
+                            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }.accessibilityValue(done.contains(i) ? "Готово" : "Осталось")
+                }
+                Text("Отметки действуют, пока открыт рецепт.").font(.footnote).foregroundStyle(Ink.detail)
+            }
         }
     }
 }
@@ -379,6 +428,7 @@ struct EntryEditor: View {
     let entry: Entry?
     @State private var data: Fields
     @State private var details: Fields
+    @State private var ingredients: [RecipeIngredient]
     @State private var list: String
     @Environment(Store.self) private var store
     init(module: Module, entry: Entry?, selected: String = "") {
@@ -386,6 +436,7 @@ struct EntryEditor: View {
         self.entry = entry
         _list = State(initialValue: entry?.shoppingListId ?? entry?.taskListId ?? selected)
         _details = State(initialValue: entry?.details ?? [:])
+        _ingredients = State(initialValue: (entry?.details?["ingredients"]?.items ?? []).map { RecipeIngredient($0) })
         _data = State(initialValue: ["kind": .s(module.kind), "id": .optional(entry?.id),
             "title": .s(entry?.title ?? ""), "description": .s(entry?.description ?? ""),
             "url": .s(entry?.url ?? ""), "startsAt": .optional(entry?.startsAt),
@@ -401,6 +452,7 @@ struct EntryEditor: View {
             form.text("url", "Ссылка").keyboardType(.URL).textInputAutocapitalization(.never)
             if module != .habit { form.check("completed", "Завершено") }
             if [.plan, .memory].contains(module) { form.date("startsAt", "Дата", time: true) }
+            if entry == nil && module.kind == "collection" { form.date("startsAt", "Добавить в календарь", time: true) }
             if [.task, .shopping].contains(module) {
                 NamedPicker(resource: module == .task ? .tasks : .shopping, selected: $list)
             }
@@ -431,7 +483,23 @@ struct EntryEditor: View {
                 }
             }
         case .recipe:
-            d.lines("ingredients","Ингредиенты по строкам · название|количество|единица",format:"ingredients")
+            Section("Ингредиенты") {
+                ForEach($ingredients) { $item in
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Продукт", text: $item.name).frame(minHeight: 44)
+                        HStack {
+                            TextField("Количество", text: $item.quantity)
+                            TextField("Единица", text: $item.unit)
+                            Button("Убрать", systemImage: "minus.circle") {
+                                ingredients.removeAll { $0.id == item.id }
+                            }.labelStyle(.iconOnly).buttonStyle(.borderless).frame(width: 44, height: 44)
+                        }
+                    }
+                }
+                Button("Ещё один ингредиент", systemImage: "plus") {
+                    ingredients.append(RecipeIngredient())
+                }.disabled(ingredients.count >= 80)
+            }
             d.text("method","Способ приготовления")
             d.lines("steps","Шаги по строкам")
             d.text("servings","Порции","2").keyboardType(.numberPad)
@@ -469,6 +537,9 @@ struct EntryEditor: View {
             d.date("endsOn","Окончание")
             d.lines("places","Места по строкам")
             d.lines("hotels","Отели по строкам")
+            d.lines("transport","Транспорт по строкам")
+            d.lines("bookingUrls","Ссылки на бронирования")
+            d.lines("checklist","Что взять с собой")
             d.text("budget","Бюджет")
             d.text("currency","Валюта","RUB")
         default: EmptyView()
@@ -478,7 +549,19 @@ struct EntryEditor: View {
     private func save() async throws {
         var payload = data
         var fields = details
-        if module.kind == "collection" { payload["collectionCategory"] = .s(module.category) }
+        if module == .recipe {
+            guard ingredients.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw Failure.input("Укажите название каждого продукта или уберите пустую строку.")
+            }
+            fields["ingredients"] = .list(ingredients.map(\.value))
+        }
+        if module.kind == "collection" {
+            payload["collectionCategory"] = .s(module.category)
+            if entry == nil, Dates.parse(payload["startsAt"]?.text) != nil {
+                payload["createCalendarEvent"] = .flag(true)
+                payload["timeZone"] = .s(TimeZone.current.identifier)
+            }
+        }
         if !list.isEmpty { fields[module == .task ? "taskListId" : "shoppingListId"] = .s(list) }
         for key in ["progress","servings","prepMinutes"] where fields[key] != nil {
             if let n = Double(fields[key]?.text ?? "") { fields[key] = .number(n) }

@@ -10,6 +10,7 @@ enum Ink {
     static let gold = Color(red: 0.43, green: 0.32, blue: 0.18)
     static let surface = Color.white
     static let detail = Color(red: 0.32, green: 0.36, blue: 0.33)
+    static let danger = Color(red: 0.60, green: 0.15, blue: 0.11)
     static let wash = Color(red: 0.89, green: 0.92, blue: 0.88)
     static let gutter: CGFloat = 20
     static let radius: CGFloat = 20
@@ -116,11 +117,12 @@ struct BrandHeader: View {
 }
 
 struct SoftButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(Ink.forest)
             .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 48)
             .background(Ink.wash, in: RoundedRectangle(cornerRadius: 16))
-            .opacity(configuration.isPressed ? 0.65 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.5)
     }
 }
 
@@ -273,7 +275,7 @@ struct DeleteButton: View {
     @State private var confirming = false
     var body: some View {
         Button(title, systemImage: "trash", role: .destructive) { confirming = true }
-            .frame(minHeight: 44).disabled(store.offline || store.busy)
+            .foregroundStyle(Ink.danger).frame(minWidth: 44, minHeight: 44).disabled(store.offline || store.busy)
             .confirmationDialog(title + "?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) { Task { await store.perform(remove) } }
                 Button("Отмена", role: .cancel) {}

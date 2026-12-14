@@ -11,27 +11,29 @@ struct CalendarScreen: View {
     var body: some View {
         @Bindable var router = nav
         Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: { try await store.repository.events(month: nav.date) }) { result in
-            Page {
-                CachedLabel(saved: result.saved)
-                let month = MonthIndex(day: nav.date, items: result.value.events)
-                MonthPicker(day: $router.date, month: month)
-                HStack {
+            let month = MonthIndex(day: nav.date, items: result.value.events)
+            ScrollViewReader { reader in
+                Page {
+                    CachedLabel(saved: result.saved)
+                    MonthPicker(day: $router.date, month: month)
                     Text(Dates.label(Dates.day(nav.date))).editorial(.title3)
-                    Spacer()
-                    if month.events[Dates.calendar().startOfDay(for: nav.date)] == nil {
-                        NavigationLink("Все планы", value: Destination.module(.plan)).buttonStyle(TextAction())
+                    let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
+                    if events.isEmpty {
+                        EmptyPanel(icon: "calendar", title: "Свободный день",
+                                   message: "Выберите другую дату или запланируйте время вдвоём.",
+                                   button: store.offline ? nil : "Добавить событие") { showEditor = true }
                     }
-                }
-                let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
-                if events.isEmpty {
-                    EmptyPanel(icon: "calendar", title: "Свободный день",
-                               message: "Выберите другую дату или запланируйте время вдвоём.",
-                               button: store.offline ? nil : "Добавить событие") { showEditor = true }
-                }
-                ForEach(events, id: \.key) { event in eventCard(event) }
-                if !events.isEmpty {
+                    ForEach(events, id: \.key) { event in eventCard(event).id(event.key) }
+                    upcoming(month)
                     NavigationLink("Все планы пары", value: Destination.module(.plan)).buttonStyle(TextAction())
                         .accessibilityIdentifier("calendar.end")
+                }
+                .onChange(of: nav.eventID, initial: true) { _, value in
+                    guard let value else { return }
+                    let day = Dates.calendar().startOfDay(for: nav.date)
+                    guard let event = month.events[day]?.first(where: { $0.id == value }) else { return }
+                    reader.scrollTo(event.key, anchor: .top)
+                    nav.eventID = nil
                 }
             }
         }
@@ -40,7 +42,6 @@ struct CalendarScreen: View {
             Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
                 .accessibilityIdentifier("event.new").disabled(store.offline)
         }
-        .onChange(of: nav.date) { _, _ in nav.eventID = nil }
         .onChange(of: nav.newEvent, initial: true) { _, value in
             if value { nav.newEvent = false; editing = nil; showEditor = true }
         }
@@ -60,7 +61,7 @@ struct CalendarScreen: View {
     private func eventCard(_ event: Event) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Kicker(event.automatic == true ? "Памятная дата" : category(event.category))
+                Kicker(event.automatic == true ? "Памятная дата" : CalendarCategory.label(event.category))
                 Spacer()
                 PrivacyBadge(personal: event.visibility == "private")
             }
@@ -79,6 +80,7 @@ struct CalendarScreen: View {
             if let text = event.description, !text.isEmpty { Text(text).foregroundStyle(.secondary) }
             if let place = event.location, !place.isEmpty { MapButton(place: place) }
             if let link = safeURL(event.url) { Link("Открыть ссылку", destination: link) }
+            if let entry = event.linkedEntryTitle { Label(entry, systemImage: "square.grid.2x2") }
             if let trip = event.tripId { NavigationLink("К поездке", value: Destination.trip(trip)) }
             if let photo = event.linkedPhotoId {
                 Button("Открыть фото") { nav.go(SpaceRoute(tab: .memories, photoID: photo)) }
@@ -97,12 +99,26 @@ struct CalendarScreen: View {
         }.card()
     }
 
-    private func category(_ value: String?) -> String {
-        switch value {
-        case "date": return "Свидание"
-        case "travel": return "Поездка"
-        case "plan": return "Планы"
-        default: return "Событие"
+    @ViewBuilder private func upcoming(_ month: MonthIndex) -> some View {
+        let c = Dates.calendar()
+        let today = c.startOfDay(for: Date())
+        let items = month.ordered.filter {
+            guard let start = $0.start else { return false }
+            return start >= today && !c.isDate(start, inSameDayAs: nav.date)
+        }.prefix(5)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Ещё в этом месяце").editorial(.title3)
+                ForEach(items, id: \.key) { event in
+                    Button {
+                        if let day = event.start { nav.date = day; nav.eventID = event.id }
+                    } label: {
+                        Row(icon: "calendar", title: event.title,
+                            detail: Dates.label(event.allDay == true ? String(event.occurrenceStart.prefix(10)) : event.occurrenceStart,
+                                                time: event.allDay != true))
+                    }
+                }
+            }.card()
         }
     }
 
@@ -219,8 +235,12 @@ struct EventEditor: View {
                 TextField("Место", text: $location)
                 TextField("Ссылка", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)
                 Picker("Категория", selection: $category) {
-                    Text("Свидание").tag("date"); Text("Планы").tag("plan")
-                    Text("Поездка").tag("travel"); Text("Другое").tag("other")
+                    ForEach(CalendarCategory.choices, id: \.0) { choice in
+                        Text(choice.1).tag(choice.0)
+                    }
+                    if !CalendarCategory.choices.contains(where: { $0.0 == category }) {
+                        Text(CalendarCategory.label(category)).tag(category)
+                    }
                 }
                 Picker("Для кого", selection: $scope) {
                     Text("Для двоих").tag("couple"); Text("Личное").tag("personal")
@@ -246,6 +266,7 @@ struct EventEditor: View {
                     Picker("Повторять", selection: $frequency) {
                         Text("Никогда").tag("none"); Text("По дням").tag("daily")
                         Text("По неделям").tag("weekly"); Text("По месяцам").tag("monthly"); Text("По годам").tag("yearly")
+                        Text("Интервал в днях").tag("custom")
                     }
                     if frequency != "none" {
                         Stepper("Интервал · \(interval)", value: $interval, in: 1...365)

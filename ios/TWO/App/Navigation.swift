@@ -59,7 +59,7 @@ struct SpaceTabs: View {
                 Button { Task { await store.restore() } } label: {
                     Label("Нет сети · Повторить", systemImage: "wifi.slash")
                         .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(.white).background(Ink.forest)
+                        .foregroundStyle(Ink.forest).background(Ink.wash)
                 }.accessibilityIdentifier("offline")
             }
         }

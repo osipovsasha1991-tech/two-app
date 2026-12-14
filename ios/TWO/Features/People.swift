@@ -148,7 +148,7 @@ struct PairScreen: View {
                 NavigationLink(value: Destination.gallery("")) {
                     Row(icon: "photo", title: "Общая фотография", detail: "Откройте общий снимок и выберите «Обложка пары» в меню.")
                 }
-                }.card()
+                }.multilineTextAlignment(.leading).card()
                 if solo {
                     Kicker("Приглашение")
                     Loaded(fetch: { try await store.repository.get(.invite, as: ActiveInvite.self) }) { active in
@@ -183,7 +183,7 @@ struct PairScreen: View {
             VStack(alignment: .leading, spacing: 8) {
             Text(solo ? "Удаление затронет все данные пространства." : "После выхода общие данные останутся у партнёра.")
                 .font(.subheadline).foregroundStyle(Ink.detail)
-            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }.frame(minHeight: 44).disabled(store.offline)
+            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }.frame(minHeight: 44).foregroundStyle(Ink.danger).disabled(store.offline)
             }.card()
         }
         .onAppear { name = store.membership.couple?.name ?? "" }
@@ -276,7 +276,13 @@ struct Wishes: View {
                     Text("Партнёра").tag(false)
                 }.pickerStyle(.segmented)
                 let items = response.0.items.filter { $0.isMine == mine }
-                if items.isEmpty { EmptyPanel(icon: "gift", title: "Загадайте желание", message: "Добавьте идею подарка и решите, делиться ли ею с партнёром.", button: store.offline ? nil : "Добавить желание") { add = true } }
+                if items.isEmpty {
+                    if mine {
+                        EmptyPanel(icon: "gift", title: "Загадайте желание", message: "Добавьте идею подарка и решите, делиться ли ею с партнёром.", button: store.offline ? nil : "Добавить желание") { add = true }
+                    } else {
+                        EmptyPanel(icon: "gift", title: "Пока нет открытых желаний", message: "Здесь появятся идеи, которыми партнёр захочет поделиться.", button: "Мои желания") { mine = true }
+                    }
+                }
                 ForEach(items) { item in wish(item, planned: response.1.plannedItemIds.contains(item.id)) }
             }
         }.navigationTitle("Желания")
@@ -305,7 +311,8 @@ struct Wishes: View {
                         else { try await store.change(.surprises,.post,["itemId":.s(item.id)]) }
                     } }
                 }
-                Text("Эта отметка видна только вам").font(.caption)
+                .buttonStyle(SoftButton()).disabled(store.offline || store.busy).accessibilityIdentifier("wish.surprise")
+                Text("Эта отметка видна только вам").font(.footnote).foregroundStyle(Ink.detail)
             }
         }.card()
     }
@@ -461,17 +468,17 @@ struct SettingsScreen: View {
                     }.accessibilityIdentifier("mock.network")
                     #endif
                 }
-                NavigationLink("Конфиденциальность") { PrivacyPage() }
+                NavigationLink("Конфиденциальность") { PrivacyPage() }.accessibilityIdentifier("settings.privacy")
             }
             Section("Сеанс") {
             Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
-                .accessibilityIdentifier("settings.logout")
+                .foregroundStyle(Ink.danger).accessibilityIdentifier("settings.logout")
             if store.offline {
                 Button("Удалить вход с этого устройства", role:.destructive) { forget = true }
             }
             }
             Section("Управление данными") {
-                Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }.accessibilityIdentifier("settings.deletion")
+                Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }.foregroundStyle(Ink.danger).accessibilityIdentifier("settings.deletion")
             }
         }.paper().navigationTitle("Настройки")
         .sheet(isPresented:$password) { PasswordEditor() }
@@ -526,10 +533,14 @@ struct DeletionForm: View {
                     Toggle("Подтверждаю удаление аккаунта",isOn:$confirmed)
                 }
             } else {
-                VStack(spacing: 20) {
-                    Text("Сервер пока не принимает запросы на удаление аккаунта.").multilineTextAlignment(.center)
-                    Button("Закрыть") { dismiss() }
-                }.padding()
+                VStack(alignment: .leading, spacing: 16) {
+                    Image(systemName: "person.crop.circle.badge.exclamationmark").font(.largeTitle).foregroundStyle(Ink.leaf)
+                    Text("Удаление аккаунта").editorial(.title2)
+                    Text("Сервер пока не принимает запросы на удаление аккаунта. Ваши данные сохранены. Попробуйте позже.")
+                        .font(.body).foregroundStyle(Ink.detail)
+                    Button("Закрыть") { dismiss() }.buttonStyle(SoftButton())
+                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .background(Ink.paper.ignoresSafeArea()).presentationDetents([.medium, .large])
             }
         }
     }

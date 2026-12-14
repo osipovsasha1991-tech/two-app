@@ -10,7 +10,7 @@ enum Platform {
         #if TWO_MOCK
         let args = ProcessInfo.processInfo.arguments
         let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(0),
-                                 slowHome: args.contains("--slow-home"), postcards: (1...5).compactMap { artwork($0) },
+                                 slowHome: args.contains("--slow-home"), postcards: (1...(args.contains("--library") ? 29 : 5)).compactMap { artwork($0) },
                                  populated: args.contains("--rich"))
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
@@ -24,7 +24,9 @@ enum Platform {
 
     #if TWO_MOCK
     // Synthetic illustrated postcards for Mock. No photo library, remote assets or personal data.
-    private static func artwork(_ scene: Int) -> Data? {
+    private static func artwork(_ index: Int) -> Data? {
+        let scene = index % 6
+        let variation = index / 6
         let size = CGSize(width: 720, height: 540)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -41,27 +43,27 @@ enum Platform {
                 UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                         blue: CGFloat(rgb & 255) / 255, alpha: 1).cgColor
             }
-            let colors = palettes[scene].map(tone)
+            let colors = palettes[(scene + variation) % palettes.count].map(tone)
             if let sky = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                     colors: [colors[0], colors[1]] as CFArray, locations: nil) {
                 c.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 0, y: 310), options: .drawsAfterEndLocation)
             }
             c.setFillColor(tone(0xFFF3D6))
-            let x = [430, 175, 300, 205, 456, 360][scene]
+            let x = ([430, 175, 300, 205, 456, 360][scene] + variation * 81) % 529 + 28
             c.fillEllipse(in: CGRect(x: x, y: scene == 5 ? 62 : 104, width: 106, height: 106))
             for layer in 0..<3 {
-                let base = CGFloat(258 + layer * 66)
+                let base = CGFloat(258 + layer * 66 - variation * 11)
                 c.setFillColor(colors[layer + 2])
                 c.move(to: CGPoint(x: 0, y: base))
                 if scene == 1 || scene == 5 {
                     for i in 1...8 {
-                        let shift = CGFloat((i * 43 + layer * 89 + scene * 67) % 161)
+                        let shift = CGFloat((i * 43 + layer * 89 + scene * 67 + variation * 35) % 161)
                         c.addLine(to: CGPoint(x: CGFloat(i * 90), y: base - shift))
                     }
                 } else if scene == 3 || (scene == 0 && layer == 0) {
                     c.addLine(to: CGPoint(x: 720, y: base))
                 } else {
-                    let rise = CGFloat((scene * 95 + layer * 147) % 400 - 200)
+                    let rise = CGFloat((scene * 95 + layer * 147 + variation * 42) % 400 - 200)
                     c.addCurve(to: CGPoint(x: 720, y: base - 45),
                                control1: CGPoint(x: 210, y: base - rise), control2: CGPoint(x: 515, y: base + rise))
                 }

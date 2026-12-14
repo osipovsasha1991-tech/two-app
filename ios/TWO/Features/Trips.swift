@@ -146,10 +146,10 @@ struct TripDetail: View {
                     if let notes = trip.description, !notes.isEmpty { Text(notes).font(.body) }
                     HStack {
                         if let album = trip.albumId {
-                            NavigationLink("Альбом", value: Destination.gallery(album))
+                            NavigationLink("Альбом", value: Destination.gallery(album)).buttonStyle(TextAction())
                         } else if trip.calendarEventId != nil { Button("Создать альбом") { album = true } }
                         Spacer()
-                        NavigationLink("Бюджет", value: Destination.finance(id)).accessibilityIdentifier("trip.budget")
+                        NavigationLink("Бюджет", value: Destination.finance(id)).buttonStyle(TextAction()).accessibilityIdentifier("trip.budget")
                     }.card()
                     if let event = trip.calendarEventId {
                         Button("Событие в календаре", systemImage: "calendar") {
@@ -168,6 +168,7 @@ struct TripDetail: View {
                         ForEach(rows) { row in line(row) }
                         Button("Добавить", systemImage: "plus") { add = true }.buttonStyle(SoftButton()).disabled(store.offline)
                     }
+                    if part == .task { taskLinks(data) }
                     management(trip)
                 }
                 .sheet(isPresented: $edit) { TripEditor(trip: trip) }
@@ -202,6 +203,22 @@ struct TripDetail: View {
         }.card()
     }
 
+    @ViewBuilder private func taskLinks(_ data: TripsList) -> some View {
+        let available = (data.tasks ?? []).filter { $0.tripId == nil }
+        if !available.isEmpty {
+            Menu {
+                ForEach(available) { task in
+                    Button(task.title) {
+                        Task { await store.perform {
+                            try await store.change(.tripItems, .post, ["type":"task","tripId":.s(id),"taskId":.s(task.id)])
+                        } }
+                    }
+                }
+            } label: { Label("Привязать задачу из коллекции", systemImage: "link").frame(minHeight: 44) }
+            .disabled(store.offline || store.busy)
+        }
+    }
+
     private func management(_ trip: Trip) -> some View {
         let archived = trip.status == "archived"
         return DisclosureGroup("Управление поездкой") {
@@ -228,8 +245,11 @@ struct TripDetail: View {
 
     private func line(_ row: TripItem) -> some View {
         let done = row.completed ?? row.ready ?? (row.completedAt != nil)
-        let info = [row.tripDate, row.startsAt, row.dueDate, row.description, row.address, row.location, row.reference,
-                    row.quantity?.text, row.amount?.text, row.comment].compactMap { $0 }.joined(separator: " · ")
+        let start = (row.startsAt?.count ?? 0) <= 8 ? row.startsAt.map { String($0.prefix(5)) } : Dates.label(row.startsAt, time: true)
+        let cost = row.amount.map { $0.text + " " + (row.currency ?? "") }
+        let info = [Dates.label(row.tripDate), start, Dates.label(row.dueDate), row.description, row.address,
+                    row.location, row.reference, row.quantity?.text, cost, row.comment]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 10) {
             Button { item = row } label: { Row(icon: "pencil", title: row.title, detail: info) }
             if let address = row.address ?? row.location, !address.isEmpty { MapButton(place: address) }
@@ -243,8 +263,8 @@ struct TripDetail: View {
             }
             HStack {
                 if part == .itinerary {
-                    Button("Выше") { patch(row,"move","up") }
-                    Button("Ниже") { patch(row,"move","down") }
+                    Button("Выше") { patch(row,"move","up") }.buttonStyle(TextAction())
+                    Button("Ниже") { patch(row,"move","down") }.buttonStyle(TextAction())
                 }
                 Spacer()
                 DeleteButton(title: part == .task ? "Убрать задачу из поездки" : "Удалить") {
@@ -268,6 +288,7 @@ private struct ItemEditor: View {
         var fields: Fields = ["id":.optional(row?.id), "tripId":.s(trip.id), "type":.s(part.id),
                               "title":.s(row?.title ?? ""), "description":.s(row?.description ?? "")]
         if part == .itinerary {
+            fields["placeEntryId"] = .optional(row?.placeEntryId)
             fields["tripDate"] = .optional(row?.tripDate ?? trip.startsOn)
             fields["startsAt"] = .optional(row?.startsAt.map { String($0.prefix(5)) })
             fields["location"] = .s(row?.location ?? "")
@@ -292,7 +313,7 @@ private struct ItemEditor: View {
             fields["assigneeId"] = .optional(row?.assigneeId)
         }
         if part == .task {
-            fields["mode"] = "create"
+            if row == nil { fields["mode"] = "create" }
             fields["dueDate"] = .optional(row?.dueDate)
             fields["priority"] = .s(row?.priority ?? "normal")
             fields["assignee"] = .s(row?.assignee ?? "both")
@@ -309,6 +330,10 @@ private struct ItemEditor: View {
             for key in ["amount","quantity"] {
                 if let text = fields[key]?.text { fields[key] = .optional(text.replacingOccurrences(of: ",", with: ".")) }
             }
+            if part == .itinerary {
+                fields["placeEntryId"] = .optional(fields["placeEntryId"]?.text)
+                fields["startsAt"] = .optional(fields["startsAt"]?.text)
+            }
             if part == .packing { fields["assigneeId"] = .optional(fields["assigneeId"]?.text) }
             if part == .task { fields["reminderDaysBefore"] = .number(Double(fields["reminderDaysBefore"]?.text ?? "") ?? 0) }
             try await store.change(.tripItems, row == nil ? .post : .patch, fields)
@@ -321,10 +346,8 @@ private struct ItemEditor: View {
                 f.text("location","Место")
                 f.text("description","Описание")
                 f.text("url","Ссылка")
-                if row == nil {
-                    Loaded(fetch: { try await store.repository.get(.entries, query: ["kind":"collection","category":"place"], as: EntryList.self) }) { places in
-                        f.choice("placeEntryId","Из коллекции",[("","Без привязки")] + places.entries.map { ($0.id, $0.title) })
-                    }
+                Loaded(fetch: { try await store.repository.get(.entries, query: ["kind":"collection","category":"place"], as: EntryList.self) }) { places in
+                    f.choice("placeEntryId","Из коллекции",[("","Без привязки")] + places.entries.map { ($0.id, $0.title) })
                 }
             case .booking:
                 f.choice("bookingType","Тип",[("flight","Перелёт"),("train","Поезд"),("bus","Автобус"),("lodging","Отель"),

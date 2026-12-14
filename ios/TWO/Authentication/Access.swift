@@ -25,7 +25,7 @@ struct SignIn: View {
                     .padding(.top, 12)
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Электронная почта") {
-                        TextField("name@example.com", text: $email)
+                        TextField("Адрес почты", text: $email)
                             .keyboardType(.emailAddress).textContentType(.username)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: 0)
                             .submitLabel(hasPassword ? .next : .send)

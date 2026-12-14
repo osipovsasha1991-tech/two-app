@@ -77,7 +77,7 @@ private struct AlbumCover: View {
                 LinearGradient(colors: [Ink.wash,Ink.accent.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 if let path = album.coverUrl { Picture(path: path, resolution: 680) }
                 else { Image(systemName: album.tripId == nil ? "photo.stack" : "airplane").font(.largeTitle) }
-            }.frame(height: 124).clipShape(RoundedRectangle(cornerRadius: 18))
+            }.frame(height: 108).clipShape(RoundedRectangle(cornerRadius: 18))
             Label(album.title, systemImage: album.visibility == "private" ? "lock" : "person.2")
                 .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             if let count = album.photoCount { Text("Снимков · " + count.text).font(.footnote).foregroundStyle(Ink.detail) }
@@ -120,12 +120,13 @@ struct Gallery: View {
     @State private var editing: Album?
     @State private var selected: Photo?
     @State private var version = UUID()
+    @State private var displayedFilter: [String]?
 
     private var album: Album? { albums.first { $0.id == albumID } }
     private var queryID: String { [scope, search, monthID, String(favorites), String(store.revision)].joined(separator: "|") }
 
     var body: some View {
-        Page {
+        Page(spacing: 12) {
             if albumID == nil { header }
             if loading && photos.isEmpty { Skeleton() }
             else if let error { RetryView(message: error) { await reload() } }
@@ -138,7 +139,8 @@ struct Gallery: View {
                             search = ""; favorites = false; scope = ""; byMonth = false
                         }
                     } else {
-                        EmptyPanel(icon: "photo", title: "Сохраните первый момент", message: "Снимок останется личным, пока вы не откроете его партнёру.",
+                        EmptyPanel(icon: "photo", title: album == nil ? "Сохраните первый момент" : "В альбоме ещё нет снимков",
+                                   message: album?.visibility == "shared" ? "Добавьте снимок для двоих. Перед загрузкой подтвердите общий доступ." : "Снимок останется личным, пока вы не откроете его партнёру.",
                                    button: store.offline || (albumID != nil && album == nil) ? nil : "Выбрать фотографии") { upload = true }
                     }
                 } else {
@@ -150,8 +152,8 @@ struct Gallery: View {
                 }
             }
         }
-        .navigationTitle(album?.title ?? "Фото")
-        .searchable(text: $search, prompt: "Поиск по подписям")
+        .navigationTitle(album?.title ?? "Фото").navigationBarTitleDisplayMode(albumID == nil ? .inline : .large)
+        .searchable(text: $search, prompt: "Подписи и альбомы")
         .toolbar {
             Menu {
                 Picker("Порядок загруженных фото", selection: $order) {
@@ -164,6 +166,15 @@ struct Gallery: View {
             if let album, album.isMine { Button("Изменить альбом", systemImage: "pencil") { editing = album } }
         }
         .task(id: queryID) {
+            let filter = [scope, search, monthID, String(favorites)]
+            if displayedFilter != filter {
+                version = UUID()
+                loading = true
+                photos = []
+                cursor = nil
+                missing = false
+                displayedFilter = filter
+            }
             if !search.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             if !Task.isCancelled { await reload() }
         }
@@ -209,7 +220,7 @@ struct Gallery: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Альбомы").editorial().accessibilityIdentifier("albums.title")
                 Spacer()
@@ -218,7 +229,7 @@ struct Gallery: View {
             }
             ScrollView(.horizontal) {
                 LazyHStack {
-                    ForEach(albums) { album in
+                    ForEach(albums.filter { $0.matches(scope: scope, search: search) }) { album in
                         NavigationLink(value: Destination.gallery(album.id)) {
                             AlbumCover(album: album)
                         }.accessibilityIdentifier("album." + album.id)
@@ -256,7 +267,7 @@ struct Gallery: View {
             if !more {
                 let folders: AlbumList = try await store.repository.get(.albums)
                 guard version == request, !Task.isCancelled else { return }
-                albums = folders.albums
+                albums = folders.albums.filter { $0.matches(scope: "", search: "") }
             }
             var page: PhotoPage = try await store.repository.get(.photos, query: params)
             var seen = Set(more ? photos.map(\.id) : [])
@@ -265,7 +276,10 @@ struct Gallery: View {
             while true {
                 try Task.checkCancellation()
                 guard version == request else { return }
-                next.append(contentsOf: page.photos.filter { seen.insert($0.id).inserted })
+                next.append(contentsOf: page.photos.filter { photo in
+                    guard photo.visibility == "shared" || (photo.visibility == "private" && photo.isMine) else { return false }
+                    return seen.insert(photo.id).inserted
+                })
                 guard albumID == nil, let id = nav.photoID, !seen.contains(id),
                       let after = page.nextCursor, traversed.count < 5, traversed.insert(after).inserted else { break }
                 params["cursor"] = after
@@ -390,6 +404,7 @@ struct PhotoUploader: View {
             do {
                 var next = [MediaFile]()
                 for item in selection {
+                    try Task.checkCancellation()
                     guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.invalid }
                     let file = try MediaFile.photo(data)
                     next.append(file)
@@ -398,9 +413,17 @@ struct PhotoUploader: View {
                 if !Task.isCancelled { files = next }
             } catch { message = Failure.message(error) }
         }
-        .task(id: Dates.day(date)) {
-            let response = try? await store.repository.events(month: date)
-            events = response?.value.events.filter { $0.scope == "couple" && $0.automatic != true } ?? []
+        .task(id: String(Dates.day(date).prefix(7)) + String(publish)) {
+            eventID = ""; events = []
+            guard publish else { consent = false; return }
+            do {
+                let response = try await store.repository.events(month: date)
+                try Task.checkCancellation()
+                events = response.value.events.filter { $0.scope == "couple" && $0.automatic != true }
+            } catch is CancellationError {} catch {
+                message = "Календарь недоступен. " + Failure.message(error)
+                await store.handle(error)
+            }
         }
     }
 
@@ -450,11 +473,11 @@ struct PhotoViewer: View {
                     PrivacyBadge(personal: photo.visibility == "private")
                     Text(Dates.label(photo.takenAt ?? photo.createdAt)).font(.subheadline)
                     if let problem { Text(problem) }
-                    HStack(spacing: 24) {
+                    HStack(spacing: 16) {
                         Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: photo.isFavorite ? "heart.fill" : "heart") {
                             update(["isFavorite":.flag(!photo.isFavorite)])
-                        }
-                        Button("Изменить", systemImage: "pencil") { edited = photo }.accessibilityIdentifier("photo.edit")
+                        }.frame(width: 44, height: 44)
+                        Button("Изменить", systemImage: "pencil") { edited = photo }.frame(width: 44, height: 44).accessibilityIdentifier("photo.edit")
                         Menu {
                             if let albumID {
                                 Button("Выше в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"up"]) }
@@ -477,7 +500,7 @@ struct PhotoViewer: View {
                                     }
                                 }
                             }
-                        } label: { Label("Действия", systemImage: "ellipsis.circle") }
+                        } label: { Label("Действия", systemImage: "ellipsis.circle").frame(width: 44, height: 44) }
                         if photo.isMine {
                             DeleteButton(title: "Удалить фотографию") { try await store.remove(.photos, id: photo.id); dismiss() }
                         }
