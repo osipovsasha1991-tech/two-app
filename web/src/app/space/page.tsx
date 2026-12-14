@@ -70,9 +70,43 @@ export default function Home() {
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [chatAccount,setChatAccount]=useState("");
-  const [unread,setUnread]=useState(0);
+  const [chatPush,setChatPush]=useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [chatAccount,setChatAccount]=useState("");
+  useEffect(()=>{
+    if(!chatPush || !chatAccount || signingOut || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))return;
+    let last="",active=true,busy=false;
+    const controller=new AbortController();
+    async function refresh(){
+      if(busy || document.hidden)return;
+      busy=true;
+      try{
+        const reg=await navigator.serviceWorker.getRegistration();
+        const sub=await reg?.pushManager.getSubscription();
+        if(!active || !sub)return;
+        const enabled=Notification.permission==="granted";
+        const fingerprint=Notification.permission+JSON.stringify(sub.toJSON());
+        if(last===fingerprint)return;
+        const response=await fetch("/api/notifications/push-subscription",{
+          method:enabled?"POST":"DELETE",signal:controller.signal,
+          headers:{"Content-Type":"application/json","x-two-account":chatAccount},
+          body:JSON.stringify(enabled?{subscription:sub.toJSON()}:{endpoint:sub.endpoint})
+        });
+        if(response.ok && active){
+          last=fingerprint;
+          if(!enabled)await sub.unsubscribe();
+        }
+      }catch{/* Retry on foreground without requesting permission. */}
+      finally{busy=false;}
+    }
+    const change=(e:MessageEvent)=>{if(e.data==="TWO_PUSH_REFRESH")void refresh()};
+    void refresh();
+    document.addEventListener("visibilitychange",refresh);
+    navigator.serviceWorker.addEventListener("message",change);
+    return ()=>{active=false;controller.abort();document.removeEventListener("visibilitychange",refresh);navigator.serviceWorker.removeEventListener("message",change)};
+  },[chatPush,chatAccount,signingOut]);
+  const [unread,setUnread]=useState(0);
+
   const [signOutError, setSignOutError] = useState(false);
   const [couple, setCouple] = useState<CoupleData | null>(null);
   const [members, setMembers] = useState<CoupleMember[]>([]);
@@ -196,6 +230,8 @@ export default function Home() {
         throw new Error("Не удалось выйти из аккаунта.");
       }
 
+      setUnread(0);
+      void navigator.clearAppBadge?.().catch(()=>{});
       setChatAccount("");
       if (typeof BroadcastChannel==="function") {
         const channel=new BroadcastChannel("two-session");
@@ -389,12 +425,13 @@ export default function Home() {
         });
 
         if (!authResponse.ok) {
-          router.replace("/auth?next=/");
+          const hint=new URLSearchParams(location.search).get("push");
+          router.replace(hint && /^[a-f0-9]{32}$/.test(hint)?"/auth?next="+encodeURIComponent("/space?tab=chats&push="+hint):"/auth?next=/");
           return;
         }
 
         const account=await authResponse.json();
-        if(active && account.messagingEnabled) setChatAccount(account.user.id);
+        if(active && account.messagingEnabled){setChatAccount(account.user.id);setChatPush(account.messengerPush===true);}
         const coupleResponse = await fetch("/api/couples/mine", {
           cache: "no-store",
         });
@@ -556,7 +593,7 @@ export default function Home() {
       </header>
 
       <div className="content">
-        {chatAccount && !signingOut && <Messenger key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
+        {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>

@@ -13,12 +13,12 @@ test("Messenger release: current and historical AES keys must be distinct and ca
   for (const value of [{1:env.TWO_MESSAGING_KEK},{1:"invalid"},{2:key()},{3:key()}])
     assert.throws(()=>checkKeys({...env,TWO_MESSAGING_OLD_KEYS:JSON.stringify(value)}));
 });
-test("Messenger release: exact 26 -> 29, reject gaps, unexpected or partial versions",async()=>{
+test("Messenger release: exact 29 -> 30, reject gaps, unexpected or partial versions",async()=>{
   const files=await releaseFiles();
   const rows=files.map(version=>({version}));
-  checkLedger(files,rows.slice(0,26),"before");
+  checkLedger(files,rows.slice(0,29),"before");
   checkLedger(files,rows,"after");
-  for (const wrong of [rows.slice(1),rows.slice(0,27),rows.slice(0,28),rows.toReversed()]) {
+  for (const wrong of [rows.slice(1),rows.slice(0,26),rows.slice(0,27),rows.slice(0,28),rows.toReversed()]) {
     for(const phase of ["before","after"]) assert.throws(()=>checkLedger(files,wrong,phase));
   }
 });
@@ -28,7 +28,7 @@ test("Messenger release: read-only transaction rolls back on success, missing pr
     const statements=[];
     const client={async query(sql) {
       statements.push(sql);
-      if(sql.startsWith("SELECT version")) return {rows:files.slice(0,phase==="before"?26:29).map(version=>({version}))};
+      if(sql.startsWith("SELECT version")) return {rows:files.slice(0,phase==="before"?29:30).map(version=>({version}))};
       if(statements.length===4 && fail==="sql") throw Error("secret");
       return {rows:[{ok:!(statements.length===4 && fail==="acl")}]};
     }};

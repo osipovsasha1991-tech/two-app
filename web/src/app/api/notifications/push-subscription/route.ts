@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { messengerPushEnabled, enqueueTest } from "@/lib/messaging/push";
+import { getCurrentSessionTokenHash, getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import {
   encryptPushSubscription,
@@ -65,7 +66,7 @@ export async function GET() {
     const user = await authorizedUser();
     if (user === false) return jsonTooManyRequests();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
-    return NextResponse.json({ available: pushAvailable(), publicKey: pushAvailable() ? process.env.WEB_PUSH_VAPID_PUBLIC_KEY : null }, { headers });
+    return NextResponse.json({ messagesAvailable: messengerPushEnabled(), available: pushAvailable(), publicKey: pushAvailable() ? process.env.WEB_PUSH_VAPID_PUBLIC_KEY : null }, { headers });
   } catch {
     return NextResponse.json({ error: "Не удалось проверить push-настройки." }, { status: 503, headers });
   }
@@ -79,13 +80,35 @@ export async function POST(request: Request) {
     if (user === false) return jsonTooManyRequests();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
     if (!pushAvailable()) return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
+    const account=request.headers.get("x-two-account");
+    if(account && account!==user.id)return new NextResponse(null,{status:409,headers});
     const body = await readJson(request);
     const options = localPushOptions();
+    if(body?.action==="test" && messengerPushEnabled()){
+      if(!await consumeRateLimit("push-test:"+user.id,3,600))return jsonTooManyRequests();
+      const client=await db.connect();
+      let done=false;
+      try{
+        await client.query("BEGIN");
+        const count=await enqueueTest(client,user.id);
+        await client.query("COMMIT");done=true;
+        return NextResponse.json({queued:Boolean(count)},{headers});
+      }finally{client.release(!done)}
+    }
     const subscription = normalizePushSubscription(body?.subscription, options);
     if (!subscription) return NextResponse.json({ error: "Проверьте данные подписки." }, { status: 400, headers });
     const secret = process.env.NOTIFICATION_SUBSCRIPTION_SECRET ?? "";
     const sealed = encryptPushSubscription(subscription, secret, undefined, options);
-    await db.query(`WITH saved_subscription AS (
+    const token=await getCurrentSessionTokenHash();
+    const client=await db.connect();
+    let done=false;
+    try{
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended(encode($1::bytea,'hex'),343))",[sealed.endpointHash]);
+    await client.query("SELECT set_config('app.notification_worker','1',true)");
+    await client.query("DELETE FROM user_push_subscriptions WHERE endpoint_hash=$1 AND user_id<>$2",[sealed.endpointHash,user.id]);
+    await client.query("SELECT set_config('app.notification_worker','0',true)");
+    await client.query(`WITH saved_subscription AS (
       INSERT INTO user_push_subscriptions
         (user_id, endpoint_hash, encrypted_subscription, encryption_iv, encryption_tag, updated_at)
       VALUES ($1::uuid, $2::bytea, $3::bytea, $4::bytea, $5::bytea, NOW())
@@ -97,6 +120,13 @@ export async function POST(request: Request) {
     SELECT user_id FROM saved_subscription
     ON CONFLICT DO NOTHING`,
     [user.id, sealed.endpointHash, sealed.ciphertext, sealed.iv, sealed.tag]);
+    if(messengerPushEnabled()){
+      const bound=await client.query(`UPDATE user_push_subscriptions s SET session_id=a.id FROM sessions a
+       WHERE s.user_id=$1 AND s.endpoint_hash=$2 AND a.user_id=s.user_id AND a.token_hash=$3 AND a.expires_at>now()`,[user.id,sealed.endpointHash,token]);
+      if(!bound.rowCount)throw Error("Session changed");
+    }
+    await client.query("COMMIT");done=true;
+    }finally{client.release(!done)}
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
     console.error("Push subscription could not be saved.", safeDatabaseDiagnostic(error, "persist_push_subscription", requestId));
@@ -114,6 +144,8 @@ export async function DELETE(request: Request) {
     if (!parseNotificationSubscriptionSecret(process.env.NOTIFICATION_SUBSCRIPTION_SECRET)) {
       return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
     }
+    const account=request.headers.get("x-two-account");
+    if(account && account!==user.id)return new NextResponse(null,{status:409,headers});
     const body = await readJson(request);
     const options = localPushOptions();
     if (typeof body?.endpoint !== "string" || !isAllowedPushEndpoint(body.endpoint, options)) {

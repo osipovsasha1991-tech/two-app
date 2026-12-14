@@ -1,4 +1,5 @@
 
+import { messengerPushEnabled } from "@/lib/messaging/push";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 
@@ -19,7 +20,7 @@ export async function GET() {
     }
 
     return NextResponse.json(
-      { user, messagingEnabled: process.env.TWO_MESSAGING_ENABLED === "1" },
+      { user, messengerPush: messengerPushEnabled(), messagingEnabled: process.env.TWO_MESSAGING_ENABLED === "1" },
       {
         headers: { "Cache-Control": "no-store" },
       }

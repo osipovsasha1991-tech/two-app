@@ -200,6 +200,11 @@ export function buildNeutralPushPayload(deliveryKey) {
   return JSON.stringify({ title: "TWO", body: "В TWO есть новое напоминание.", path: "/space", tag: notificationDeliveryTag(deliveryKey) });
 }
 
+export function buildMessagePushPayload(key,hint) {
+  if(hint!==null && !/^[0-9a-f]{32}$/.test(hint))throw Error("Invalid chat hint");
+  return JSON.stringify({type:hint?"message":"push_test",tag:notificationDeliveryTag(key),hint});
+}
+
 export function retryPlan(statusCode, attempts, now = new Date()) {
   const status = Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null;
   if (status === 404 || status === 410) return { action: "remove-subscription", statusCode: status, nextAttemptAt: null };

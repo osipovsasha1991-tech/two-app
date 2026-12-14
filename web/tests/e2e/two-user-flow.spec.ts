@@ -633,9 +633,20 @@ test("messaging: two independent clients, receipts, reconnect and personal archi
     await api(a,"POST",base+"/couple",{kind:"group"},400);
     await api(a,"POST",endpoint,{text:"x",clientMessageId:randomUUID(),sender_id:randomUUID()},400);
     const item={text:"🌿 Привет",clientMessageId:randomUUID()};
+    const devices=[randomUUID(),randomUUID()];
+    for(const device of devices)await api(b,"POST","/api/notifications/push-subscription",{
+      subscription:{endpoint:"http://push-sink:8765/push/"+device,keys:{auth:randomBytes(16).toString("base64url"),p256dh:randomBytes(65).toString("base64url")}}
+    });
     const sent=await Promise.all([api(a,"POST",endpoint,item),api(a,"POST",endpoint,item)]);
     expect(asRecord(sent[0].data.data).message).toEqual(asRecord(sent[1].data.data).message);
     await api(a,"POST",endpoint,{...item,text:"другое"},409);
+    for(const device of devices){
+      await expect.poll(async()=> (await fetch("http://push-sink:8765/received/"+device)).status,{timeout:15000}).toBe(204);
+      await api(b,"DELETE","/api/notifications/push-subscription",{endpoint:"http://push-sink:8765/push/"+device});
+    }
+    await api(b,"PATCH",path+"/settings",{muted:true,hours:8});
+    expect(asRecord((await api(b,"GET",path)).data.data).muted).toBe(true);
+    await api(b,"PATCH",path+"/settings",{muted:false});
     await page.goto(appOrigin+"/space?tab=chats");
     await expect(page.locator(".chat-row").first()).toBeVisible();
     await checkLayout(page,"chats");
@@ -1009,4 +1020,31 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     await api(b,"POST","/api/messaging/conversations/"+fresh+"/messages",{text:"ответ",replyId:sent.id,clientMessageId:randomUUID()},404);
     expect((await result(b,"/search",{query:"Дневник"})).items).toHaveLength(1);
   }finally{await b.close();await outsider.close();}
+});
+
+test("message push link resolves only live membership and preserves personal preferences",async({page,browser})=>{
+  test.setTimeout(90000);
+  const a=page.context();
+  const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  try{
+    await registerAndVerify(a,"Тест перехода");
+    await registerAndVerify(b,"Тест настроек");
+    const space=await api(a,"POST","/api/couples/create",{name:"Проверка уведомлений"},201);
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
+    const base="/api/messaging/conversations";
+    const id=String(asRecord((await api(a,"POST",base+"/couple",{})).data.data).id);
+    const list=asRecord((await api(a,"GET",base)).data.data).items as JsonRecord[];
+    const link=appOrigin+"/space?tab=chats&push="+list[0].hint;
+    await api(b,"POST",base+"/"+id+"/messages",{text:"Из уведомления",clientMessageId:randomUUID()});
+    await page.goto(link);
+    await expect(page.getByText("Из уведомления",{exact:true})).toBeVisible({timeout:15000});
+    await expect(page.getByText("Новые сообщения",{exact:true})).toBeVisible();
+    await api(a,"POST","/api/notifications",{action:"messages",enabled:false,sounds:true});
+    expect((await api(a,"GET","/api/notifications")).data.messages).toEqual({enabled:false,sounds:true});
+    expect((await api(b,"GET","/api/notifications")).data.messages).toEqual({enabled:true,sounds:false});
+    await api(b,"POST","/api/couples/leave",{});
+    await page.goto(link);
+    await expect(page.getByText(/Переписка больше недоступна/)).toBeVisible({timeout:15000});
+    await expect(page.locator(".chat-room")).toHaveCount(0);
+  }finally{await b.close()}
 });

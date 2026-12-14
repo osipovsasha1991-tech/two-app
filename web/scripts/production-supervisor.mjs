@@ -103,7 +103,7 @@ function workerRequest(options, cleanup) {
         : `http://127.0.0.1:${port}/api/internal/notification-delivery`;
       const response = await fetchImpl(url, {
         method: "POST",
-        headers: { authorization: `Bearer ${secret}` },
+        headers: { authorization: `Bearer ${secret}`, ...(options.fast?{"x-two-fast":"1"}:{}) },
         cache: "no-store",
         credentials: "omit",
         redirect: "error",
@@ -337,8 +337,15 @@ export async function runProductionSupervisor(config, {
       if (ready) {
         healthyAt = Date.now();
         logger.info("[notification-supervisor] Next.js health check passed.");
+        const quick=process.env.TWO_MESSAGING_ENABLED==="1" && process.env.TWO_MESSENGER_PUSH_ENABLED==="1";
+        let calendarDue=0;
         schedulers = [createNonOverlappingScheduler({
-          runOnce: createNotificationWorkerRequest({ port: config.port, secret: config.secret, fetchImpl }),
+          intervalMs:quick?2000:WORKER_INTERVAL_MS,
+          runOnce: signal=>{
+            const fast=quick && Date.now()<calendarDue;
+            if(!fast)calendarDue=Date.now()+WORKER_INTERVAL_MS;
+            return createNotificationWorkerRequest({ port: config.port, secret: config.secret, fetchImpl, fast })(signal);
+          },
           onResult: (result) => safeLogWorkerResult(result, logger, "notification-scheduler"),
         })];
         if (config.cleanupSecret) {

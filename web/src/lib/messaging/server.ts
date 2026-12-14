@@ -1,3 +1,5 @@
+import { deferDuringQuietHours } from "../notification-time-core.mjs";
+import { chatHint, enqueueChatPush, messengerPushEnabled } from "./push";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { decrypt, encrypt, keyring, unwrap, validText, wrap } from "./crypto.mjs";
@@ -34,7 +36,7 @@ export async function ensureChat(client:PoolClient, couple:string, ring:Ring) {
 
 const visible="NOT m.deleted AND NOT EXISTS (SELECT FROM messaging.actions h WHERE h.message_id=m.id AND h.kind='hide')";
 const summary = `SELECT c.*, k.wrapped,k.kek_version,
-  coalesce(s.muted,false) muted,coalesce(s.hidden,false) hidden,
+  ${messengerPushEnabled()?"coalesce(s.muted OR s.muted_until>now(),false)":"coalesce(s.muted,false)"} muted,coalesce(s.hidden,false) hidden,
   coalesce(me.seen,0) seen,coalesce(peer.seen,0) peer_seen,coalesce(peer.delivered,0) peer_delivered,
   peer.typing_until > clock_timestamp() typing,
   CASE WHEN c.closed_at IS NULL THEN p.display_name END partner,
@@ -138,7 +140,7 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
       const preview=row?message(row,c.id,user,dek):null;
       const item=media.find(f=>f.message_id===row?.id);
       const label=item?({photo:"Фото",video:"Видео",voice:"Голосовое сообщение",document:"Документ"} as Record<string,string>)[metadata(item,dek).kind]:"";
-      return {id:c.id,archived:!!c.closed_at,closedAt:c.closed_at,partner:c.partner,avatar:c.avatar,
+      return {id:c.id,hint:chatHint(c.id),archived:!!c.closed_at,closedAt:c.closed_at,partner:c.partner,avatar:c.avatar,
         unread:c.unread,muted:c.muted,preview:[label,preview?.text.slice(0,100)].filter(Boolean).join(" · "),time:preview?.createdAt??c.created_at};
     });
     let state=couple?"waiting":"no_space";
@@ -198,10 +200,25 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
       ORDER BY seq ${sync?"ASC":"DESC"} LIMIT 41`,[id,c.last_seq,sync?cursor:before]);
     const page=result.rows.slice(0,40);
     if(!sync) page.reverse();
-    return {...info,...updates,messages:await hydrate(client,page,id,user,dek),more:result.rows.length>40,cursor:page.at(-1)?.seq??cursor??"0"};
+    let soundAllowed=false;
+    if(sync && messengerPushEnabled() && !archived && !c.muted && page.some(m=>m.sender_id!==user)){
+      const pref=(await client.query("SELECT message_sounds,time_zone,quiet_hours_start,quiet_hours_end FROM user_notification_settings WHERE user_id=$1",[user])).rows[0];
+      const now=new Date();
+      soundAllowed=!!pref?.message_sounds && deferDuringQuietHours(now,{timeZone:pref.time_zone,quietHoursStart:pref.quiet_hours_start?.slice(0,5),quietHoursEnd:pref.quiet_hours_end?.slice(0,5)})?.getTime()===now.getTime();
+    }
+    return {...info,...updates,soundAllowed,messages:await hydrate(client,page,id,user,dek),more:result.rows.length>40,cursor:page.at(-1)?.seq??cursor??"0"};
   }
   if(method==="PATCH" && action==="settings"){
     const field=archived?"hidden":"muted";
+    if(!archived && messengerPushEnabled()){
+      fields(body,"muted","hours");
+      const hours=body.hours??0;
+      requireInput(typeof body.muted==="boolean" && [0,1,8,24].includes(hours as number) && (!hours || body.muted));
+      await client.query(`INSERT INTO messaging.conversation_settings(conversation_id,user_id,muted,muted_until)
+        VALUES($1,$2,$3,CASE WHEN $4::integer>0 THEN now()+make_interval(hours=>$4::integer) END)
+        ON CONFLICT(conversation_id,user_id) DO UPDATE SET muted=excluded.muted,muted_until=excluded.muted_until`,[id,user,body.muted&&!hours,hours]);
+      return {ok:true};
+    }
     fields(body,field);
     requireInput(typeof body[field]==="boolean");
     await client.query(`INSERT INTO messaging.conversation_settings(conversation_id,user_id,${field})
@@ -244,6 +261,7 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
       if(Number(quota.rows[0].used)>536870912)throw new ChatError(409,"quota");
     }
     await client.query("UPDATE messaging.conversation_members SET typing_until=NULL WHERE conversation_id=$1 AND user_id=$2",[id,user]);
+    await enqueueChatPush(client,mid);
     return {message:(await hydrate(client,[row],id,user,dek))[0]};
   }
   if(action==="typing"){

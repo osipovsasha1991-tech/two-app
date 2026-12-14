@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   }
   const declaredLength = Number(request.headers.get("content-length") || 0);
   if (declaredLength > 0) return NextResponse.json({ error: "Тело запроса не поддерживается." }, { status: 400, headers });
-  const run = startWorker();
+  const run = startWorker(new Date(),request.headers.get("x-two-fast")==="1");
   if (!run.started) return NextResponse.json({ error: "Обработчик уже выполняется." }, { status: 409, headers });
 
   const requestId = randomUUID();

@@ -2,10 +2,10 @@
 export function createSingleFlight(task) {
   if (typeof task !== "function") throw new Error("Single-flight task must be a function.");
   let active = false;
-  return function start() {
+  return function start(...args) {
     if (active) return { started: false };
     active = true;
-    const promise = Promise.resolve().then(task).finally(() => { active = false; });
+    const promise = Promise.resolve().then(()=>task(...args)).finally(() => { active = false; });
     return { started: true, promise };
   };
 }

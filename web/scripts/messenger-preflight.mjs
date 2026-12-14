@@ -7,6 +7,7 @@ import { assertExplicitProductionReadOnlyPreflightTarget } from "./db-target-gua
 import { validateProductionSchedulerConfig } from "./production-supervisor.mjs";
 import { keyring, wrap, unwrap } from "../src/lib/messaging/crypto.mjs";
 
+const pushHash="10b0e275f3be9a954867ed753837babe63388507af2f488dec9276cdc902cd51";
 const hashes = [
   "6de33bc1535dc34a3d8f8ccc10ed714be16f03959eefa1cfc1b5748b0d61a1db",
   "6563acbd56e8860af5cde14d341430be5971b0767741881b0183ba828e6253dc",
@@ -18,12 +19,13 @@ function check(ok, stage) {
 export async function releaseFiles() {
   const dir = new URL("../database/migrations/", import.meta.url);
   const files = (await readdir(dir)).filter(f => f.endsWith(".sql")).sort();
-  check(files.length === 29, "queue");
-  for (const [i, file] of files.slice(26).entries()) {
+  check(files.length === 30, "queue");
+  for (const [i, file] of files.slice(26,29).entries()) {
     const sql = await readFile(new URL(file, dir), "utf8");
     check(file.startsWith("202612130"+(i+1)+"_") &&
       createHash("sha256").update(sql.replaceAll("\r\n","\n")).digest("hex") === hashes[i], "migration checksum");
   }
+  check(files[29]==="2026121401_messenger_push.sql" && createHash("sha256").update((await readFile(new URL(files[29],dir),"utf8")).replaceAll("\r\n","\n")).digest("hex")===pushHash,"push checksum");
   return files;
 }
 export function checkKeys(env) {
@@ -40,8 +42,9 @@ export function checkKeys(env) {
   }
 }
 export function checkLedger(files, rows, phase) {
-  const count = phase==="before" ? 26 : 29;
-  check(files.length===29 && rows.length===count && rows.every((r,i)=>r.version===files[i]), "ledger");
+  check(["before","after","rollback"].includes(phase),"phase");
+  const count = phase==="before" ? 29 : 30;
+  check(files.length===30 && rows.length===count && rows.every((r,i)=>r.version===files[i]), "ledger");
 }
 const updates = {
   conversations:"last_seq revision", conversation_members:"delivered seen typing_until",
@@ -68,16 +71,34 @@ export async function inspect(client, files, phase, database, user, log=console.
       FROM pg_roles WHERE rolname=current_user`,[database,user]);
     stage="ledger";
     checkLedger(files,(await client.query("SELECT version FROM public.schema_migrations ORDER BY version")).rows,phase);
-    log("PASS ledger "+(phase==="before"?"26, pending 2026121301..03":"29"));
+    log("PASS ledger "+(phase==="before"?"29, pending 2026121401":"30"));
     if(phase==="before") {
-      await one("migration permissions",`SELECT has_database_privilege(current_database(),'CREATE')
-        AND pg_has_role(relowner,'USAGE') AND has_table_privilege(oid,'TRIGGER')
-        AND has_language_privilege('plpgsql','USAGE') AND has_language_privilege('sql','USAGE')
-        AS ok FROM pg_class WHERE oid='public.couple_members'::regclass`);
-      await one("no partial installation",`SELECT to_regnamespace('messaging') IS NULL
-        AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='public.couple_members'::regclass AND attname='membership_id' AND NOT attisdropped)
-        AND NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='public.couple_members'::regclass AND tgname='messaging_membership') AS ok`);
-      return;
+      await one("migration permissions",`SELECT count(*)=4 AND bool_and(pg_has_role(relowner,'USAGE')) AND has_table_privilege('public.sessions','REFERENCES') AS ok
+        FROM pg_class WHERE oid IN ('public.user_notification_settings'::regclass,'public.user_push_subscriptions'::regclass,
+        'public.notification_delivery_outbox'::regclass,'messaging.conversation_settings'::regclass)`);
+      await one("no partial installation",`SELECT EXISTS(SELECT FROM pg_constraint WHERE
+        conrelid='public.notification_delivery_outbox'::regclass AND conname='notification_delivery_outbox_kind_check'
+        AND contype='c' AND convalidated) AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid IN
+        ('public.user_notification_settings'::regclass,'public.user_push_subscriptions'::regclass,'messaging.conversation_settings'::regclass)
+        AND attname IN ('messages_enabled','message_sounds','session_id','muted_until') AND NOT attisdropped) AS ok`);
+    } else {
+      await one("membership push",`SELECT has_column_privilege('messaging.conversation_settings','muted_until','UPDATE')
+        AND has_column_privilege('public.user_push_subscriptions','session_id','UPDATE')
+        AND has_column_privilege('public.user_notification_settings','messages_enabled','UPDATE')
+        AND has_column_privilege('public.user_notification_settings','message_sounds','UPDATE')
+        AND to_regclass('public.push_chat_due') IS NOT NULL
+        AND to_regclass('public.push_chat_expiry') IS NOT NULL
+        AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='public.user_push_subscriptions'::regclass
+          AND confrelid='public.sessions'::regclass AND confdeltype='c' AND convalidated
+          AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='public.user_push_subscriptions'::regclass AND attname='session_id')]) AS ok`);
+      if(phase==="rollback"){
+        await one("outbox visibility",`SELECT set_config('app.notification_worker','1',true)='1'
+          AND EXISTS(SELECT FROM pg_policies WHERE schemaname='public' AND tablename='notification_delivery_outbox'
+            AND policyname='two_notification_delivery_outbox_worker' AND cmd='ALL'
+            AND qual LIKE '%app.notification_worker%') AS ok`);
+        await one("legacy worker compatibility",`SELECT NOT EXISTS(SELECT FROM public.notification_delivery_outbox
+          WHERE kind IN ('message','push_test') AND dead_at IS NULL AND delivered_at IS NULL) AS ok`);
+      }
     }
     await one("membership",`SELECT has_schema_privilege('messaging','USAGE') AND
       EXISTS(SELECT FROM pg_attribute a JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conkey=ARRAY[a.attnum]
@@ -112,11 +133,12 @@ export async function inspect(client, files, phase, database, user, log=console.
 async function run(env,phase) {
   let stage="guard";
   try {
-    check(process.argv.length===3 && ["config","before","after","s3"].includes(phase),stage);
+    check(process.argv.length===3 && ["config","before","after","rollback","s3"].includes(phase),stage);
     const target=assertExplicitProductionReadOnlyPreflightTarget(env);
     check(!env.ALLOW_PRODUCTION_MIGRATIONS && !env.ALLOW_PRODUCTION_MIGRATION_ONCE &&
       (!env.TWO_DEPLOYMENT_ENV || env.TWO_DEPLOYMENT_ENV==="production") &&
-      env.TWO_MESSAGING_ENABLED==="0" && env.DB_USER && env.DB_PASSWORD && !env.TWO_LOCAL_PUSH_TRANSPORT,stage);
+      env.TWO_MESSAGING_ENABLED==="1" && (env.TWO_MESSENGER_PUSH_ENABLED??"0")==="0" &&
+      env.TWO_STORAGE_CLEANUP_ENABLED==="0" && env.DB_USER && env.DB_PASSWORD && !env.TWO_LOCAL_PUSH_TRANSPORT,stage);
     stage="worker configuration";
     validateProductionSchedulerConfig(env);
     check(/^\S+$/.test(env.STORAGE_CLEANUP_SECRET??"") && Buffer.byteLength(env.STORAGE_CLEANUP_SECRET)>=32,stage);
@@ -149,7 +171,7 @@ async function run(env,phase) {
       await inspect(client,files,phase,target.database,env.DB_USER,line=>console.info(line));
       console.info("PASS rollback");
     } catch(error) {
-      if(["identity/TLS/RLS","ledger","migration permissions","no partial installation","membership","policies/indexes",...Object.keys(updates)].includes(error?.message)) stage=error.message;
+      if(["identity/TLS/RLS","ledger","migration permissions","no partial installation","membership","membership push","outbox visibility","legacy worker compatibility","policies/indexes",...Object.keys(updates)].includes(error?.message)) stage=error.message;
       throw Error();
     } finally { await client.end(); }
   } catch {

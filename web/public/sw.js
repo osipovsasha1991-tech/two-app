@@ -17,30 +17,50 @@ self.addEventListener("message", (event) => {
   if (event.data === "TWO_SKIP_WAITING") self.skipWaiting();
 });
 
+self.addEventListener("pushsubscriptionchange",event=>{
+  event.waitUntil(self.clients.matchAll({type:"window"}).then(windows=>{
+    for(const client of windows)client.postMessage("TWO_PUSH_REFRESH");
+  }));
+});
+
 self.addEventListener("push", (event) => {
-  let tag;
+  let tag, hint, test=false;
   try {
     const data = event.data?.json();
+    if(data?.type==="message" && typeof data.hint==="string" && /^[a-f0-9]{32}$/.test(data.hint)) hint=data.hint;
+    test=data?.type==="push_test";
     if (typeof data?.tag === "string" && /^two-[a-f0-9]{24}$/.test(data.tag)) tag = data.tag;
   } catch { /* Notification content and destinations stay fixed in the worker. */ }
+  if(hint)event.waitUntil((async()=>{
+    try{
+      const response=await fetch("/api/messaging/unread",{cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(5000)});
+      if(response.status===401)return self.navigator.clearAppBadge?.();
+      if(!response.ok)return;
+      const n=(await response.json()).data?.unread;
+      if(Number.isSafeInteger(n)&&n>=0)await self.navigator.setAppBadge?.(n);
+    }catch{/* Foreground sync reconciles badges. */}
+  })());
   event.waitUntil(self.registration.showNotification("TWO", {
-    body: "В TWO есть новое напоминание.",
+    body: hint?"У вас новое сообщение в TWO":test?"Проверка уведомлений TWO":"В TWO есть новое напоминание.",
     icon: "/icon1",
     badge: "/icon1",
     ...(tag ? { tag } : {}),
     renotify: false,
-    data: { path: "/space" },
+    data: hint?{hint}:{ path: "/space" },
   }));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil((async () => {
-    const target = new URL("/space", self.location.origin).href;
+    const hint=event.notification.data?.hint;
+    const url=new URL("/space", self.location.origin);
+    if(typeof hint==="string" && /^[a-f0-9]{32}$/.test(hint))url.search="?tab=chats&push="+hint;
+    const target=url.href;
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const client of windows) {
       if (new URL(client.url).origin !== self.location.origin) continue;
-      const navigated = await client.navigate(target);
+      const navigated = await client.navigate(target).catch(()=>null);
       if (navigated) return navigated.focus();
     }
     return self.clients.openWindow(target);

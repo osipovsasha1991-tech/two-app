@@ -1,4 +1,5 @@
 import { exerciseLocalCleanup } from "./local-cleanup.mjs";
+import { inspect } from "../../scripts/messenger-preflight.mjs";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
@@ -150,16 +151,51 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const entries = await readdir(directory, { withFileTypes: true });
         const versions = sortMigrationFiles(entries.filter((entry) => entry.isFile() && entry.name.endsWith(".sql")).map((entry) => entry.name));
         const migrations = await Promise.all(versions.map(async (version) => ({ version, sql: await readFile(new URL(`../../database/migrations/${version}`, import.meta.url), "utf8") })));
-        const previousReleaseLastVersion = "2026120918_notification_web_push.sql";
+        const previousReleaseLastVersion = "2026121303_rich_messaging.sql";
         const previousReleaseIndex = versions.indexOf(previousReleaseLastVersion);
         assert.ok(previousReleaseIndex >= 0, "The known previous release migration must remain in the queue.");
         const priorRelease = migrations.slice(0, previousReleaseIndex + 1);
         const priorOutcomes = await runMigrationQueueOnClient(client, priorRelease);
         assert.deepEqual(priorOutcomes.map((item) => item.status), priorRelease.map(() => "applied"), "The previous release schema must build from the test baseline.");
+        const probe = phase => inspect(client, versions, phase, target.database, process.env.TWO_TEST_DB_USER, ()=>{});
+        await probe("before");
+        const legacy=randomUUID();
+        await client.query("BEGIN");
+        await setContext(client,legacy);
+        await client.query("SELECT set_config('app.notification_worker','1',true)");
+        await client.query("INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test')",[legacy,legacy+"@example.invalid"]);
+        await client.query("INSERT INTO user_notification_settings(user_id,events_enabled) VALUES($1,false)",[legacy]);
+        const insertDevice=`INSERT INTO user_push_subscriptions(user_id,endpoint_hash,encrypted_subscription,encryption_iv,encryption_tag)
+          VALUES($1,$2,$3,$4,$5) RETURNING id`;
+        const device=async()=> (await client.query(insertDevice,[legacy,randomBytes(32),randomBytes(32),randomBytes(12),randomBytes(16)])).rows[0].id;
+        const existing=await device();
+        const enqueue=(kind,id)=>client.query("INSERT INTO notification_delivery_outbox(user_id,subscription_id,delivery_key,kind,scheduled_at) VALUES($1,$2,$3,$3,now())",[legacy,id,kind]);
+        await enqueue("birthday",existing);
+        await client.query("COMMIT");
         const upgradeOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.deepEqual(upgradeOutcomes.map((item) => item.version), versions, "Upgrade must process every migration in filename order.");
         assert.ok(upgradeOutcomes.slice(0, previousReleaseIndex + 1).every((item) => item.status === "skipped"), "Already registered previous-release versions must be skipped.");
         assert.ok(upgradeOutcomes.slice(previousReleaseIndex + 1).every((item) => item.status === "applied"), "Only changes after the previous release should be applied.");
+        await probe("after");
+        await client.query("BEGIN");
+        await setContext(client,legacy);
+        await client.query("SELECT set_config('app.notification_worker','1',true)");
+        const preserved=()=>client.query(`SELECT 1 FROM user_push_subscriptions s JOIN user_notification_settings n USING(user_id)
+          JOIN notification_delivery_outbox o ON o.subscription_id=s.id WHERE s.id=$1 AND s.session_id IS NULL
+          AND NOT n.events_enabled AND n.messages_enabled AND NOT n.message_sounds AND o.kind='birthday'`,[existing]);
+        assert.equal((await preserved()).rowCount,1);
+        const fresh=await device(); // old client column list on the expanded schema
+        await enqueue("task",fresh);
+        const session=(await client.query("INSERT INTO sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id",[legacy,randomBytes(32).toString("hex")])).rows[0].id;
+        await client.query("UPDATE user_push_subscriptions SET session_id=$1 WHERE id=$2",[session,fresh]);
+        await client.query("DELETE FROM sessions WHERE id=$1",[session]);
+        assert.equal((await client.query("SELECT FROM notification_delivery_outbox WHERE subscription_id=$1",[fresh])).rowCount,0);
+        assert.equal((await preserved()).rowCount,1);
+        await enqueue("message",existing);
+        await client.query("COMMIT");
+        await assert.rejects(probe("rollback"),/legacy worker compatibility/);
+        await client.query("DELETE FROM users WHERE id=$1",[legacy]);
+        await probe("rollback");
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }

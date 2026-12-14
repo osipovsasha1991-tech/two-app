@@ -48,6 +48,8 @@ export default function AuthPage() {
     const next = getNextPath();
     if (next.startsWith("/join/")) {
       router.replace(next);
+    } else if (/^\/space\?tab=chats&push=[0-9a-f]{32}$/.test(next)) {
+      router.replace(next);
     } else if (data.couple) {
       router.replace("/space");
     } else {

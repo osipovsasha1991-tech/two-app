@@ -141,6 +141,7 @@ services:
     environment:
       NODE_ENV: production
       TWO_MESSAGING_ENABLED: "1"
+      TWO_MESSENGER_PUSH_ENABLED: "1"
       TWO_MESSAGING_KEK: ${TWO_LOCAL_CHAT_KEK:-}
       TWO_DEPLOYMENT_ENV: local-integration
       TWO_LOCAL_INTEGRATION_CONFIRM: ${TWO_LOCAL_INTEGRATION_CONFIRM:?Run npm run local:env first}

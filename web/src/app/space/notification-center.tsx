@@ -45,6 +45,8 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [messages,setMessages]=useState<{enabled:boolean;sounds:boolean}|null>(null);
+  const [permission,setPermission]=useState("Не поддерживается");
   const [pushAvailable, setPushAvailable] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
@@ -60,6 +62,7 @@ export default function NotificationCenter() {
       setItems(result.notifications);
       setUnreadCount(result.unreadCount);
       setSettings(result.settings);
+      if(result.messages)setMessages(result.messages);
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось загрузить уведомления.");
@@ -67,6 +70,7 @@ export default function NotificationCenter() {
   }, []);
 
   const loadPushConfig = useCallback(async () => {
+    if("Notification" in window)setPermission({granted:"Разрешено",denied:"Запрещено",default:"Не запрошено"}[Notification.permission]);
     try {
       const response = await fetch("/api/notifications/push-subscription", { cache: "no-store" });
       if (!response.ok) return;
@@ -106,6 +110,23 @@ export default function NotificationCenter() {
     return result;
   }
 
+  async function changeMessages(next:{enabled:boolean;sounds:boolean}){
+    setBusy(true);
+    try{
+      await send("messages",next);
+      setMessages(next);setMessage("");
+
+    }catch{setMessage("Не удалось сохранить настройки сообщений.");}
+    finally{setBusy(false);}
+  }
+  async function testMessage(){
+    setBusy(true);
+    try{
+      const response=await fetch("/api/notifications/push-subscription",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"test"})});
+      setMessage(response.ok&&(await response.json()).queued?"Проверка в очереди. Дождитесь системного уведомления.":"Проверка недоступна. Проверьте подписку или попробуйте позже.");
+    }catch{setMessage("Не удалось поставить проверку в очередь.");}
+    finally{setBusy(false);}
+  }
   async function markRead(id: string) {
     setBusy(true);
     try { await send("read", { id }); await load(); }
@@ -126,6 +147,7 @@ export default function NotificationCenter() {
     try {
       const result = await send("settings", { settings: next });
       setSettings(result.settings);
+      if(result.messages)setMessages(result.messages);
       await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить настройку."); }
     finally { setBusy(false); }
@@ -138,6 +160,7 @@ export default function NotificationCenter() {
     try {
       const result = await send("settings", { settings: next });
       setSettings(result.settings);
+      if(result.messages)setMessages(result.messages);
       setMessage("");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить тихие часы."); }
     finally { setBusy(false); }
@@ -153,6 +176,7 @@ export default function NotificationCenter() {
     try {
       const result = await send("settings", { settings: next });
       setSettings(result.settings);
+      if(result.messages)setMessages(result.messages);
       setMessage("");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить тихие часы."); }
     finally { setBusy(false); }
@@ -188,6 +212,7 @@ export default function NotificationCenter() {
       // This call is made directly from the user's button action, before any permission-related await.
       const permissionRequest = Notification.requestPermission();
       const permission = await permissionRequest;
+      setPermission({granted:"Разрешено",denied:"Запрещено",default:"Не запрошено"}[permission]);
       if (permission !== "granted") {
         setMessage("Разрешение на системные уведомления не выдано.");
         return;
@@ -249,6 +274,13 @@ export default function NotificationCenter() {
             {!pushAvailable && <p className="mt-2 text-xs text-[var(--muted)]">Системные уведомления пока не настроены на сервере.</p>}
             {pushEnabled && <p className="mt-2 text-xs text-[var(--muted)]">Подписка активна на этом устройстве.</p>}
           </div>
+          {messages&&<div className="mt-4 grid gap-2 border-t border-[var(--line)] pt-3 text-sm">
+            <h3 className="font-serif text-lg">Сообщения</h3>
+            <label className="flex min-h-11 items-center justify-between">Новые сообщения<input type="checkbox" className="size-5 accent-[var(--forest)]" checked={messages.enabled} disabled={busy} onChange={e=>void changeMessages({...messages,enabled:e.target.checked})}/></label>
+            <label className="flex min-h-11 items-center justify-between">Звуки в приложении<input type="checkbox" className="size-5 accent-[var(--forest)]" checked={messages.sounds} disabled={busy} onChange={e=>void changeMessages({...messages,sounds:e.target.checked})}/></label>
+            <p className="text-xs text-[var(--muted)]">Системное разрешение · {permission}. На iPhone откройте TWO в Safari, выберите «Поделиться» → «На экран Домой» и включите уведомления в установленном приложении. Тихие часы выше действуют и для сообщений. Звук уведомлений и фокусирование управляются системой.</p>
+            <button type="button" data-button-variant="primary" className="min-h-11 rounded-full bg-[var(--forest)] px-4 text-white" disabled={busy||!pushEnabled} onClick={()=>void testMessage()}>Проверить уведомления</button>
+          </div>}
         </section>
         {message && <p role="status" className="text-sm text-[var(--color-error)]">{message}</p>}
         <section aria-label="Уведомления" className="grid gap-3 border-t border-[var(--line)] pt-4">

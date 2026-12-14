@@ -1,3 +1,4 @@
+import { chatHint, messengerPushEnabled } from "@/lib/messaging/push";
 import { sendNotification } from "web-push";
 import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
@@ -5,7 +6,7 @@ import { loadNotificationSourceData, persistNotificationCandidates, persistNotif
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import {
   buildNotificationDeliveryCandidates,
-  notificationDeliveryTag,
+  notificationDeliveryTag, buildMessagePushPayload,
   decryptPushSubscription,
   isValidVapidConfig,
   parseNotificationSubscriptionSecret,
@@ -27,7 +28,7 @@ type ClaimedDelivery = {
   subscriptionId: string;
   leaseToken: string;
   attempts: number;
-  kind: "event" | "birthday" | "anniversary" | "trip" | "task";
+  kind: "event" | "birthday" | "anniversary" | "trip" | "task" | "message" | "push_test";
   deliveryKey: string;
   subscription: PushSubscriptionRecord | null;
 };
@@ -125,7 +126,7 @@ async function processUserQueueItem(item: ClaimedUser, now: Date) {
     await client.query(`DELETE FROM notification_delivery_outbox
       WHERE user_id=$1::uuid AND delivered_at IS NULL AND dead_at IS NULL
         AND (lease_until IS NULL OR lease_until < NOW())
-        AND delivery_key <> ALL($2::text[])`, [item.userId, validKeys]);
+        AND kind NOT IN ('message','push_test') AND delivery_key <> ALL($2::text[])`, [item.userId, validKeys]);
     await client.query(`UPDATE notification_user_queue
       SET failures=0, next_run_at=NOW() + INTERVAL '1 minute', lease_until=NULL, lease_token=NULL, updated_at=NOW()
       WHERE user_id=$1::uuid AND lease_token=$2::uuid`, [item.userId, item.leaseToken]);
@@ -142,11 +143,11 @@ async function deferUserQueueItem(item: ClaimedUser) {
   });
 }
 
-async function claimDeliveries(limit: number): Promise<ClaimedDelivery[]> {
+async function claimDeliveries(limit: number, chat=false): Promise<ClaimedDelivery[]> {
   return transaction(async (client) => {
     const result = await client.query(`WITH due AS (
         SELECT id FROM notification_delivery_outbox
-        WHERE next_attempt_at <= NOW() AND scheduled_at <= NOW()
+        WHERE kind ${chat?'':'NOT'} IN ('message','push_test') AND next_attempt_at <= NOW() AND scheduled_at <= NOW()
           AND delivered_at IS NULL AND dead_at IS NULL
           AND attempts < 8 AND (lease_until IS NULL OR lease_until < NOW())
         ORDER BY next_attempt_at, id
@@ -181,10 +182,10 @@ function localPushOptions() {
 
 async function dispatchPush(subscription: PushSubscriptionRecord, payload: string, deliveryKey: string, vapidDetails: { subject: string; publicKey: string; privateKey: string }) {
   if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") {
-    return sendNotification(subscription, payload, { vapidDetails, TTL: 3600, urgency: "normal", topic: notificationDeliveryTag(deliveryKey), timeout: 10000 });
+    return sendNotification(subscription, payload, { vapidDetails, TTL: deliveryKey.startsWith("chat:") ? 120 : 3600, urgency: deliveryKey.startsWith("chat:") ? "high" : "normal", topic: notificationDeliveryTag(deliveryKey), timeout: 10000 });
   }
   const options = localPushOptions();
-  if (!isAllowedPushEndpoint(subscription.endpoint, options)) throw Object.assign(new Error("Local push endpoint rejected"), { statusCode: 400 });
+  if (new URL(subscription.endpoint).origin!=="http://push-sink:8765" || !isAllowedPushEndpoint(subscription.endpoint, options)) throw Object.assign(new Error("Local push endpoint rejected"), { statusCode: 400 });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -242,8 +243,71 @@ async function settleDelivery(item: ClaimedDelivery, plan: { action: string; sta
   });
 }
 
-export async function runNotificationWorker(now = new Date()) {
+async function chatTarget(item:ClaimedDelivery) {
+  return transaction(async client=>{
+    await setUserScope(client,item.userId);
+    const test=item.kind==="push_test";
+    const result=await client.query(`SELECT n.time_zone,n.quiet_hours_start,n.quiet_hours_end,
+        s.encrypted_subscription,s.encryption_iv,s.encryption_tag,${test?"NULL::uuid":"c.id"} AS chat
+      FROM notification_delivery_outbox o
+      JOIN user_push_subscriptions s ON s.id=o.subscription_id AND s.user_id=o.user_id
+      JOIN sessions a ON a.id=s.session_id AND a.user_id=s.user_id AND a.expires_at>now()
+      LEFT JOIN user_notification_settings n ON n.user_id=o.user_id
+      ${test?"":`JOIN messaging.messages m ON m.id=$4::uuid AND m.sender_id<>o.user_id AND NOT m.deleted
+        JOIN messaging.conversations c ON c.id=m.conversation_id AND messaging.current_pair(c)
+        LEFT JOIN messaging.conversation_settings pref ON pref.conversation_id=c.id AND pref.user_id=o.user_id
+        LEFT JOIN messaging.conversation_members r ON r.conversation_id=c.id AND r.user_id=o.user_id`}
+      WHERE o.id=$1 AND o.lease_token=$2 AND o.user_id=$3 AND o.created_at>now()-interval '24 hours'
+        AND NOT EXISTS(SELECT FROM user_push_subscriptions other WHERE other.endpoint_hash=s.endpoint_hash AND other.user_id<>s.user_id)
+      ${test?"":`AND n.messages_enabled IS NOT FALSE AND pref.muted IS NOT TRUE
+        AND (pref.muted_until IS NULL OR pref.muted_until<=o.created_at)
+        AND coalesce(r.seen,0)<m.seq
+        AND NOT EXISTS(SELECT FROM messaging.actions h WHERE h.message_id=m.id AND h.kind='hide')`}`,
+      [item.id,item.leaseToken,item.userId,...(test?[]:[item.deliveryKey.slice(5)])]);
+    return result.rows[0];
+  });
+}
+
+async function chatBatch(vapid:Parameters<typeof dispatchPush>[3]) {
+  const batch=await claimDeliveries(32,true);
+  async function lane(){
+    while(batch.length){
+      const job=batch.shift()!;
+      await processNotificationDeliveries({
+        claim:async()=>[job],
+        send:async()=>{
+          const row=await chatTarget(job);
+          if(!row)return {cancel:true};
+          const now=new Date();
+          const allowed=deferDuringQuietHours(now,mapSettings(row));
+          if(!allowed)return {cancel:true};
+          if(allowed>now)return {deferUntil:allowed.toISOString()};
+          const subscription=decryptPushSubscription({ciphertext:row.encrypted_subscription,iv:row.encryption_iv,tag:row.encryption_tag},process.env.NOTIFICATION_SUBSCRIPTION_SECRET??"",localPushOptions());
+          const payload=buildMessagePushPayload(job.deliveryKey,row.chat?chatHint(row.chat):null);
+          const response=await dispatchPush(subscription,payload,job.deliveryKey,vapid);
+          return {statusCode:response.statusCode};
+        },
+        settle:async(_,plan)=>settleDelivery(job,plan)
+      });
+    }
+  }
+  const count=batch.length;
+  const lanes=await Promise.allSettled(Array.from({length:Math.min(count,6)},lane));
+  if(lanes.some(l=>l.status==="rejected"))throw Error("Chat batch failed");
+  return count;
+}
+
+export async function runNotificationWorker(now = new Date(), fast=false) {
   if (!pushConfigReady()) throw new Error("Notification delivery is not configured.");
+  let chatFailed=false;
+  const chatCount=messengerPushEnabled()?await chatBatch({
+    subject:process.env.WEB_PUSH_CONTACT??"", publicKey:process.env.WEB_PUSH_VAPID_PUBLIC_KEY??"", privateKey:process.env.WEB_PUSH_VAPID_PRIVATE_KEY??""
+  }).catch(()=>{chatFailed=true;return 0;}):0;
+  if(fast && chatFailed)throw Error("Chat batch failed");
+  if(fast)return {chatCount};
+  if(messengerPushEnabled())await transaction(client=>client.query(`DELETE FROM notification_delivery_outbox WHERE id IN (
+    SELECT id FROM notification_delivery_outbox WHERE kind IN ('message','push_test') AND created_at<now()-interval '24 hours'
+    ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)).catch(()=>{chatFailed=true;});
   const userItems = await claimUsers(MAX_USERS_PER_RUN);
   let usersCompleted = 0;
   let usersFailed = 0;
@@ -286,5 +350,6 @@ export async function runNotificationWorker(now = new Date()) {
       if (item) await settleDelivery(item, plan);
     },
   });
-  return { usersClaimed: userItems.length, usersCompleted, usersFailed, ...deliveries };
+  if(chatFailed)throw Error("Chat batch failed");
+  return { chatCount, usersClaimed: userItems.length, usersCompleted, usersFailed, ...deliveries };
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { messengerPushEnabled } from "@/lib/messaging/push";
 import { NextResponse } from "next/server";
 import { buildNotificationCandidates, normalizeNotificationSettings } from "@/lib/notification-core.mjs";
 import { loadNotificationSourceData, persistNotificationCandidates } from "@/lib/notification-data";
@@ -74,6 +75,7 @@ export async function GET(request: Request) {
     failureStage = "load_notification_settings";
     const settingsResult = await db.query("SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1", [user.id]);
     const settings = safeSettings(settingsResult.rows[0]);
+    const messages=messengerPushEnabled()?(await db.query("SELECT messages_enabled AS enabled,message_sounds AS sounds FROM user_notification_settings WHERE user_id=$1",[user.id])).rows[0]:null;
     const now = new Date();
     failureStage = "load_notification_sources";
     const sources = await loadNotificationSourceData(db, user.id, now, 32);
@@ -93,7 +95,7 @@ export async function GET(request: Request) {
     const unread = await db.query(`SELECT count(*)::integer AS count FROM user_notifications n WHERE n.read_at IS NULL
         AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
         AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))`);
-    return NextResponse.json({ notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings }, { headers: noStore });
+    return NextResponse.json({ messages, notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings }, { headers: noStore });
   } catch (error) {
     console.error("Notification center request failed.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось загрузить уведомления.", requestId }, { status: 500, headers: noStore });
@@ -110,6 +112,12 @@ export async function POST(request: Request) {
     if (!(await consumeRateLimit(`notifications:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
     const body = await readJsonObject(request);
     if (!body || typeof body.action !== "string") return NextResponse.json({ error: "Проверьте данные запроса." }, { status: 400, headers: noStore });
+    if(body.action==="messages" && messengerPushEnabled()){
+      if(typeof body.enabled!=="boolean"||typeof body.sounds!=="boolean")return NextResponse.json({error:"Проверьте настройки сообщений."},{status:400,headers:noStore});
+      await db.query(`INSERT INTO user_notification_settings(user_id,messages_enabled,message_sounds) VALUES($1,$2,$3)
+        ON CONFLICT(user_id) DO UPDATE SET messages_enabled=excluded.messages_enabled,message_sounds=excluded.message_sounds`,[user.id,body.enabled,body.sounds]);
+      return NextResponse.json({ok:true},{headers:noStore});
+    }
     if (body.action === "settings") {
       const settings = normalizeNotificationSettings(body.settings);
       if (!settings) return NextResponse.json({ error: "Проверьте настройки уведомлений." }, { status: 400, headers: noStore });

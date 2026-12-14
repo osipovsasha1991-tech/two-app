@@ -1,16 +1,16 @@
 "use client";
 
-import {useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
 import {Attach,FileActions,Gallery,types,type Media,type Upload} from "./chat-media";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
 
-type Props={account:string;active:boolean;badge:(n:number)=>void;invite:()=>void};
-type Chat={id:string;partner:string|null;avatar:string|null;archived:boolean;closedAt:string;muted:boolean;unread:number;time:string;preview:string};
+type Props={push:boolean;account:string;active:boolean;badge:(n:number)=>void;invite:()=>void};
+type Chat={hint:string;id:string;partner:string|null;avatar:string|null;archived:boolean;closedAt:string;muted:boolean;unread:number;time:string;preview:string};
 type List={items:Chat[];state:string;nextBefore:string|null};
 type Msg={version:number;hidden?:boolean;deleted:boolean;replyId?:string;quote?:{mine:boolean;text:string};files:Media[];pinned?:boolean;reactions:{symbol:string;mine:boolean}[];id:string;seq:string;mine:boolean;createdAt:string;text:string;clientMessageId?:string};
-type Batch=Chat & {revision:string;changes:Msg[];pins?:Msg[];messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
+type Batch=Chat & {soundAllowed?:boolean;revision:string;changes:Msg[];pins?:Msg[];messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
 type Draft={files:string[];replyId?:string;text:string;clientMessageId:string;failed:boolean};
 const time=(d:string)=>new Date(d).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
 function day(d:string){
@@ -25,7 +25,25 @@ function Portrait({chat}:{chat:Chat}){
     <span aria-hidden className="grid size-[46px] shrink-0 place-items-center rounded-full bg-[var(--forest)] font-serif text-white">{title(chat)[0]}</span>;
 }
 
-export default function Messenger({account,active,badge,invite}:Props){
+export default function Messenger({account,active,badge:notify,invite,push}:Props){
+  const badge=useCallback((n:number)=>{
+    notify(n);
+    if(push)void navigator.setAppBadge?.(n).catch(()=>{});
+  },[notify,push]);
+  const audio=useRef<AudioContext|null>(null);
+
+  useEffect(()=>{
+    if(!push)return;
+    const unlock=()=>{
+      if(!window.AudioContext)return;
+      audio.current??=new AudioContext();
+      void audio.current.resume().catch(()=>{});
+    };
+
+    window.addEventListener("pointerdown",unlock,{once:true});
+
+    return ()=>{window.removeEventListener("pointerdown",unlock);void audio.current?.close();audio.current=null;};
+  },[push]);
   const [selected,select]=useState("");
   const id=active?selected:"";
   const [list,setList]=useState<List>();
@@ -125,7 +143,7 @@ export default function Messenger({account,active,badge,invite}:Props){
       if(!active){
         const result=await get<{unread:number}>("unread");
         if(!cancelled) badge(result.unread);
-        return 30000;
+        return push?8000:30000;
       }
       if(!id){
         let data=await get<List>("conversations");
@@ -138,6 +156,13 @@ export default function Messenger({account,active,badge,invite}:Props){
           data={...data,items:[...data.items,...next.items],nextBefore:next.nextBefore};
         }
         if(!cancelled){
+          const hint=new URLSearchParams(location.search).get("push");
+          if(hint){
+            history.replaceState({...history.state,twoChat:null},"","/space?tab=chats");
+            const target=data.items.find(c=>!c.archived&&c.hint===hint);
+            if(target)open(target.id);
+            else {setList(data);setError("Переписка больше недоступна.");return 5000;}
+          }
           setList(data);badge(data.items.reduce((n,c)=>n+c.unread,0));setError("");
         }
         return 5000;
@@ -168,6 +193,13 @@ export default function Messenger({account,active,badge,invite}:Props){
       }
       setError("");
       setChat(result);
+      const ctx=audio.current;
+      if(!initial&&ctx?.state==="running"&&!document.hidden&&document.hasFocus()&&result.soundAllowed&&result.messages.some(m=>!m.mine&&!m.deleted)){
+        const tone=ctx.createOscillator(),gain=ctx.createGain();
+        tone.frequency.value=620;gain.gain.value=0.035;
+        gain.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.12);
+        tone.connect(gain).connect(ctx.destination);tone.start();tone.stop(ctx.currentTime+0.13);
+      }
       if(initial||result.messages.length) {
         setRows(old=>initial?result.messages:[...new Map([...old,...result.messages].map(m=>[m.id,m])).values()].sort((a,b)=>Number(BigInt(a.seq)-BigInt(b.seq))));
         setQueue(old=>({...old,[id]:(old[id]??[]).filter(m=>!result.messages.some(row=>row.clientMessageId===m.clientMessageId))}));
@@ -200,7 +232,7 @@ export default function Messenger({account,active,badge,invite}:Props){
       if(id && typing.current) void chatApi(account,route+"/typing",{active:false}).catch(()=>{});
       typing.current=0;
     };
-  },[account,id,active,badge,route,refresh,archivePages]);
+  },[account,id,active,badge,route,refresh,archivePages,push]);
 
   useEffect(()=>{
     if(!id) return;
@@ -290,9 +322,9 @@ export default function Messenger({account,active,badge,invite}:Props){
       }
     }catch(e){if(e instanceof TypeError)setOffline(true);update(true);}
   }
-  async function settings(){
+  async function settings(hours=0){
     try{
-      await chatApi(account,route+"/settings",archived?{hidden:true}:{muted:!chat?.muted});
+      await chatApi(account,route+"/settings",archived?{hidden:true}:{muted:hours>0||!chat?.muted,...(hours?{hours}:{})});
       if(archived){
         returnAfterDialog.current=true;
         setList(undefined);
@@ -426,7 +458,7 @@ export default function Messenger({account,active,badge,invite}:Props){
       {!rows.length&&!pending.length&&<p className="my-auto text-center">Здесь начнётся ваш разговор</p>}
       {rows.map((m,i)=>m.hidden?null:<Fragment key={m.id}>
         {(!i||day(m.createdAt)!==day(rows[i-1].createdAt))&&<p className="chat-day">{day(m.createdAt)}</p>}
-        {!archived&&firstUnread===m&&<p className="chat-day chat-unread">Непрочитанные</p>}
+        {!archived&&firstUnread===m&&<p className="chat-day chat-unread">Новые сообщения</p>}
         {!m.hidden&&<article id={"msg-"+m.id} className={(m.mine?"mine ":"")+(highlight===m.id?"lit":"")} data-incoming={m.mine||m.deleted?undefined:m.seq}
           onContextMenu={e=>{if(!m.deleted){e.preventDefault();pick(m.id);}}}
           onPointerDown={e=>{if(!m.deleted&&e.pointerType==="touch")hold.current=window.setTimeout(()=>pick(m.id),550);}}
@@ -489,7 +521,7 @@ export default function Messenger({account,active,badge,invite}:Props){
     {menu&&<AppDialog title="Переписка" onClose={()=>setMenu(false)}>
       <p className="my-3 text-sm">Сообщения зашифрованы на сервере TWO. После выхода оба участника сохраняют личный архив.</p>
       <button onClick={()=>void settings()}>{archived?"Скрыть из моего архива":chat.muted?"Включить уведомления":"Отключить уведомления"}</button>
-      {!archived&&<p className="text-xs">Сохраняется настройка. Отправка Push для чата пока недоступна.</p>}
+      {!archived&&push&&<div className="mt-2 flex flex-wrap gap-2">{[1,8,24].map(h=><button key={h} className="min-h-11 rounded-full border border-[var(--line)] px-3 text-xs" onClick={()=>void settings(h)}>Без звука на {h} ч</button>)}</div>}
     </AppDialog>}
   </section>;
 }
