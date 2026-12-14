@@ -8,6 +8,7 @@ final class Navigator {
     var date = Date()
     var eventID: String?
     var photoID: String?
+    var photoAlbum: String?
     var entryID: String?
     var albumTab: String?
     var newEvent = false
@@ -17,6 +18,8 @@ final class Navigator {
         selected = route.tab
         paths[selected] = route.destination.map { [$0] } ?? []
         eventID = route.eventID
+        if case .gallery(let album) = route.destination { photoAlbum = album }
+        else { photoAlbum = nil }
         photoID = route.photoID
         entryID = route.entryID
         albumTab = route.albumTab
@@ -94,6 +97,8 @@ struct SpaceTabs: View {
         case .settings: SettingsScreen()
         case .preferences: Preferences()
         case .wishes: Wishes()
+        case .wish(let id): Wishes(focus: id)
+        case .lookup(let id): EntryLookup(id: id)
         case .dates: Milestones()
         case .pair: PairScreen()
         case .gallery(let album): Gallery(albumID: album.isEmpty ? nil : album)

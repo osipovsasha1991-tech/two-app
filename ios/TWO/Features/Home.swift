@@ -82,6 +82,9 @@ struct Home: View {
                 Text("Начало вашей истории").font(.title2)
             }
             if let day = data.relationshipStartDate { Text("С " + Dates.label(day)).font(.subheadline) }
+            if let duration = data.relationshipDuration, duration.years > 0 {
+                Text("\(duration.years) г. · \(duration.months) мес. · \(duration.days) дн.").font(.footnote)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("home.days")
@@ -91,7 +94,7 @@ struct Home: View {
                 Ink.forest
                 if let path = data.couple?.coverPhotoUrl {
                     Picture(path: path)
-                    LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.61), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.black.opacity(0.40), .black.opacity(0.70), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
                 } else {
                     Image(systemName: "infinity").font(.system(size: 165, weight: .ultraLight))
                         .foregroundStyle(.white.opacity(0.08)).rotationEffect(.degrees(-28)).accessibilityHidden(true)
@@ -132,12 +135,17 @@ struct Home: View {
                         nav.go(SpaceRoute(tab: .calendar, eventDate: event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, eventID: event.id))
                     } label: { Row(icon: "calendar", title: event.title, detail: Dates.label(event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, time: event.allDay != true)) }
                 }
-            } else { Text("Время для новых планов").editorial() }
+            } else if data.nextEvents != nil { Text("Время для новых планов").editorial() }
             if let trip = data.nextTrip, let id = trip.tripId {
-                NavigationLink(value: Destination.trip(id)) { Row(icon: "airplane", title: trip.title, detail: Dates.label(String(trip.startsAt.prefix(10)))) }
+                let when = trip.daysUntil.map { $0 == 0 ? "Сегодня" : "Через \($0) \(Self.days($0))" } ?? ""
+                NavigationLink(value: Destination.trip(id)) {
+                    Row(icon: "airplane", title: trip.title, detail: [Dates.label(String(trip.startsAt.prefix(10))),when].filter{!$0.isEmpty}.joined(separator:" · "))
+                }
             }
             ForEach(data.nextTasks ?? []) { task in
-                NavigationLink(value: Destination.module(.task)) { Row(icon: "circle", title: task.title, detail: Dates.label(task.dueDate)) }
+                Button { nav.go(SpaceRoute(tab:.collection,destination:.lookup(task.id),entryID:task.id)) } label: {
+                    Row(icon: task.priority?.text == "high" ? "exclamationmark.circle" : "checklist", title: task.title, detail: Dates.label(task.dueDate))
+                }
             }
             NavigationLink(value: Destination.module(.plan)) { Label("Все планы", systemImage: "arrow.right").frame(minHeight: 44) }
         }.card()
@@ -145,36 +153,55 @@ struct Home: View {
 
     @ViewBuilder private func extras(_ data: Summary) -> some View {
         let today = data.onThisDay ?? []
-        let moments = today + (data.recentMemories ?? []).filter { photo in !today.contains { $0.id == photo.id } }
+        let moments = (data.recentMemories ?? []).filter { photo in !today.contains { $0.id == photo.id } }
         if let milestone {
             NavigationLink(value: Destination.dates) {
                 Row(icon: "heart", title: milestone.title, detail: Dates.label(milestone.eventDate)).card()
             }
         }
-        if !moments.isEmpty {
-            Kicker("Ваша фотолента")
-            ScrollView(.horizontal) {
-                LazyHStack {
-                    ForEach(Array(moments.prefix(8).enumerated()), id: \.offset) { _, photo in
-                        Button { nav.go(SpaceRoute(tab: .memories, photoID: photo.id)) } label: {
-                            Picture(path: photo.url).frame(width: 132, height: 158)
-                                .clipShape(RoundedRectangle(cornerRadius: 17))
-                        }.accessibilityLabel(photo.caption ?? "Открыть фотографию")
+        if !today.isEmpty { memories(today, title: "В этот день") }
+        if !moments.isEmpty { memories(moments, title: "Недавние воспоминания") }
+        if let wishes = data.partnerWishlist, !wishes.isEmpty {
+            Kicker("Желания партнёра")
+            VStack(spacing:12) {
+                ForEach(wishes) { wish in
+                    NavigationLink(value:Destination.wish(wish.id)) {
+                        Row(icon:"gift",title:wish.title,detail:wish.price.map { ExpenseBreakdown.display($0,currency:wish.currency ?? "") } ?? "")
                     }
                 }
-            }.scrollIndicators(.hidden)
+            }.card()
         }
-        if let wish = data.partnerWishlist?.first {
-            NavigationLink(value: Destination.wishes) { Row(icon: "gift", title: wish.title, detail: "Желание партнёра").card() }
+        ForEach(Array((data.suggestions ?? []).enumerated()),id:\.offset) { _, hint in
+            NavigationLink(value: Destination.preferences) { Row(icon: "sparkles", title: hint.answer, detail: "От партнёра · " + hint.category).card() }
         }
-        if let hint = data.suggestions?.first {
-            NavigationLink(value: Destination.preferences) { Row(icon: "sparkles", title: hint.answer, detail: hint.category).card() }
-        }
-        if let amount = data.financeOverview?.first {
+        if let spending = data.financeOverview, !spending.isEmpty {
+            Kicker("Расходы с начала месяца")
             NavigationLink(value: Destination.finance(nil)) {
-                Row(icon: "creditcard", title: ExpenseBreakdown.display(amount.amount, currency: amount.currency), detail: "Расходы").card()
+                VStack(spacing:12) {
+                    ForEach(spending,id:\.currency) { amount in
+                        Row(icon: "creditcard", title: ExpenseBreakdown.display(amount.amount, currency: amount.currency),
+                            detail: amount.expenseCount.map { "Покупок · \($0)" } ?? "")
+                    }
+                }.card()
             }
         }
         if milestone == nil { NavigationLink(value: Destination.dates) { Row(icon: "heart", title: "Памятные даты").card() } }
+    }
+
+    @ViewBuilder private func memories(_ moments:[Summary.Memory], title:String) -> some View {
+        Kicker(title)
+        ScrollView(.horizontal) {
+            LazyHStack(alignment:.top,spacing:12) {
+                ForEach(moments) { photo in
+                    Button { nav.go(SpaceRoute(tab:.memories,photoID:photo.id)) } label: {
+                        VStack(alignment:.leading,spacing:6) {
+                            Picture(path:photo.url).frame(width:144,height:158)
+                                .clipShape(RoundedRectangle(cornerRadius:17))
+                            if let date = photo.taken_at { Text(Dates.label(date)).font(.footnote).foregroundStyle(Ink.detail) }
+                        }.frame(width:144)
+                    }.accessibilityLabel([photo.caption ?? "Открыть фотографию", Dates.label(photo.taken_at)].joined(separator:" "))
+                }
+            }
+        }.scrollIndicators(.hidden)
     }
 }

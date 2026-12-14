@@ -238,11 +238,13 @@ struct Editor<Content: View>: View {
             Form {
                 content()
                 if let problem { Issue(message: problem) }
-                Button(action: submit) {
-                    if saving { ProgressView().tint(.white) } else { Text(action) }
+                if action != "Сохранить" {
+                    Button(action: submit) {
+                        if saving { ProgressView().tint(.white) } else { Text(action) }
+                    }
+                    .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
-                .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
-                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .disabled(saving).paper().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
@@ -254,8 +256,12 @@ struct Editor<Content: View>: View {
                 }
                 if action == "Сохранить" {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(action, systemImage: "checkmark", action: submit)
-                            .disabled(!valid || saving).accessibilityIdentifier("editor.done")
+                        if saving {
+                            ProgressView().accessibilityLabel("Сохранение")
+                        } else {
+                            Button(action, systemImage: "checkmark", action: submit)
+                                .disabled(!valid).accessibilityIdentifier("editor.done")
+                        }
                     }
                 }
             }

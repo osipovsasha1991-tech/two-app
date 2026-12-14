@@ -63,7 +63,7 @@ private struct TripCover: View {
                     ZStack {
                         Ink.forest
                         Picture(path: "/api/couples/photos/" + photo)
-                        LinearGradient(colors: [.black.opacity(0.58),.black.opacity(0.20),.black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
+                        LinearGradient(colors: [.black.opacity(0.64),.black.opacity(0.46),.black.opacity(0.83)], startPoint: .top, endPoint: .bottom)
                     }
                 } else {
                     LinearGradient(colors: [Ink.wash,Ink.accent.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)

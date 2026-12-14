@@ -150,12 +150,28 @@ struct FieldsForm {
     }
 }
 
+struct EntryLookup: View {
+    let id: String
+    var body: some View {
+        Loaded(fetch: { try await store.repository.get(.entries,query:["kind":"collection"],as:EntryList.self) }) { result in
+            if let module = result.entries.first(where: { $0.id == id })?.module {
+                Entries(module:module)
+            } else {
+                ContentUnavailableView("Запись недоступна",systemImage:"doc.text.magnifyingglass",
+                    description:Text(result.entries.count >= 200 ? "Запись может быть за пределами последних 200." : "Проверьте доступ и актуальность ссылки."))
+            }
+        }
+    }
+    @Environment(Store.self) private var store
+}
+
 struct Entries: View {
     let module: Module
     @Environment(Store.self) private var store
     @Environment(Navigator.self) private var nav
     @State private var search = ""
     @State private var favorites = false
+    @State private var filter = EntryFilter()
     @State private var listID = ""
     @State private var editing: Entry?
     @State private var adding = false
@@ -172,10 +188,11 @@ struct Entries: View {
             if module.kind == "collection" { query["category"] = module.category }
             return try await store.repository.get(.entries, query: query, as: EntryList.self)
         }) { response in
-            let filtered = response.entries.filter {
+            let matched = response.entries.filter {
                 $0.matches(search, favoritesOnly: favorites)
                 && (listID.isEmpty || $0.taskListId == listID || $0.shoppingListId == listID)
             }
+            let filtered = filter.apply(matched, today: Dates.day(Date()))
             ScrollViewReader { reader in
                 Page {
                     if [.place, .recipe].contains(module) && !response.entries.isEmpty {
@@ -196,18 +213,33 @@ struct Entries: View {
                         }
                     }
                     if module == .habit { DatePicker("Отметки", selection: $date, in: ...Date(), displayedComponents: .date) }
+                    if response.entries.count >= 200 { Text("Показаны данные по первым 200 записям.").font(.footnote) }
+                    controls(response.entries)
+                    summary(filtered)
                     if filtered.isEmpty {
-                        if favorites || !search.isEmpty || !listID.isEmpty {
-                            EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { search = ""; listID = ""; favorites = false }
+                        if filter.active || favorites || !search.isEmpty || !listID.isEmpty {
+                            EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { reset() }
                         } else {
                             EmptyPanel(icon: module.symbol, title: module.invitation.0, message: module.invitation.1,
                                        button: store.offline ? nil : (module == .recipe ? "Добавить первый рецепт" : "Добавить запись")) { adding = true }
                                 .accessibilityIdentifier("entries.empty")
                         }
                     }
-                    ForEach(filtered) { item in card(item, response).id(item.id) }
+                    ForEach(filter.sections(filtered), id: \.key) { section in
+                        if !section.key.isEmpty {
+                            Kicker(section.key)
+                            if module == .shopping { totals(section.value) }
+                        }
+                        ForEach(section.value) { item in card(item, response).id(item.id) }
+                    }
                 }.onChange(of: nav.entryID, initial: true) { _, id in
-                    if let id, response.entries.contains(where: { $0.id == id }) {
+                    if let id, nav.selected == .collection {
+                        guard response.entries.contains(where: { $0.id == id }) else {
+                            nav.entryID = nil
+                            store.notice = "Запись недоступна или находится за пределами загруженной страницы."
+                            return
+                        }
+                        reset()
                         reader.scrollTo(id, anchor: .top)
                         nav.entryID = nil
                     }
@@ -222,6 +254,140 @@ struct Entries: View {
         .sheet(item: $illustrate) { PhotoUploader(album: nil, entryID: $0.id) }
         .sheet(item: $transfer) { Transfer(item: $0) }
         .sheet(isPresented: $lists, onDismiss: { listID = "" }) { ListManager(resource: resource) }
+    }
+
+    @ViewBuilder private func controls(_ entries: [Entry]) -> some View {
+        if [.shopping,.task,.media,.legacyGoal,.custom,.goal,.plan,.memory,.travel,.other].contains(module) && !entries.isEmpty {
+            DisclosureGroup("Фильтры и порядок") {
+                Picker("Статус", selection: $filter.state) {
+                    Text("Все").tag("")
+                    if module == .media {
+                        Text("В планах").tag("want")
+                        Text("В процессе").tag("watching")
+                    } else { Text(module == .shopping ? "Осталось" : "Активные").tag("remaining") }
+                    if module == .task || module == .legacyGoal {
+                        Text("Открытые").tag("open")
+                        Text("В процессе").tag("in_progress")
+                        Text("Просроченные").tag("late")
+                    }
+                    Text(module == .shopping ? "Куплено" : "Завершено").tag("done")
+                }
+                if module == .task || module == .legacyGoal {
+                    Picker("Исполнитель", selection: $filter.assignee) {
+                        Text("Все").tag("")
+                        Text("Вместе").tag("both")
+                        ForEach(store.membership.members, id: \.id) { Text($0.display_name ?? "Участник").tag($0.id) }
+                    }
+                    Picker("Приоритет", selection: $filter.priority) {
+                        Text("Все").tag("")
+                        Text("Высокий").tag("high")
+                        Text("Обычный").tag("normal")
+                        Text("Низкий").tag("low")
+                    }
+                }
+                if [.shopping,.media,.custom].contains(module) {
+                    Picker("Категория", selection: $filter.category) {
+                        Text("Все").tag("")
+                        ForEach(Set(entries.map(\.groupName)).sorted(), id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                Picker("Сортировка", selection: $filter.order) {
+                    Text("Вручную").tag("")
+                    Text("По названию").tag("name")
+                    Text("Сначала недавние").tag("history")
+                    if [.task,.legacyGoal,.goal].contains(module) {
+                        Text("По сроку").tag("due")
+                        if module != .goal { Text("По приоритету").tag("priority") }
+                    }
+                }
+                if [.task,.shopping,.media,.custom,.legacyGoal].contains(module) {
+                    Picker("Группировка", selection: $filter.group) {
+                        Text("Без групп").tag("")
+                        if [.task,.shopping].contains(module) { Text("По списку").tag("list") }
+                        if [.task,.legacyGoal].contains(module) {
+                            Text("По сроку").tag("date")
+                            Text("По приоритету").tag("priority")
+                        } else { Text("По категории").tag("category") }
+                    }
+                }
+                Button("Сбросить фильтры") { reset() }.frame(minHeight: 44)
+            }.card().accessibilityIdentifier("entries.filters")
+        }
+    }
+
+    private func reset() {
+        search = ""; listID = ""; favorites = false; filter = EntryFilter()
+    }
+
+    private func totals(_ rows: [Entry]) -> some View {
+        let sums = EntryFilter.totals(rows)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Куплено \(rows.filter(\.finished).count) из \(rows.count)").font(.headline)
+            ForEach(sums.keys.sorted(), id: \.self) { code in
+                Text(ExpenseBreakdown.display(sums[code] ?? 0, currency: code)).monospacedDigit()
+            }
+        }.accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func summary(_ rows: [Entry]) -> some View {
+        if !rows.isEmpty && [.task,.shopping,.media,.goal].contains(module) {
+            VStack(alignment: .leading, spacing: 8) {
+                Kicker("В отобранных записях")
+                if module == .shopping {
+                    totals(rows).accessibilityIdentifier("shopping.total")
+                    Text("Сумма указанных цен за позиции").font(.footnote)
+                } else {
+                    let done = rows.filter(\.finished).count
+                    Text("Завершено \(done) из \(rows.count)").font(.headline)
+                    ProgressView(value: Double(done), total: Double(rows.count))
+                    if module == .task {
+                        Text("Просрочено · \(rows.filter { $0.late(Dates.day(Date())) }.count)").accessibilityIdentifier("tasks.late")
+                    }
+                    if module == .media {
+                        let values = rows.flatMap { $0.details?["ratings"]?.fields.values.compactMap { Int($0.text) } ?? [] }
+                        if !values.isEmpty {
+                            let mean = Double(values.reduce(0, +)) / Double(values.count)
+                            Text("Оценок · \(values.count)   ★ \(mean.formatted(.number.precision(.fractionLength(1))))")
+                        }
+                    }
+                }
+            }.card()
+        }
+    }
+
+    private func person(_ id: String) -> String {
+        if id == "both" { return "Вместе" }
+        return store.membership.members.first { $0.id == id }?.display_name ?? "Участник"
+    }
+
+    @ViewBuilder private func metadata(_ item: Entry) -> some View {
+        if module == .shopping {
+            Button(item.finished ? "Вернуть в список" : "Куплено", systemImage: item.finished ? "arrow.uturn.left" : "checkmark") {
+                var fields = item.details ?? [:]
+                fields["purchased"] = .flag(!item.finished)
+                let payload: Fields = ["id":.s(item.id),"title":.s(item.title),"kind":"collection","collectionCategory":"shopping",
+                    "description":.s(item.description ?? ""),"url":.s(item.url ?? ""),"startsAt":.optional(item.startsAt),
+                    "details":.object(fields),"completed":.flag(!item.finished)]
+                Task { await store.perform { try await store.change(.entries,.patch,payload) } }
+            }.buttonStyle(SoftButton()).disabled(store.offline).accessibilityIdentifier("shopping.toggle." + item.id)
+        }
+        if module == .task || module == .legacyGoal {
+            Text(person(item.field("assignee","both")) + " · " + item.priority + " приоритет").font(.subheadline)
+            if item.late(Dates.day(Date())) { Label("Срок прошёл", systemImage:"clock.badge.exclamationmark") }
+            if item.field("status") == "in_progress" { Text("В процессе") }
+            if let days = Int(item.field("reminderDaysBefore")), days > 0 { Text("Дней до срока для напоминания · \(days)") }
+        }
+        if module == .media {
+            Text(["want":"В планах","watching":"В процессе","watched":"Завершено"][item.field("mediaStatus","want")] ?? "Медиа")
+            let ratings = item.details?["ratings"]?.fields ?? [:]
+            ForEach(ratings.keys.sorted(), id:\.self) { id in
+                LabeledContent(person(id), value: (ratings[id]?.text ?? "") + " ★")
+            }
+        }
+        if module == .custom { Text(item.groupName).font(.subheadline) }
+        if let date = item.completedAt ?? item.startsAt ?? item.updatedAt {
+            Text((item.finished ? "Завершено · " : "") + Dates.label(date)).font(.footnote)
+        }
     }
 
     private func patch(_ item: Entry, _ action: String, _ extra: Fields = [:]) {
@@ -239,9 +405,10 @@ struct Entries: View {
                                details["unit"]?.text, details["price"]?.text, cost]
         return VStack(alignment: .leading, spacing: 12) {
             Button { editing = item } label: {
-                Row(icon: item.completedAt == nil ? module.symbol : "checkmark.circle.fill", title: item.title,
+                Row(icon: !item.finished ? module.symbol : "checkmark.circle.fill", title: item.title,
                     detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
             }
+            metadata(item)
             if module == .note, details["pinned"] == .flag(true) {
                 Label("Закреплено", systemImage: "pin").font(.subheadline)
             }
@@ -265,25 +432,33 @@ struct Entries: View {
             }
             if module == .goal {
                 ProgressView(value: Double(details["progress"]?.text ?? "") ?? 0, total: 100).accessibilityLabel("Прогресс")
+                Text(item.field("progress","0") + " %")
+                let steps = details["milestones"]?.items ?? []
+                ForEach(steps.indices,id:\.self) { i in
+                    Label(steps[i].fields["text"]?.text ?? "",systemImage:steps[i].fields["done"] == .flag(true) ? "checkmark.circle.fill" : "circle")
+                }
+                let changes = details["history"]?.items ?? []
+                if !changes.isEmpty {
+                    DisclosureGroup("История прогресса") {
+                        ForEach(changes.indices.reversed(),id:\.self) { i in
+                            let update = changes[i].fields
+                            LabeledContent(Dates.label(update["changedAt"]?.text),value:(update["progress"]?.text ?? "") + " %")
+                        }
+                    }
+                }
             }
-            if module == .task {
+            if module == .task || module == .legacyGoal {
                 ForEach(checks.indices, id: \.self) { i in
                     let check = checks[i].fields
                     Button(check["text"]?.text ?? "", systemImage: check["done"] == .flag(true) ? "checkmark.square" : "square") {
                         patch(item, "toggle-checklist", ["index": .number(Double(i))])
-                    }
+                    }.frame(minHeight:44).disabled(store.offline).accessibilityIdentifier("task.check." + String(i))
                 }
             }
             if module == .habit {
-                let mine = (response.habitCompletions ?? []).filter { $0.habitId == item.id && $0.userId == store.userID }
-                let done = mine.contains { $0.completionDate == Dates.day(date) }
-                Button(done ? "Снять отметку" : "Выполнено", systemImage: done ? "checkmark.circle.fill" : "circle") {
+                HabitRecord(details: details, history: (response.habitCompletions ?? []).filter { $0.habitId == item.id },
+                            me: store.userID, date: date) {
                     patch(item, "toggle-habit-completion", ["completionDate": .s(Dates.day(date)), "timeZone": .s(TimeZone.current.identifier)])
-                }
-                DisclosureGroup("Мои отметки за период · \(mine.count)") {
-                    ForEach(mine.map(\.completionDate).sorted(by: >), id: \.self) { day in
-                        Label(Dates.label(day), systemImage: "checkmark.circle").frame(maxWidth: .infinity, alignment: .leading)
-                    }
                 }
             }
             HStack {
@@ -297,8 +472,10 @@ struct Entries: View {
                 }
                 Menu("Действия") {
                     Button("Изменить") { editing = item }
-                    Button("Выше") { patch(item, "move", ["direction": "up"]) }
-                    Button("Ниже") { patch(item, "move", ["direction": "down"]) }
+                    if module.kind == "collection" && filter.order.isEmpty && filter.group.isEmpty {
+                        Button("Выше") { patch(item, "move", ["direction": "up"]) }
+                        Button("Ниже") { patch(item, "move", ["direction": "down"]) }
+                    }
                     if module.kind == "collection" {
                         Button("Запланировать") { schedule = item }
                         if item.calendarEventId != nil { Button("Отвязать событие") { patch(item, "unlink-calendar") } }
@@ -309,6 +486,43 @@ struct Entries: View {
             }.font(.subheadline).disabled(store.offline)
         }.card().contextMenu {
             Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)
+        }
+    }
+}
+
+private struct HabitRecord: View {
+    let details: Fields
+    let history: [Completion]
+    let me: String
+    let date: Date
+    let action: () -> Void
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let log = HabitLog(details,history.filter { $0.userId == me }.map(\.completionDate))
+        let stats = log.stats(Date())
+        let done = log.dates.contains(Dates.day(date))
+        let names = ["Вс","Пн","Вт","Ср","Чт","Пт","Сб"]
+        let days = (details["customDays"]?.items ?? []).compactMap { Int($0.text) }.filter { names.indices.contains($0) }
+        Text(["daily":"Ежедневно","weekly":"Раз в неделю","weekdays":"По будням"][details["frequency"]?.text ?? "daily"] ?? days.map { names[$0] }.joined(separator:" · "))
+        Text("Серия · \(stats.streak)   За 30 дней · \(stats.hits) из \(stats.planned)").font(.headline)
+        Button(done ? "Снять отметку" : "Выполнено", systemImage: done ? "checkmark.circle.fill" : "circle", action: action)
+            .buttonStyle(SoftButton()).disabled(store.offline || !log.allows(date, today:Date())).accessibilityIdentifier("habit.toggle")
+        if !log.allows(date, today:Date()) { Text("Вне расписания или неделя уже отмечена").font(.footnote) }
+        DisclosureGroup("История · \(log.dates.count)") {
+            let monday = log.calendar.dateInterval(of: .weekOfYear, for:date)!.start
+            ForEach(0..<7, id:\.self) { index in
+                let day = log.calendar.date(byAdding:.day,value:index,to:monday)!
+                let key = Dates.day(day)
+                LabeledContent(Dates.label(key), value: log.dates.contains(key) ? "Готово" : log.scheduled(day) ? "—" : "Отдых")
+            }
+            ForEach(store.membership.members.filter { $0.id != me }, id:\.id) { member in
+                let count = history.filter { $0.userId == member.id }.count
+                if count > 0 { LabeledContent(member.display_name ?? "Партнёр", value:"Отметок · \(count)") }
+            }
+            ForEach(log.dates.sorted(by: >), id:\.self) { key in
+                Label(Dates.label(key),systemImage:"checkmark.circle").frame(maxWidth:.infinity,alignment:.leading)
+            }
         }
     }
 }
@@ -428,6 +642,7 @@ struct EntryEditor: View {
     let entry: Entry?
     @State private var data: Fields
     @State private var details: Fields
+    @State private var medium: String
     @State private var ingredients: [RecipeIngredient]
     @State private var list: String
     @Environment(Store.self) private var store
@@ -437,10 +652,12 @@ struct EntryEditor: View {
         _list = State(initialValue: entry?.shoppingListId ?? entry?.taskListId ?? selected)
         _details = State(initialValue: entry?.details ?? [:])
         _ingredients = State(initialValue: (entry?.details?["ingredients"]?.items ?? []).map { RecipeIngredient($0) })
+        let label = MediaLabel.split(entry?.description ?? "")
+        _medium = State(initialValue: label.0)
         _data = State(initialValue: ["kind": .s(module.kind), "id": .optional(entry?.id),
-            "title": .s(entry?.title ?? ""), "description": .s(entry?.description ?? ""),
+            "title": .s(entry?.title ?? ""), "description": .s(module == .media ? label.1 : (entry?.description ?? "")),
             "url": .s(entry?.url ?? ""), "startsAt": .optional(entry?.startsAt),
-            "completed": .flag(entry?.completedAt != nil)])
+            "completed": .flag(entry?.finished == true)])
     }
 
     var body: some View {
@@ -450,7 +667,7 @@ struct EntryEditor: View {
             form.text("title", "Название")
             form.text("description", "Описание")
             form.text("url", "Ссылка").keyboardType(.URL).textInputAutocapitalization(.never)
-            if module != .habit { form.check("completed", "Завершено") }
+            if ![.habit,.task,.legacyGoal,.media].contains(module) { form.check("completed", module == .shopping ? "Куплено" : "Завершено") }
             if [.plan, .memory].contains(module) { form.date("startsAt", "Дата", time: true) }
             if entry == nil && module.kind == "collection" { form.date("startsAt", "Добавить в календарь", time: true) }
             if [.task, .shopping].contains(module) {
@@ -509,7 +726,7 @@ struct EntryEditor: View {
         case .shopping:
             d.text("quantity","Количество")
             d.text("unit","Единица")
-            d.text("price","Цена").keyboardType(.decimalPad)
+            d.text("price","Цена за позицию").keyboardType(.decimalPad)
             d.text("currency","Валюта","RUB")
             d.text("productCategory","Раздел","Продукты")
         case .place:
@@ -522,12 +739,18 @@ struct EntryEditor: View {
             d.choice("priority","Приоритет",[("normal","Обычный"),("low","Низкий"),("high","Высокий")])
             d.choice("assignee","Кто", [("both","Вместе")] + store.membership.members.map { ($0.id, $0.display_name ?? "Участник") })
             d.choice("status","Статус",[("open","Открыто"),("in_progress","В процессе"),("done","Готово")])
+            if module == .task {
+                d.choice("reminderDaysBefore","Напомнить",[("0","В день срока"),("1","За день"),("3","За 3 дня"),("7","За неделю")])
+            }
             d.lines("checklist","По одному пункту в строке",format:"check")
         case .date_idea:
             d.text("location","Где")
             d.text("estimatedCost","Сколько стоит").keyboardType(.decimalPad)
             d.text("currency","Валюта","RUB")
-        case .media: d.choice("mediaStatus","Статус",[("want","В планах"),("watching","В процессе"),("watched","Завершено")])
+        case .media:
+            Picker("Тип",selection:$medium) { ForEach(MediaLabel.kinds,id:\.self) { Text($0).tag($0) } }
+            Text("Тип сохраняется в первой строке описания и виден обоим.").font(.footnote)
+            d.choice("mediaStatus","Статус",[("want","В планах"),("watching","В процессе"),("watched","Завершено")])
         case .link: d.text("linkCategory","Категория","Другое")
         case .custom: d.text("customCategory","Своя категория")
         case .travel:
@@ -549,6 +772,12 @@ struct EntryEditor: View {
     private func save() async throws {
         var payload = data
         var fields = details
+        if module == .media {
+            payload["description"] = .s(MediaLabel.join(medium,data["description"]?.text ?? ""))
+            payload["completed"] = .flag(fields["mediaStatus"] == "watched")
+        }
+        if module == .shopping { fields["purchased"] = data["completed"] }
+        if module == .task || module == .legacyGoal { payload["completed"] = .flag(fields["status"] == "done") }
         if module == .recipe {
             guard ingredients.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 throw Failure.input("Укажите название каждого продукта или уберите пустую строку.")
@@ -563,7 +792,7 @@ struct EntryEditor: View {
             }
         }
         if !list.isEmpty { fields[module == .task ? "taskListId" : "shoppingListId"] = .s(list) }
-        for key in ["progress","servings","prepMinutes"] where fields[key] != nil {
+        for key in ["progress","servings","prepMinutes","reminderDaysBefore"] where fields[key] != nil {
             if let n = Double(fields[key]?.text ?? "") { fields[key] = .number(n) }
             else if fields[key]?.text == "" { fields[key] = .null }
             else { throw Failure.input("Проверьте числовые поля.") }

@@ -5,6 +5,8 @@ private let visibilityOptions = [("private","Только мне"),("partner","�
 
 struct People: View {
     @Environment(Store.self) private var store
+    @Environment(Navigator.self) private var nav
+    @State private var transition = ProfileTransition()
     @State private var edit: Profile?
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.profile, as: ProfileReply.self) }) { reply in
@@ -27,7 +29,7 @@ struct People: View {
                         if let path, !path.isEmpty {
                             Picture(path: path).frame(width: 56, height: 56).clipShape(Circle()).accessibilityHidden(true)
                         } else {
-                            Text(String((member.display_name ?? "П").prefix(1)).uppercased())
+                            Text(String((mine ? reply.profile.displayName : member.display_name ?? "П").prefix(1)).uppercased())
                                 .font(.system(.title2, design: .serif)).foregroundStyle(Ink.leaf)
                                 .frame(width: 56, height: 56).background(Ink.wash, in: Circle()).accessibilityHidden(true)
                         }
@@ -36,8 +38,8 @@ struct People: View {
                             if mine {
                                 Text([reply.profile.city, Dates.label(reply.profile.birthday)].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline)
-                                Button("Изменить профиль") { edit = reply.profile }.buttonStyle(TextAction()).accessibilityIdentifier("profile.edit")
-                            } else { Text("Партнёр").font(.subheadline).foregroundStyle(.secondary) }
+                                Button("Изменить профиль") { transition.begin(); edit = reply.profile }.buttonStyle(TextAction()).accessibilityIdentifier("profile.edit")
+                            } else { Text(member.role == "owner" ? "Партнёр · Владелец" : "Партнёр").font(.subheadline).foregroundStyle(Ink.detail) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if member.id != store.membership.members.last?.id { Divider() }
@@ -55,13 +57,20 @@ struct People: View {
                 link(.settings, "gearshape", "Настройки").card().accessibilityIdentifier("profile.settings")
             }
         }.navigationTitle("Мы")
-        .sheet(item: $edit) { ProfileEditor(profile: $0) }
+        .sheet(item: $edit, onDismiss: { open(transition.dismissed()) }) { ProfileEditor(profile: $0) }
+    }
+
+    private func open(_ target: Destination?) {
+        guard let target, store.access == .ready, nav.selected == .profile,
+              nav.paths[.profile, default: []].isEmpty else { return }
+        nav.push(target)
     }
 
     private func link(_ destination: Destination, _ icon: String, _ title: String) -> some View {
-        NavigationLink(value: destination) {
-            HStack { Row(icon: icon, title: title); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.detail) }
-        }
+        Button { open(transition.select(destination)) } label: {
+            HStack { Row(icon: icon, title: title); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.detail).accessibilityHidden(true) }
+                .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -103,7 +112,7 @@ private struct ProfileEditor: View {
         let f = FieldsForm(data: $fields)
         Editor(title: "Мой профиль", save: {
             try await store.change(.profile, .patch, fields)
-            await store.restore()
+            await store.restore(revalidating: true)
         }) {
             Section("Аватар обновляется сразу") {
                 UploadButton(target: .avatar)
@@ -204,34 +213,60 @@ struct Preferences: View {
     @Environment(Store.self) private var store
     @State private var edit: Preference?
     @State private var add = false
+    @State private var gender: String?
+    @State private var partner = false
+    @State private var topic = ""
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.preferences,as:PreferencesReply.self) }) { data in
             Page {
-                ForEach([true,false], id: \.self) { mine in
-                    Kicker(mine ? "Мои ответы" : "От партнёра")
-                    let items = data.preferences.filter { $0.isMine == mine }
-                    if items.isEmpty {
-                        if mine {
-                            EmptyPanel(icon: "heart.text.square", title: "Расскажите о себе", message: "Поделитесь любимыми блюдами или идеями для свиданий.", button: "Добавить ответ") { add = true }
-                        } else { Text("Здесь появятся ответы, которыми партнёр поделится с вами.").foregroundStyle(Ink.detail) }
-                    }
-                    ForEach(items) { item in
-                        VStack(alignment: .leading, spacing: 12) {
-                            Row(icon: item.visibility == "private" ? "lock" : "heart", title: item.categoryLabel, detail: item.answer)
-                            if mine {
-                                HStack {
-                                    Button("Изменить") { edit = item }
-                                    Spacer()
-                                    DeleteButton(title: "Удалить") { try await store.remove(.preferences,id:item.id) }
-                                }
+                Picker("Анкета", selection:$partner) {
+                    Text("Мои ответы").tag(false)
+                    Text("От партнёра").tag(true)
+                }.pickerStyle(.segmented).accessibilityIdentifier("preferences.owner")
+                let visible = data.preferences.filter { partner ? !$0.isMine && $0.visibility == "partner" : $0.isMine }
+                if !partner {
+                    Text("Что делает вас счастливее?").editorial(.title2)
+                    Text("Решайте, какие ответы оставить себе и чем поделиться.").foregroundStyle(Ink.detail)
+                    ForEach(Questionnaire.groups.indices, id:\.self) { i in
+                        let group = Questionnaire.groups[i]
+                        DisclosureGroup(group.0) {
+                            ForEach(group.1.filter { $0 != "flowers" || gender == "woman" }, id:\.self) { key in
+                                Button {
+                                    topic = key
+                                    add = true
+                                } label: {
+                                    Row(icon: "plus.circle", title: Questionnaire.questions[key] ?? key)
+                                }.disabled(store.offline).accessibilityIdentifier("question." + key)
                             }
                         }.card()
                     }
+                    Button("Своя тема") { topic = "custom"; add = true }
+                        .buttonStyle(SoftButton()).disabled(store.offline).accessibilityIdentifier("preferences.custom")
+                }
+                if visible.isEmpty && partner {
+                    EmptyPanel(icon: "heart", title: "Здесь появятся ответы", message: "Только те, которыми с вами поделятся.", button: "Моя анкета") { partner = false }
+                }
+                if !visible.isEmpty { Kicker(partner ? "Открыто для вас" : "Ваши ответы") }
+                ForEach(visible) { item in
+                    VStack(alignment: .leading, spacing: 12) {
+                        Row(icon: item.visibility == "private" ? "lock" : "heart", title: item.categoryLabel, detail: item.answer)
+                        if item.isMine {
+                            PrivacyBadge(personal: item.visibility == "private")
+                            HStack {
+                                Button("Изменить") { edit = item }.buttonStyle(TextAction())
+                                Spacer()
+                                DeleteButton(title: "Удалить") { try await store.remove(.preferences,id:item.id) }
+                            }
+                        }
+                    }.card()
                 }
             }
         }.navigationTitle("Предпочтения")
-        .toolbar { Button("Добавить",systemImage:"plus") { add = true } }
-        .sheet(isPresented: $add) { PreferenceEditor(item: nil) }
+        .task {
+            do { gender = try await store.repository.get(.profile,as:ProfileReply.self).profile.gender }
+            catch { await store.handle(error) }
+        }
+        .sheet(isPresented: $add) { PreferenceEditor(item: nil, topic: topic) }
         .sheet(item: $edit) { PreferenceEditor(item: $0) }
     }
 }
@@ -240,26 +275,40 @@ private struct PreferenceEditor: View {
     let item: Preference?
     @State private var fields: Fields
     @Environment(Store.self) private var store
-    init(item: Preference?) {
+    init(item: Preference?, topic: String = "custom") {
         self.item = item
-        _fields = State(initialValue: ["id":.optional(item?.id), "categoryLabel":.s(item?.categoryLabel ?? ""),
-            "categoryKey":.s(item?.categoryKey ?? "custom"),"answer":.s(item?.answer ?? ""),
+        _fields = State(initialValue: ["id":.optional(item?.id), "categoryLabel":.s(item?.categoryLabel ?? Questionnaire.questions[topic] ?? ""),
+            "categoryKey":.s(item?.categoryKey ?? topic),"answer":.s(item?.answer ?? ""),
             "visibility":.s(item?.visibility ?? "private")])
     }
     var body: some View {
         let f = FieldsForm(data: $fields)
-        Editor(title: "Предпочтения", save: { try await store.change(.preferences,item == nil ? .post : .patch,fields) }) {
-            if item == nil {
-                f.choice("categoryKey","Тема",[("custom","Своя тема"),("food","Еда"),("flowers","Цветы"),("gifts","Подарки"),("travel","Путешествия")])
-                f.text("categoryLabel","Вопрос или название темы")
-            } else { Text(item?.categoryLabel ?? "") }
+        let label = fields["categoryLabel"]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let answer = fields["answer"]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        Editor(title: "Предпочтения", valid: (1...100).contains(label.utf16.count) && (1...1000).contains(answer.utf16.count), save: {
+            var body = fields
+            if item == nil && body["categoryKey"] == "custom" { body["categoryKey"] = .s(Questionnaire.customKey(label)) }
+            try await store.change(.preferences,item == nil ? .post : .patch,body)
+        }) {
+            if item == nil && fields["categoryKey"] == "custom" {
+                f.text("categoryLabel","Название темы")
+            } else { Text(label).editorial(.title3) }
             f.text("answer","Мой ответ")
             f.choice("visibility","Доступ",visibilityOptions)
+            if answer.utf16.count > 1000 || label.utf16.count > 100 { Issue(message:"Сократите тему до 100 знаков, а ответ до 1000.") }
         }
     }
 }
 
 struct Wishes: View {
+    let focus: String?
+    @State private var filters = WishFilter()
+    @State private var focused: String?
+    init(focus: String? = nil) {
+        self.focus = focus
+        _focused = State(initialValue:focus)
+        _mine = State(initialValue:focus == nil)
+    }
     @Environment(Store.self) private var store
     @State private var edit: Wish?
     @State private var add = false
@@ -275,15 +324,37 @@ struct Wishes: View {
                     Text("Мои").tag(true)
                     Text("Партнёра").tag(false)
                 }.pickerStyle(.segmented)
-                let items = response.0.items.filter { $0.isMine == mine }
-                if items.isEmpty {
+                .onChange(of: mine) { _,_ in filters = WishFilter(); focused = nil }
+                let allowed = response.0.items.filter { $0.isMine == mine && (mine || $0.visibility == "partner") }
+                if allowed.count > 1 {
+                    DisclosureGroup("Фильтры и порядок") {
+                        TextField("Поиск по желаниям", text:$filters.query).textFieldStyle(.roundedBorder)
+                        Picker("Статус",selection:$filters.status) {
+                            Text("Все").tag(""); Text("Хочу").tag("want"); Text("Получено").tag("received"); Text("Архив").tag("archived")
+                        }
+                        Picker("Категория",selection:$filters.category) {
+                            Text("Все").tag("")
+                            ForEach(Set(allowed.map(\.category)).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Picker("Приоритет",selection:$filters.priority) {
+                            Text("Все").tag(0); Text("Очень хочу").tag(1); Text("Хочу").tag(2); Text("Было бы приятно").tag(3)
+                        }
+                        Toggle("Сначала новые",isOn:$filters.newest)
+                    }.card()
+                }
+                let items = filters.apply(allowed, mine:mine).filter { focused == nil || $0.id == focused }
+                if focused != nil || filters != WishFilter() {
+                    if items.isEmpty { Text(focused == nil ? "Ничего не найдено" : "Желание недоступно или удалено") }
+                    Button("Показать весь список") { filters = WishFilter(); focused = nil }.buttonStyle(SoftButton())
+                }
+                if items.isEmpty && focused == nil && filters == WishFilter() {
                     if mine {
                         EmptyPanel(icon: "gift", title: "Загадайте желание", message: "Добавьте идею подарка и решите, делиться ли ею с партнёром.", button: store.offline ? nil : "Добавить желание") { add = true }
                     } else {
                         EmptyPanel(icon: "gift", title: "Пока нет открытых желаний", message: "Здесь появятся идеи, которыми партнёр захочет поделиться.", button: "Мои желания") { mine = true }
                     }
                 }
-                ForEach(items) { item in wish(item, planned: response.1.plannedItemIds.contains(item.id)) }
+                ForEach(items) { item in wish(item, planned: item.isPlanned(response.1.plannedItemIds)) }
             }
         }.navigationTitle("Желания")
         .toolbar { Button("Добавить",systemImage:"plus") { add = true } }
@@ -295,7 +366,8 @@ struct Wishes: View {
         VStack(alignment: .leading,spacing: 12) {
             if let path = item.imageUrl { Picture(path:path).frame(height: 190).clipShape(RoundedRectangle(cornerRadius: 16)) }
             Row(icon: item.visibility == "private" ? "lock" : "gift", title: item.title, detail: item.description ?? "")
-            if let price = item.price?.text, !price.isEmpty { Text(price + " " + (item.currency ?? "")) }
+            Text([item.category == "other" ? "Разное" : item.category, item.priority == 1 ? "Очень хочу" : item.priority == 2 ? "Хочу" : "Было бы приятно"].joined(separator:" · ")).font(.subheadline).foregroundStyle(Ink.detail)
+            if let price = item.price, !price.text.isEmpty { Text(ExpenseBreakdown.display(price,currency:item.currency ?? "")) }
             if let url = safeURL(item.url) { Link("Открыть ссылку",destination:url) }
             if item.isMine {
                 Text(item.status == "want" ? "Хочу" : item.status == "received" ? "Получено" : "В архиве").font(.caption)
@@ -304,7 +376,7 @@ struct Wishes: View {
                     Spacer()
                     DeleteButton(title: "Удалить") { try await store.remove(.wishes,id:item.id) }
                 }
-            } else if item.status == "want" {
+            } else if item.canPlan {
                 Button(planned ? "Отменить сюрприз" : "Запланировать сюрприз") {
                     Task { await store.perform {
                         if planned { try await store.change(.surprises,.delete,query:["itemId":item.id]) }
@@ -344,7 +416,7 @@ private struct WishEditor: View {
             f.text("category","Категория")
             f.text("price","Цена").keyboardType(.decimalPad)
             f.text("currency","Валюта")
-            f.choice("priority","Важность",[("1","Низкая"),("2","Обычная"),("3","Высокая")])
+            f.choice("priority","Важность",[("1","Очень хочу"),("2","Хочу"),("3","Было бы приятно")])
             f.choice("visibility","Доступ",visibilityOptions)
             if let item {
                 f.choice("status","Статус",[("want","Хочу"),("received","Получено"),("archived","В архиве")])

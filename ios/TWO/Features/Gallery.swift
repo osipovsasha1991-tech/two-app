@@ -111,6 +111,9 @@ struct Gallery: View {
     @State private var month = Date()
     @State private var byMonth = false
     @State private var missing = false
+    private var requested: String? {
+        nav.selected == .memories && nav.photoAlbum == albumID ? nav.photoID : nil
+    }
     private var filtered: Bool { favorites || byMonth || !search.isEmpty || !scope.isEmpty }
     private var monthID: String { byMonth ? String(Dates.day(month).prefix(7)) : "" }
     @State private var loading = true
@@ -133,6 +136,9 @@ struct Gallery: View {
             else {
                 if byMonth { DatePicker("Месяц снимков", selection: $month, displayedComponents: .date) }
                 if missing { Issue(message: "Снимок недоступен или удалён.") }
+                if requested != nil && cursor != nil && !loading {
+                    Text("Снимка нет на загруженных страницах. Продолжите поиск кнопкой «Показать ещё».").font(.subheadline)
+                }
                 if photos.isEmpty {
                     if filtered {
                         EmptyPanel(icon: "magnifyingglass", title: "Снимков не найдено", message: "Проверьте подпись или измените фильтры.", button: "Сбросить фильтры") {
@@ -192,8 +198,8 @@ struct Gallery: View {
                 nav.albumTab = nil
             }
         }
-        .onChange(of: nav.photoID) { _, target in
-            guard target != nil, albumID == nil else { return }
+        .onChange(of: requested) { _, target in
+            guard target != nil else { return }
             if filtered { search = ""; favorites = false; scope = ""; byMonth = false }
             else if !loading { Task { await reload() } }
         }
@@ -255,7 +261,7 @@ struct Gallery: View {
     }
 
     private func openRequested() {
-        guard albumID == nil, let id = nav.photoID, let photo = photos.first(where: { $0.id == id }) else { return }
+        guard let id = requested, let photo = photos.first(where: { $0.id == id }) else { return }
         nav.photoID = nil; selected = photo
     }
 
@@ -287,7 +293,7 @@ struct Gallery: View {
                     guard photo.visibility == "shared" || (photo.visibility == "private" && photo.isMine) else { return false }
                     return seen.insert(photo.id).inserted
                 })
-                guard albumID == nil, let id = nav.photoID, !seen.contains(id),
+                guard let id = requested, !seen.contains(id),
                       let after = page.nextCursor, traversed.count < 5, traversed.insert(after).inserted else { break }
                 params["cursor"] = after
                 page = try await store.repository.get(.photos, query: params)
@@ -295,7 +301,7 @@ struct Gallery: View {
             photos = next
             cursor = page.nextCursor
             missing = false
-            if albumID == nil, let id = nav.photoID, !seen.contains(id), cursor == nil {
+            if let id = requested, !seen.contains(id), cursor == nil {
                 missing = true; nav.photoID = nil
             }
             openRequested()
@@ -447,7 +453,11 @@ struct PhotoUploader: View {
             while let file = files.first {
                 try Task.checkCancellation()
                 message = "Осталось загрузить · \(files.count)"
-                try await store.client.image(file, target: .gallery(meta), caption: caption, takenAt: useDate ? date : nil)
+                do { try await store.client.image(file, target: .gallery(meta), caption: caption, takenAt: useDate ? date : nil) }
+                catch Failure.uncertain {
+                    files.removeFirst()
+                    throw Failure.uncertain
+                }
                 files.removeFirst()
             }
         }
@@ -461,6 +471,7 @@ struct PhotoViewer: View {
     let albums: [Album]
     let initial: String
     let albumID: String?
+    @Environment(Navigator.self) private var nav
     @State private var current = ""
     @State private var edited: Photo?
     @State private var confirm = false
@@ -490,6 +501,21 @@ struct PhotoViewer: View {
                                 Button("Выше в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"up"]) }
                                 Button("Ниже в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"down"]) }
                             }
+                            if let links = photo.calendarLinks, !links.isEmpty {
+                                ForEach(links.indices,id:\.self) { i in
+                                    let link = links[i]
+                                    Button("К событию " + Dates.label(link.occurrenceStart)) {
+                                        dismiss()
+                                        nav.go(SpaceRoute(tab:.calendar,eventDate:link.occurrenceStart ?? photo.takenAt,eventID:link.eventId))
+                                    }
+                                }
+                            }
+                            ForEach(photo.tripIds ?? [],id:\.self) { trip in
+                                Button(albums.first { $0.tripId == trip }?.tripTitle ?? "К путешествию") {
+                                    dismiss()
+                                    nav.go(SpaceRoute(tab:.collection,destination:.trip(trip)))
+                                }
+                            }
                             if Permission.mayCover(photo, membership: store.membership) {
                                 Button("Обложка пары") {
                                     Task { await apply { try await store.change(.mine, .patch, ["action":"set_cover","photoId":.s(photo.id)]) } }
@@ -500,6 +526,13 @@ struct PhotoViewer: View {
                                 let linked = photo.albumIds?.contains(album.id) == true
                                 Button((linked ? "Убрать из · " : "Добавить в · ") + album.title) {
                                     update(["action":"album-link","albumId":.s(album.id),"operation":linked ? "remove" : "add"])
+                                }
+                                if !linked, let source = albumID, photo.albumIds?.contains(source) == true {
+                                    Button("Перенести в · " + album.title) {
+                                        Task { await apply {
+                                            try await store.transferPhoto(photo.id, from:source,to:album.id)
+                                        } }
+                                    }
                                 }
                                 if linked {
                                     Button("Обложка · " + album.title) {
@@ -525,7 +558,7 @@ struct PhotoViewer: View {
                                 "confirmShare":.flag(share), "confirmPrivate":.flag(!share)])
                     }
                 }
-            }
+            } message: { Text("При смене доступа снимок будет снят с обложек и исключён из альбомов.") }
         }
     }
 

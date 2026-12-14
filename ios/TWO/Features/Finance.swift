@@ -23,6 +23,8 @@ struct Finance: View {
     let tripID: String?
     @State private var period = "month"
     @State private var filter = ""
+    @State private var participant = ""
+    @State private var currency = ""
     @State private var selection: PaymentSelection?
 
     private func name(_ id: String?, _ ledger: Ledger) -> String {
@@ -35,37 +37,59 @@ struct Finance: View {
             query["tripId"] = tripID
             return try await store.repository.get(.finance, query: query, as: Ledger.self)
         }) { book in
+            let rows = book.expenses.filter {
+                (filter.isEmpty || filter == $0.category) && (participant.isEmpty || participant == $0.paidBy) &&
+                (currency.isEmpty || currency == $0.currency)
+            }
             Page {
                 Picker("Период", selection: $period) {
                     Text("Месяц").tag("month")
                     Text("Год").tag("year")
                     Text("Всё время").tag("all")
                 }.pickerStyle(.segmented).accessibilityIdentifier("finance.period")
+                if book.expenses.count >= 200 {
+                    Text("В расчёте только последние 200 расходов. Баланс может быть неполным.").font(.footnote)
+                }
+                if !book.expenses.isEmpty {
+                    DisclosureGroup("Фильтры отчёта") {
+                        Picker("Оплатил", selection:$participant) {
+                            Text("Все").tag("")
+                            ForEach(book.members) { Text(name($0.id,book)).tag($0.id) }
+                        }
+                        Picker("Валюта",selection:$currency) {
+                            Text("Все").tag("")
+                            ForEach(Set(book.expenses.map(\.currency)).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Picker("Категория", selection:$filter) {
+                            Text("Все").tag("")
+                            ForEach(Set(book.expenses.compactMap(\.category)).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                    }.frame(minHeight:44)
+                }
+                if !filter.isEmpty || !participant.isEmpty || !currency.isEmpty {
+                    Button("Сбросить фильтры · \(rows.count) расходов") { reset() }.buttonStyle(SoftButton())
+                }
                 if book.expenses.isEmpty {
                     EmptyPanel(icon: "wallet.bifold", title: "Расходы за период", message: "Добавьте первую покупку. Здесь появятся суммы каждого участника, категории и баланс по валютам.",
                                button: store.offline ? nil : "Добавить расход") { selection = PaymentSelection(kind: .expense) }
-                } else if let groups = try? ExpenseBreakdown.group(book.expenses) {
+                } else if let groups = try? ExpenseBreakdown.group(rows) {
                     ForEach(groups) { group in breakdown(group, book) }
                 } else {
                     Issue(message: "Не удалось рассчитать итог. Проверьте суммы в истории.")
                 }
-                if !book.balances.isEmpty { Kicker("Баланс") }
+                if !book.balances.isEmpty {
+                    Kicker("Баланс за период")
+                    Text(tripID == nil ? "Без фильтров отчёта" : "Включает все взаиморасчёты пары за период").font(.footnote)
+                }
                 ForEach(book.balances.indices, id: \.self) { i in
                     let b = book.balances[i]
                     Row(icon: "equal.circle", title: name(b.userId, book), detail: ExpenseBreakdown.display(b.amount, currency: b.currency)).card()
                 }
                 if !book.budgets.isEmpty { Kicker("Бюджеты") }
                 ForEach(book.budgets) { row($0, .budget, book) }
-                if !book.expenses.isEmpty {
-                    HStack {
-                        Text("История").editorial()
-                        Spacer()
-                        Picker("Категория", selection: $filter) {
-                            Text("Все").tag("")
-                            ForEach(Set(book.expenses.compactMap(\.category)).sorted(), id: \.self) { Text($0).tag($0) }
-                        }
-                    }
-                    ForEach(book.expenses.filter { filter.isEmpty || $0.category == filter }) { row($0, .expense, book) }
+                if !rows.isEmpty {
+                    Text("История").editorial()
+                    ForEach(rows) { row($0, .expense, book) }
                 }
                 if !book.settlements.isEmpty {
                     Kicker("Взаиморасчёты")
@@ -83,7 +107,7 @@ struct Finance: View {
                     }
                 }
             }
-            .onChange(of: period) { _, _ in filter = "" }
+            .onChange(of: period) { _, _ in reset() }
             .toolbar {
                 Menu("Добавить", systemImage: "plus") {
                     ForEach(TransactionType.allCases) { type in
@@ -97,6 +121,8 @@ struct Finance: View {
             .sheet(item: $selection) { PaymentEditor(selection: $0, ledger: book, tripID: tripID, payer: store.userID) }
         }.navigationTitle("Финансы")
     }
+
+    private func reset() { filter = ""; currency = ""; participant = "" }
 
     private func breakdown(_ group: ExpenseBreakdown, _ book: Ledger) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -117,9 +143,18 @@ struct Finance: View {
     }
 
     private func row(_ value: Payment, _ kind: TransactionType, _ ledger: Ledger) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(value.title ?? value.name ?? "").editorial(.title3)
-            Text(ExpenseBreakdown.display(value.amount, currency: value.currency)).font(.headline.monospacedDigit())
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in:.horizontal) {
+                HStack {
+                    Text(value.title ?? value.name ?? "").font(.headline).fixedSize()
+                    Spacer()
+                    Text(ExpenseBreakdown.display(value.amount,currency:value.currency)).font(.headline.monospacedDigit()).fixedSize()
+                }
+                VStack(alignment:.leading) {
+                    Text(value.title ?? value.name ?? "").font(.headline)
+                    Text(ExpenseBreakdown.display(value.amount,currency:value.currency)).font(.headline.monospacedDigit())
+                }
+            }
             if kind == .expense {
                 if let parts = value.splits, !parts.isEmpty {
                     DisclosureGroup("Доли участников") {
@@ -137,7 +172,7 @@ struct Finance: View {
                 if let usage = value.usage {
                     ProgressView(value: min(100, max(0, Double(usage["percent"]?.text ?? "") ?? 0)), total: 100)
                         .accessibilityLabel("Использовано")
-                    Text("Остаток " + (usage["remaining"]?.text ?? "") + " " + value.currency)
+                    if let left = usage["remaining"] { Text("Остаток " + ExpenseBreakdown.display(left,currency:value.currency)) }
                 }
             }
             HStack {

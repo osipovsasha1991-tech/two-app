@@ -22,7 +22,8 @@ struct SignIn: View {
             Page(spacing: 20) {
                 BrandHeader(title: step == .signIn ? "Всё важное.\nВместе." : step.rawValue,
                             subtitle: introduction)
-                    .padding(.top, 12)
+                    .padding(.top, focus == nil && step == .signIn ? 38 : 8)
+                    .padding(.bottom, focus == nil && step == .signIn ? 10 : 0)
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Электронная почта") {
                         TextField("Адрес почты", text: $email)

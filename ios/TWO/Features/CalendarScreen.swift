@@ -31,7 +31,12 @@ struct CalendarScreen: View {
                 .onChange(of: nav.eventID, initial: true) { _, value in
                     guard let value else { return }
                     let day = Dates.calendar().startOfDay(for: nav.date)
-                    guard let event = month.events[day]?.first(where: { $0.id == value }) else { return }
+                    guard let event = month.events[day]?.first(where: { $0.id == value }) ?? month.ordered.first(where: { $0.id == value }) else {
+                        nav.eventID = nil
+                        store.notice = "В выбранном месяце событие недоступно. Проверьте дату и права доступа."
+                        return
+                    }
+                    if !event.includes(day), let start = event.start { nav.date = start }
                     reader.scrollTo(event.key, anchor: .top)
                     nav.eventID = nil
                 }
@@ -67,6 +72,8 @@ struct CalendarScreen: View {
             }
             Text(event.title).editorial()
             if let rule = event.recurrence, rule.frequency != "none" {
+                let unit = ["monthly":"мес.","yearly":"г.","weekly":"нед."][rule.frequency] ?? "дн."
+                Text("Интервал · " + String(rule.interval ?? 1) + " " + unit + (rule.until.map { " до " + Dates.label($0) } ?? "")).font(.subheadline)
                 Label(event.hasOccurrenceOverride == true ? "Изменённый повтор" : "Повторяется", systemImage: "repeat")
                     .font(.subheadline).foregroundStyle(Ink.detail)
             }
@@ -286,8 +293,8 @@ struct EventEditor: View {
         .onAppear { prepare() }
         .onChange(of: editScope) { _, mode in
             guard let event else { return }
-            if mode == "series" { start = event.localDayOrTime(event.startsAt) ?? start; end = event.localDayOrTime(event.endsAt, isEnd: true) ?? end }
-            else { start = event.start ?? start; end = event.end ?? end }
+            if mode == "series" { start = event.localDayOrTime(event.startsAt) ?? start; end = event.localDayOrTime(event.endsAt, isEnd: true) ?? end; ends = event.endsAt != nil }
+            else { start = event.start ?? start; end = event.end ?? end; ends = event.occurrenceEnd != nil }
         }
     }
 
@@ -313,9 +320,11 @@ struct EventEditor: View {
         if ends && (allDay ? Dates.day(end) < Dates.day(start) : end < start) {
             throw Failure.input("Окончание раньше начала.")
         }
-        if limited && frequency != "none" && editScope != "one" && Dates.day(until) < Dates.day(start) {
+        let firstDay = Dates.day(start,zone:allDay ? .current : TimeZone(identifier:zone) ?? .current)
+        if limited && frequency != "none" && editScope != "one" && Dates.day(until) < firstDay {
             throw Failure.input("Серия заканчивается раньше первого события.")
         }
+        if editScope == "future" && limited, let event, Dates.day(until) < event.anchorDay { throw Failure.input("Серия заканчивается раньше выбранного повтора.") }
         if editScope == "future" && frequency == "none" {
             throw Failure.input("Для будущей части серии выберите повторение. Один экземпляр можно изменить отдельно.")
         }
@@ -328,6 +337,7 @@ struct EventEditor: View {
             }
             selected.insert(n)
         }
+        guard selected.count <= 6 else { throw Failure.input("Допускается до шести напоминаний.") }
         let payload = EventWrite(id: event?.id, title: name, description: notes, category: category, startsAt: startText,
             endsAt: ends ? endText : nil, allDay: allDay, timeZone: zone, scope: scope,
             visibility: scope == "couple" || shared ? "partner" : "private", location: location, url: url,
