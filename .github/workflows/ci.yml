@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       macos15:
-        description: Use standard macOS 15 on Apple silicon for the simulator
+        description: Use standard macOS 15 for the simulator
         type: boolean
         default: false
 

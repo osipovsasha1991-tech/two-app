@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       macos15:
-        description: Use standard macOS 15 on Apple silicon for the simulator
+        description: Use standard macOS 15 for the simulator
         type: boolean
         default: false
   workflow_call:
@@ -31,7 +31,7 @@ jobs:
   simulator:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
     # All choices are standard images. A dispatch cannot inject arbitrary runner labels.
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || inputs.macos15 && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ inputs.intel && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
     # Each simulator gets a clean host, its own time budget and its own result bundle.
     strategy:
       fail-fast: false
