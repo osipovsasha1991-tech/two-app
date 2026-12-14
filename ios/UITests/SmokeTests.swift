@@ -32,7 +32,7 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor private func screens(_ theme: String) {
-        let app = launch(["--" + theme])
+        let app = launch([])
         capture(theme + "-welcome")
         signIn(app)
         home(app)
@@ -60,7 +60,8 @@ final class SmokeTests: XCTestCase {
     @MainActor private func tap(_ app: XCUIApplication, _ key: String,
                                 file: StaticString = #filePath, line: UInt = #line) {
         let control = element(app, key)
-        for _ in 0..<4 {
+        _ = control.waitForExistence(timeout: 4)
+        for _ in 0..<5 {
             if control.waitForExistence(timeout: 1), control.isHittable { break }
             app.swipeUp()
         }
@@ -75,6 +76,7 @@ final class SmokeTests: XCTestCase {
         let environment = app.staticTexts["home.environment"]
         XCTAssertTrue(environment.waitForExistence(timeout: 6))
         XCTAssertEqual(environment.label, "Демо")
+        XCTAssertEqual(environment.value as? String, "Светлая")
         XCTAssertTrue(app.tabBars.buttons["Главная"].isHittable)
     }
 
@@ -89,6 +91,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"auth.submit")
         XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 4))
         XCTAssertEqual(element(app,"auth.status").label,"Введите email.")
+        capture("validation")
         tap(app,"auth.mode")
         let name = app.textFields["auth.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -104,7 +107,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 6))
         XCTAssertTrue(element(app,"auth.status").label.contains("письма не отправляются"))
         XCTAssertFalse(name.exists)
-        app.buttons["Забыли пароль?"].tap()
+        tap(app,"auth.recover")
+        capture("recovery")
         tap(app,"auth.submit")
         XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 6))
         XCTAssertTrue(element(app,"auth.status").label.contains("письма не отправляются"))
@@ -115,6 +119,7 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         let field = app.textFields["setup.name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
+        capture("setup")
         field.tap()
         field.typeText("Together")
         tap(app,"setup.create")
@@ -151,6 +156,10 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         home(app)
         app.tabBars.buttons["Планы"].tap()
+        tap(app,"calendar.picker")
+        XCTAssertTrue(element(app,"month.done").waitForExistence(timeout: 6))
+        capture("month")
+        tap(app,"month.done")
         tap(app,"event.new")
         let name = app.textFields["event.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
@@ -173,6 +182,19 @@ final class SmokeTests: XCTestCase {
         tap(app,"editor.done")
         XCTAssertTrue(app.staticTexts["Weekend trip"].waitForExistence(timeout: 8))
         capture("event-updated")
+        tap(app,"event.more")
+        tap(app,"event.delete")
+        let confirm = app.buttons["Удалить целиком"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        capture("event-confirm")
+        confirm.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                             object: app.staticTexts["Weekend trip"])
+        wait(for: [gone], timeout: 10)
+        app.swipeUp()
+        XCTAssertTrue(element(app,"calendar.end").waitForExistence(timeout: 6))
+        XCTAssertTrue(element(app,"calendar.end").isHittable)
+        capture("calendar-bottom")
     }
 
     @MainActor func testGalleryListsTravelFinanceAndStackRestoration() {
@@ -185,6 +207,10 @@ final class SmokeTests: XCTestCase {
         tap(app,"photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b")
         XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout: 8))
         capture("photo-viewer")
+        tap(app,"photo.edit")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
+        capture("photo-edit")
+        tap(app,"editor.cancel")
         tap(app,"photo.close")
         app.tabBars.buttons["Коллекция"].tap()
         tap(app,"module.shopping")
@@ -201,6 +227,7 @@ final class SmokeTests: XCTestCase {
         back(app)
         tap(app,"module.trips")
         tap(app,"trip.79080b14-c30b-4a12-a153-e67c84fd1244")
+        XCTAssertTrue(element(app,"trip.budget").waitForExistence(timeout: 8))
         capture("trip")
         tap(app,"trip.budget")
         XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 8))
@@ -227,7 +254,94 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor func testMainScreensInLightMode() { screens("light") }
-    @MainActor func testMainScreensInDarkMode() { screens("dark") }
+    @MainActor func testMainScreensKeepLightUnderSystemAppearance() { screens("system") }
+
+    @MainActor func testProfileAccessAndReconnection() {
+        let app = launch([])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Мы"].tap()
+        tap(app,"profile.edit")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
+        capture("profile-form")
+        tap(app,"editor.cancel")
+        for (marker, title) in [("preferences","Предпочтения"),("wishes","Желания"),("dates","Памятные даты")] {
+            tap(app,"profile." + marker)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+            capture(marker)
+            back(app)
+        }
+        tap(app,"profile.settings")
+        tap(app,"settings.password")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
+        capture("password")
+        tap(app,"editor.cancel")
+        tap(app,"mock.network")
+        XCTAssertTrue(element(app,"offline").waitForExistence(timeout: 8))
+        capture("no-network")
+        tap(app,"mock.network")
+        let online = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element(app,"offline"))
+        wait(for: [online], timeout: 10)
+        tap(app,"settings.deletion")
+        XCTAssertTrue(app.buttons["Закрыть"].waitForExistence(timeout: 8))
+        capture("deletion")
+    }
+
+    @MainActor func testInboxAlbumAndUploadConsent() {
+        let app = launch([])
+        signIn(app)
+        home(app)
+        tap(app,"home.inbox")
+        XCTAssertTrue(element(app,"inbox.settings").waitForExistence(timeout: 8))
+        capture("inbox")
+        tap(app,"inbox.settings")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
+        capture("inbox-form")
+        tap(app,"editor.cancel")
+        app.tabBars.buttons["Фото"].tap()
+        tap(app,"photos.add")
+        XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
+        let submit = element(app,"editor.save")
+        if !submit.exists { app.swipeUp() }
+        XCTAssertTrue(submit.waitForExistence(timeout: 5))
+        XCTAssertFalse(submit.isEnabled)
+        capture("upload")
+        tap(app,"editor.cancel")
+        tap(app,"album.new")
+        let name = app.textFields["album.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Trip")
+        capture("album-form")
+        tap(app,"editor.done")
+        let album = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Trip'")).firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 8))
+        album.tap()
+        XCTAssertTrue(app.navigationBars["Trip"].waitForExistence(timeout: 8))
+        capture("album-empty")
+    }
+
+    @MainActor func testCurrencyGroupsAndCollectionEnd() {
+        let app = launch(["--rich"])
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Коллекция"].tap()
+        tap(app,"module.finance")
+        XCTAssertTrue(element(app,"finance.total").waitForExistence(timeout: 8))
+        XCTAssertTrue(element(app,"finance.total").label.contains("EUR"))
+        capture("finance-filled")
+        app.swipeUp()
+        capture("finance-history")
+        tap(app,"finance.new")
+        tap(app,"expense.new")
+        XCTAssertTrue(element(app,"expense.amount").waitForExistence(timeout: 8))
+        capture("expense")
+        tap(app,"editor.cancel")
+        back(app)
+        tap(app,"collection.end")
+        app.swipeUp()
+        capture("collection-bottom")
+    }
 
     @MainActor func testOfflineSignIn() {
         let app = launch(["--offline"])

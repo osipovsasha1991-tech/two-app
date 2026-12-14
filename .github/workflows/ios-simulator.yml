@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [pro-max, compact]
+        device: [pro-max, compact, small]
     timeout-minutes: 110
     defaults:
       run:
@@ -87,7 +87,9 @@ jobs:
           python3 - "$OUT/devices.json" <<'PY' | tee "$OUT/selection.log"
           import json, os, re, sys
           devices = json.load(open(sys.argv[1]))["devices"]
-          preferred = ["iPhone 16 Pro Max", "iPhone 15 Pro Max"]
+          slot = os.environ.get("DEVICE", "pro-max")
+          preferred = {"pro-max": ["iPhone 17 Pro Max"], "compact": ["iPhone 17"],
+                       "small": ["iPhone 13 mini", "iPhone SE (3rd generation)", "iPhone 16e", "iPhone 17e", "iPhone 16"]}[slot]
           options = []
           for runtime, entries in devices.items():
               match = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
@@ -96,20 +98,16 @@ jobs:
               for d in entries:
                   if not d.get("isAvailable") or not d["name"].startswith("iPhone"):
                       continue
-                  rank = preferred.index(d["name"]) if d["name"] in preferred else (2 if "Pro Max" in d["name"] else 3)
+                  if d["name"] not in preferred:
+                      continue
+                  rank = preferred.index(d["name"])
                   options.append((rank, -int(match[1]), -int(match[2]), d["name"], d["udid"], d["state"]))
           if not options:
-              sys.exit("No iOS 17+ iPhone simulator installed")
-          if os.environ.get("DEVICE") == "compact":
-              options = [d for d in options if not any(s in d[3] for s in ("Max","Plus","Air"))]
-              if not options:
-                  print("::warning::No compact iPhone on this image. Compact coverage unavailable.")
+              if slot == "small":
+                  print("::warning::No smaller device installed. Third device unavailable.")
                   sys.exit(0)
-              options.sort(key=lambda x: (not any(s in x[3] for s in ("mini", "SE")), x[1], x[2], x[3]))
-          else:
-              options.sort()
-              if options[0][0] > 2:
-                  sys.exit("No Pro Max installed")
+              sys.exit(f"Missing required simulator: {preferred[0]}")
+          options.sort()
           rank, major, minor, model, udid, state = options[0]
           print(model, -major, -minor, state)
           with open(os.environ["GITHUB_ENV"], "a") as out:
@@ -167,9 +165,14 @@ jobs:
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
           xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot.log"
+          appearance=light
+          if [[ "$DEVICE" == pro-max ]]; then appearance=dark; fi
+          xcrun simctl ui "$UDID" appearance "$appearance"
+          xcrun simctl ui "$UDID" appearance | tee "$OUT/appearance.log"
+          grep -iq "$appearance" "$OUT/appearance.log"
           xcrun simctl install "$UDID" "$APP"
           for phase in cold repeat; do
-            xcrun simctl launch "$UDID" ru.only-two.app --light 2>&1 | tee "$OUT/launch-$phase.log"
+            xcrun simctl launch "$UDID" ru.only-two.app 2>&1 | tee "$OUT/launch-$phase.log"
             sleep 4
             xcrun simctl io "$UDID" screenshot "$OUT/$phase.png"
             xcrun simctl terminate "$UDID" ru.only-two.app
@@ -189,8 +192,8 @@ jobs:
           python3 - "$OUT/summary.json" <<'PY'
           import json, sys
           result = json.load(open(sys.argv[1]))
-          if result["passedTests"] < 8 or result["failedTests"] != 0:
-              sys.exit("Not all eight smoke tests passed")
+          if result["passedTests"] < 11 or result["failedTests"] != 0:
+              sys.exit("Not all eleven smoke tests passed")
           PY
 
       - name: Export screenshots and diagnostics
@@ -203,8 +206,8 @@ jobs:
             python3 - "$OUT/screenshots" <<'PY'
           import pathlib, sys
           images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
-          if len(images) < 27:
-              sys.exit(f"Expected 27 screenshots, found {len(images)}")
+          if len(images) < 47:
+              sys.exit(f"Expected 47 screenshots, found {len(images)}")
           PY
           fi
 
