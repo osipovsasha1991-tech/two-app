@@ -48,17 +48,22 @@ actor Repository {
             let auth: SessionReply = try await client.get(.me)
             let membership: Membership = try await client.get(.mine)
             let next = Workspace(user: auth.user, membership: membership)
-            guard version == revision, try await client.session() == session else { throw CancellationError() }
-            if workspace?.scope != next.scope {
-                revision = UUID()
+            guard try await client.session() == session, version == revision else { throw CancellationError() }
+            if let previous = workspace, previous.scope != next.scope {
+                workspace = nil
+                let token = UUID()
+                revision = token
+                await client.cancel()
+                guard revision == token else { throw CancellationError() }
                 media.removeAll()
                 mediaBytes = 0
             }
             workspace = next
             await cache.identify(next)
+            guard try await client.session() == session, workspace?.scope == next.scope else { throw CancellationError() }
             return ReadResult(value: next, saved: nil)
         } catch Failure.offline {
-            guard version == revision, let previous = await cache.identity(),
+            guard let previous = await cache.identity(), try await client.session() == session, version == revision,
                   workspace == nil || workspace?.scope == previous.value.scope else { throw Failure.offline }
             workspace = previous.value
             return previous

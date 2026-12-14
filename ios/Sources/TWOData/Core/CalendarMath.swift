@@ -77,3 +77,39 @@ enum Dates {
         return nil
     }
 }
+
+extension Event {
+    func deletionQuery(scope: String) throws -> [String: String] {
+        guard editable else { throw Failure.blocked }
+        if scope == "series" { return ["scope": scope] }
+        guard ["one", "future"].contains(scope), let rule = recurrence, rule.frequency != "none",
+              let date = Dates.parse(anchor) else { throw Failure.invalid }
+        return ["scope": scope, "occurrenceStart": Dates.instant(date), "occurrenceDate": anchorDay]
+    }
+}
+
+struct MonthIndex {
+    let days: [Date]
+    let offset: Int
+    let events: [Date: [Event]]
+
+    init(day: Date, items: [Event]) {
+        let c = Dates.calendar()
+        let range = Dates.range(containing: day)
+        offset = (c.component(.weekday, from: range.start) - c.firstWeekday + 7) % 7
+        days = (0..<31).compactMap { c.date(byAdding: .day, value: $0, to: range.start) }.filter { $0 < range.end }
+        var result = [Date: [Event]]()
+        let sorted = items.compactMap { item in item.start.map { ($0, item) } }.sorted { $0.0 < $1.0 }
+        for (start, event) in sorted {
+            guard let end = event.end else { continue }
+            var date = max(c.startOfDay(for: start), range.start)
+            let last = c.startOfDay(for: end)
+            while date <= last && date < range.end {
+                result[date, default: []].append(event)
+                guard let next = c.date(byAdding: .day, value: 1, to: date) else { break }
+                date = next
+            }
+        }
+        events = result
+    }
+}

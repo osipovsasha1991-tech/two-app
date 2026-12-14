@@ -445,3 +445,118 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(store.access,.setup)
     }
 }
+
+final class StageThreeTests: XCTestCase {
+    func testSeriesAndExceptionDeletionContracts() throws {
+        let event = try decode(Event.self, """
+        {"id":"a","title":"Обед","canEdit":true,"occurrenceStart":"2026-03-20T08:00:00.000Z",
+         "seriesOccurrenceStart":"2026-03-19T23:00:00.000Z","timeZone":"Asia/Tokyo","recurrence":{"frequency":"weekly"}}
+        """)
+        XCTAssertEqual(try event.deletionQuery(scope:"series"), ["scope":"series"])
+        for scope in ["one","future"] {
+            let query = try event.deletionQuery(scope:scope)
+            XCTAssertEqual(query["occurrenceStart"],"2026-03-19T23:00:00.000Z")
+            XCTAssertEqual(query["occurrenceDate"],"2026-03-20")
+        }
+        XCTAssertThrowsError(try event.deletionQuery(scope:"unknown"))
+        let automatic = try decode(Event.self,#"{"id":"a","title":"Дата","occurrenceStart":"2026-03-01","canEdit":true,"automatic":true}"#)
+        XCTAssertThrowsError(try automatic.deletionQuery(scope:"series"))
+    }
+
+    func testMonthLayoutIncludesSpanningDaysAndSorts() throws {
+        let items = try decode([Event].self, """
+        [{"id":"a","title":"День","occurrenceStart":"2024-02-01T10:00:00.000Z","allDay":true},
+         {"id":"b","title":"Переход","occurrenceStart":"2024-01-30T00:00:00.000Z","occurrenceEnd":"2024-02-03T00:00:00.000Z","allDay":true}]
+        """)
+        let month = MonthIndex(day:try XCTUnwrap(Dates.parse("2024-02-10")),items:items)
+        XCTAssertEqual(month.days.count,29)
+        XCTAssertEqual(month.offset,3)
+        XCTAssertEqual(month.events[month.days[0]]?.map(\.id),["b","a"])
+        XCTAssertEqual(month.events[month.days[1]]?.map(\.id),["b"])
+        XCTAssertNil(month.events[month.days[2]])
+    }
+
+    func testMoneyBreakdownNeverCombinesCurrencies() throws {
+        let expenses = try decode([Payment].self, """
+        [{"id":"1","amount":"0.1001","currency":"RUB","paidBy":"a","category":"Еда"},
+         {"id":"2","amount":"0.2","currency":"RUB","paidBy":"b","category":"Еда"},
+         {"id":"3","amount":"1000.905","currency":"EUR","paidBy":"b","category":"Билеты"}]
+        """)
+        let groups = try ExpenseBreakdown.group(expenses)
+        XCTAssertEqual(groups.map(\.currency),["EUR","RUB"])
+        XCTAssertEqual(groups[1].total,Decimal(string:"0.3001"))
+        XCTAssertEqual(groups[1].categories["Еда"],groups[1].total)
+        XCTAssertEqual(groups[1].paid["a"],Decimal(string:"0.1001"))
+        XCTAssertEqual(groups[0].total,Decimal(string:"1000.905"))
+    }
+
+    private func ready(_ server: MockServer) async throws -> Repository {
+        let client = Client(environment:.mock,transport:server,vault:MemoryVault())
+        let repo = Repository(client: client, cache: OfflineCache())
+        _ = try await client.write(.login,body:Login(email:"example@example.invalid",password:UUID().uuidString),as:Acknowledged.self)
+        _ = try await repo.attach()
+        return repo
+    }
+
+    func testPagedAlbumAndPrivateFilters() async throws {
+        let server = MockServer()
+        let repo = try await ready(server)
+        await server.populateAlbum(150)
+        var seen = Set<String>()
+        var params: [String:String] = [:]
+        repeat {
+            let batch: PhotoPage = try await repo.get(.photos, query:params)
+            XCTAssertLessThanOrEqual(batch.photos.count,24)
+            for photo in batch.photos { XCTAssertTrue(seen.insert(photo.id).inserted) }
+            params["cursor"] = batch.nextCursor
+        } while params["cursor"] != nil
+        XCTAssertEqual(seen.count,151)
+        let favorites: PhotoPage = try await repo.get(.photos,query:["scope":"private","favorite":"1"])
+        XCTAssertFalse(favorites.photos.isEmpty)
+        XCTAssertTrue(favorites.photos.allSatisfy { $0.visibility == "private" && $0.isFavorite })
+    }
+
+    @MainActor func testRevokedMembershipClearsCacheHistoryAndWidgetConsent() async throws {
+        let server = MockServer()
+        let repo = try await ready(server)
+        let store = Store(repository:repo)
+        await store.restore()
+        let before = store.sessionID
+        let scope = try XCTUnwrap(store.workspace?.scope)
+        _ = try await repo.home()
+        await repo.cache.consent(true)
+        await repo.cache.remember(NavigationHistory(tab:.memories,paths:[:],day:Date()),scope:scope)
+        await server.revokeMembership()
+        await store.handle(Failure.blocked)
+        XCTAssertEqual(store.access,.setup)
+        XCTAssertNotEqual(store.sessionID,before)
+        let cached: ReadResult<Summary>? = await repo.cache.load(key:"home",scope:scope)
+        let history = await repo.cache.history(scope:scope)
+        let widgets = await repo.cache.widgetsAllowed()
+        XCTAssertNil(cached)
+        XCTAssertNil(history)
+        XCTAssertFalse(widgets)
+    }
+
+    func testCreateEditDeleteExpenseAndAlbum() async throws {
+        let repo = try await ready(MockServer())
+        try await repo.change(.finance,fields:["kind":"expense","title":"Кофе","currency":"RUB","amount":"100.01","paidBy":"me","category":"Кафе"])
+        let ledger: Ledger = try await repo.get(.finance)
+        let payment = try XCTUnwrap(ledger.expenses.first)
+        try await repo.change(.finance,.patch,fields:["kind":"expense","id":.s(payment.id),"amount":"130.05"])
+        let edited: Ledger = try await repo.get(.finance)
+        XCTAssertEqual(edited.expenses.first?.amount.text,"130.05")
+        try await repo.change(.finance,.delete,query:["kind":"expense","id":payment.id])
+        let empty: Ledger = try await repo.get(.finance)
+        XCTAssertTrue(empty.expenses.isEmpty)
+        try await repo.change(.albums,fields:["title":"Море","visibility":"private"])
+        let folders: AlbumList = try await repo.get(.albums)
+        let folder = try XCTUnwrap(folders.albums.first)
+        try await repo.change(.albums,.patch,fields:["id":.s(folder.id),"title":"Лето"])
+        let after: AlbumList = try await repo.get(.albums)
+        XCTAssertEqual(after.albums.first?.title,"Лето")
+        try await repo.change(.albums,.delete,query:["id":folder.id])
+        let remaining: AlbumList = try await repo.get(.albums)
+        XCTAssertFalse(remaining.albums.contains { $0.id == folder.id })
+    }
+}

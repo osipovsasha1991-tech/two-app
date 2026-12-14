@@ -27,12 +27,13 @@ actor MockServer: Transport {
     private let journey = "79080b14-c30b-4a12-a153-e67c84fd1244"
     private let event = "0b4b12b1-e0f3-490c-ac72-739198c24a34"
 
-    init(offline: Bool = false, paired: Bool = true, image: Data? = nil, slowHome: Bool = false) {
+    init(offline: Bool = false, paired: Bool = true, image: Data? = nil, slowHome: Bool = false,
+         postcards: [Data] = [], populated: Bool = false) {
         self.slowHome = slowHome
         self.offline = offline
         self.paired = paired
         demoImage = image
-        let date = Dates.instant(Date().addingTimeInterval(3600))
+        let date = Dates.instant(Dates.calendar().date(bySettingHour: 20, minute: 30, second: 0, of: Date()) ?? Date())
         tables["events"] = [["id":.s(event), "title":"Ужин на набережной", "occurrenceStart":.s(date),
                               "startsAt":.s(date), "canEdit":.flag(true), "scope":"couple", "visibility":"partner",
                               "recurrence":.object(["frequency":"none"]), "category":"date", "location":"Казань"]]
@@ -52,7 +53,36 @@ actor MockServer: Transport {
         tables["photos"] = [["id":.s(photo), "url":.s("/api/couples/photos/" + photo),
                               "albumIds":.list([.s(album)]), "caption":"Утро у моря", "isFavorite":.flag(true),
                               "visibility":"shared", "isMine":.flag(true), "takenAt":"2025-08-03T08:00:00.000Z"]]
-        if image != nil { couple["coverPhotoUrl"] = .s("/api/couples/photos/" + photo) }
+        if image != nil {
+            couple["coverPhotoUrl"] = .s("/api/couples/photos/" + photo)
+            tables["albums"]?[0]["coverUrl"] = .s("/api/couples/photos/" + photo + "?variant=thumbnail")
+        }
+        let titles = ["Горы в дымке", "Тёплый вечер", "Белый парус", "Зелёные холмы", "Сумерки"]
+        for (i, data) in postcards.prefix(titles.count).enumerated() {
+            let id = "13396836-bfe3-4767-aa44-8dcdb644906\(i)"
+            let path = "/api/couples/photos/" + id
+            images[id] = MediaFile(bytes: data, type: "image/jpeg")
+            if i == 0 { couple["coverPhotoUrl"] = .s(path) }
+            let shared = i != 4
+            let item: Fields = ["id":.s(id), "url":.s(path), "thumbnailUrl":.s(path + "?variant=thumbnail"),
+                                "caption":.s(titles[i]), "albumIds": shared ? .list([.s(album)]) : .list([]),
+                                "visibility":shared ? "shared" : "private", "isFavorite":.flag(i == 2),
+                                "isMine":.flag(true), "takenAt":.s("2025-07-2\(8 - i)T08:00:00.000Z")]
+            tables["photos", default: []].append(item)
+        }
+        tables["albums"]?[0]["photoCount"] = .number(Double(1 + min(postcards.count, 4)))
+        if populated {
+            let today = Value.s(Dates.day(Date()))
+            tables["expense"] = [
+                ["id":"a","title":"Обед","paidBy":"me","paidOn":today,"category":"Кафе","currency":"RUB","amount":"2200"],
+                ["id":"b","title":"Поезд","paidBy":"partner","paidOn":today,"category":"Транспорт","currency":"RUB","amount":"600"],
+                ["id":"c","title":"Музей","paidBy":"partner","paidOn":today,"category":"Досуг","currency":"EUR","amount":"18.50"]]
+        }
+        tables["itinerary"] = [["id":"walk","tripId":.s(journey),"title":"Прогулка по набережной",
+                                 "location":"Сочи","tripDate":.s(Dates.day(Date())),"completed":.flag(false)]]
+        tables["packing"] = [["id":"bag","tripId":.s(journey),"title":"Купальник","ready":.flag(true)],
+                             ["id":"bag2","tripId":.s(journey),"title":"Книга","ready":.flag(false)]]
+        tables["task"] = [["id":"check","tripId":.s(journey),"title":"Подтвердить бронь","completed":.flag(false)]]
         tables["items"] = [["id":"gift", "title":"Билеты в театр", "category":"other", "priority":.number(2),
                              "visibility":"partner", "isMine":.flag(false), "status":"want"]]
         tables["preferences"] = [["id":"choice", "categoryKey":"other", "categoryLabel":"Люблю", "answer":"Полевые цветы",
@@ -63,6 +93,16 @@ actor MockServer: Transport {
 
     func setOffline(_ value: Bool) { offline = value }
     func cancel() {}
+    func revokeMembership() { paired = false }
+    func populateAlbum(_ count: Int) {
+        for index in 0..<count {
+            let id = UUID().uuidString.lowercased()
+            let path = "/api/couples/photos/" + id
+            tables["photos", default: []].append(["id":.s(id),"url":.s(path),"thumbnailUrl":.s(path + "?variant=thumbnail"),
+                "caption":.s("Кадр \(index + 1)"),"albumIds":.list([.s(album)]),"visibility":index.isMultiple(of: 3) ? "private" : "shared",
+                "isFavorite":.flag(index.isMultiple(of: 7)),"isMine":.flag(true)])
+        }
+    }
 
     private func answer(_ body: Fields = [:], _ status: Int = 200) throws -> Reply {
         Reply(status: status, data: try JSONEncoder().encode(body))
@@ -73,6 +113,7 @@ actor MockServer: Transport {
     private func read(_ r: Resource, params: [String: String]) throws -> Reply {
         let people: [Value] = [.object(["user_id":"me", "display_name":profile["displayName"] ?? "Анна", "role":"owner"]),
                                .object(["user_id":"partner", "display_name":"Миша", "role":"member"])]
+        if !paired && r.rawValue.hasPrefix("couples/") && r != .mine { return try answer([:], 403) }
         switch r {
         case .me: return try answer(["user":.object(["id":"me","email":"anna@example.invalid","display_name":"Анна"])])
         case .mine: return try answer(["couple":paired ? .object(couple) : .null, "members":.list(paired ? Array(people.prefix(solo ? 1 : 2)) : [])])
@@ -82,7 +123,7 @@ actor MockServer: Transport {
             let days = Dates.days(from: Dates.parse("2024-06-14")!, through: Date())
             return try answer(["couple":.object(couple), "daysTogether":.number(Double(days)),
                                "daysFromRelationshipStart":.flag(true), "relationshipStartDate":"2024-06-14",
-                               "nextEvents":list("events"), "recentMemories":list("photos"), "nextTasks":.list([])])
+                               "nextEvents":list("events"), "recentMemories":.list(tables["photos", default: []].filter { $0["visibility"] == "shared" }.prefix(3).map(Value.object)), "nextTasks":.list([])])
         case .entries:
             let rows = tables["entries", default: []].filter { row in
                 row["kind"]?.text == params["kind"] &&
@@ -91,10 +132,18 @@ actor MockServer: Transport {
             return try answer(["entries":.list(rows.map(Value.object)), "habitCompletions":list("habitCompletions")])
         case .photos:
             let photos = tables["photos", default: []].filter { row in
-                guard let albumID = params["albumId"] else { return true }
-                return row["albumIds"]?.items.contains(.s(albumID)) == true
+                if let albumID = params["albumId"], row["albumIds"]?.items.contains(.s(albumID)) != true { return false }
+                if let scope = params["scope"], row["visibility"]?.text != scope { return false }
+                if params["favorite"] == "1" && row["isFavorite"] != .flag(true) { return false }
+                if params["tripOnly"] == "1" && row["albumIds"]?.items.contains(.s(album)) != true { return false }
+                if let q = params["q"], row["caption"]?.text.localizedCaseInsensitiveContains(q) != true { return false }
+                if let month = params["month"], row["takenAt"]?.text.hasPrefix(month) != true { return false }
+                return true
             }
-            return try answer(["photos":.list(photos.map(Value.object))])
+            let start = max(0, Int(params["cursor"] ?? "") ?? 0)
+            let page = photos.dropFirst(start).prefix(24)
+            let after = start + page.count
+            return try answer(["photos":.list(page.map(Value.object)), "nextCursor":after < photos.count ? .s(String(after)) : .null])
         case .albums: return try answer(["albums":list("albums")])
         case .events: return try answer(["events":list("events")])
         case .dates: return try answer(["dates":list("dates"),"children":list("children")])
@@ -105,9 +154,13 @@ actor MockServer: Transport {
         case .trips: return try answer(["trips":list("trips"),"itinerary":list("itinerary"),
                                          "bookings":list("booking"),"packing":list("packing"),"tasks":list("task")])
         case .finance:
+            let expenses = tables["expense", default: []].filter { row in
+                guard let trip = params["tripId"] else { return true }
+                return row["tripId"]?.text == trip
+            }
             return try answer(["members":.list([.object(["userId":"me","displayName":"Анна"]),
                                                   .object(["userId":"partner","displayName":"Миша"])]),
-                               "expenses":list("expense"),"budgets":list("budget"),"settlements":list("settlement"),
+                               "expenses":.list(expenses.map(Value.object)),"budgets":list("budget"),"settlements":list("settlement"),
                                "balances":.list([]),"categories":.list(["food","other"])])
         case .notices:
             let count = tables["notifications", default: []].filter { $0["read_at"] == nil }.count
@@ -199,6 +252,8 @@ actor MockServer: Transport {
             if action == "child" || params["type"] == "child" { table = "children" }
             guard let table else { throw Failure.unavailable }
             if r == .events {
+                if method == "DELETE", params["scope"] == "series", params["occurrenceStart"] != nil { return try answer([:], 400) }
+                if method == "DELETE", params["scope"] == "one" || params["scope"] == "future" { throw Failure.unavailable }
                 body["occurrenceStart"] = body["startsAt"]
                 body["occurrenceEnd"] = body["endsAt"]
                 body["canEdit"] = .flag(true)

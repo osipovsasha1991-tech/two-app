@@ -203,6 +203,7 @@ struct Trip: Decodable, Identifiable {
     let id, title, status: String
     let description, country, startsOn, endsOn, albumId, coverPhotoId, calendarEventId: String?
     let cities: [String]?
+    let albumCoverPhotoId: String?
 }
 struct TripItem: Decodable, Identifiable {
     let id, title: String
@@ -230,6 +231,7 @@ struct Ledger: Decodable {
     let settlements: [Settlement]
     let expenses, budgets: [Payment]
     let balances: [Balance]
+    let spending: [Summary.Spending]?
     let categories: [String]?
 }
 struct Payment: Decodable, Identifiable {
@@ -264,4 +266,38 @@ struct NoticeSettings: Codable {
     var eventsEnabled, birthdaysEnabled, anniversariesEnabled, travelEnabled, tasksEnabled: Bool
     var timeZone: String
     var quietHoursStart, quietHoursEnd: String?
+}
+
+struct ExpenseBreakdown: Identifiable {
+    let currency: String
+    let total: Decimal
+    let paid: [String: Decimal]
+    let categories: [String: Decimal]
+    var id: String { currency }
+
+    static func group(_ expenses: [Payment]) throws -> [Self] {
+        let groups = Dictionary(grouping: expenses, by: \.currency)
+        return try groups.keys.sorted().map { key in
+            var total = Decimal.zero
+            var paid = [String: Decimal]()
+            var categories = [String: Decimal]()
+            for value in groups[key] ?? [] {
+                guard let amount = Decimal(string: value.amount.text, locale: Locale(identifier: "en_US_POSIX")),
+                      !key.isEmpty, amount > 0 else { throw Failure.invalid }
+                total += amount
+                if let payer = value.paidBy { paid[payer, default: 0] += amount }
+                categories[value.category ?? "Прочее", default: 0] += amount
+            }
+            return Self(currency: key, total: total, paid: paid, categories: categories)
+        }
+    }
+
+    func display(_ value: Decimal) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.numberStyle = .decimal
+        f.maximumFractionDigits = 4
+        let amount = NSDecimalNumber(decimal: value)
+        return (f.string(from: amount) ?? amount.stringValue) + " " + currency
+    }
 }

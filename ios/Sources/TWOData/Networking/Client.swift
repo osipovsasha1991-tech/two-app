@@ -204,7 +204,7 @@ actor Client {
         let request = try Self.request(origin: environment, path: path, query: query, method: method,
                                        body: body, type: type, credentials: item)
         let reply = try await send(request, retry: method == .get)
-        guard version == epoch, try await vault.read() == item else { throw CancellationError() }
+        guard try await vault.read() == item, version == epoch else { throw CancellationError() }
         if reply.basic { throw Failure.input("Стенд требует отдельного доступа.") }
         if reply.status == 302 && method == .get { return reply }
         guard (200..<300).contains(reply.status) else {

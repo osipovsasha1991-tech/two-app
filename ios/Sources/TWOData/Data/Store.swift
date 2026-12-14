@@ -27,7 +27,7 @@ final class Store {
 
     init(repository: Repository) { self.repository = repository }
 
-    func restore() async {
+    func restore(revalidating: Bool = false) async {
         guard !restoring else { return }
         restoring = true
         defer { restoring = false }
@@ -37,19 +37,24 @@ final class Store {
             let data = try await repository.attach()
             guard current == epoch else { return }
             if let previous = workspace, previous.scope != data.value.scope {
+                epoch = UUID()
+                pendingSpace = nil
+                pendingInvite = nil
                 sessionID = UUID()
                 clearDevice()
             }
             workspace = data.value
             offline = data.saved != nil
             access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
-            revision += 1
-            if !offline && access == .ready { refreshDevice() }
+            if !revalidating || current != epoch {
+                revision += 1
+                if !offline && access == .ready { refreshDevice() }
+            }
         } catch is CancellationError {
             return
         } catch {
             guard current == epoch else { return }
-            if error as? Failure == .unauthorized {
+            if error as? Failure == .unauthorized || error as? Failure == .blocked {
                 await forget(keepLink: workspace == nil)
             } else if error as? Failure == .locked {
                 access = .locked
@@ -67,6 +72,8 @@ final class Store {
         case .unauthorized:
             await forget()
             notice = Failure.message(error)
+        case .blocked:
+            if access == .ready { await restore(revalidating: true) }
         case .locked: access = .locked
         case .offline: offline = true
         case .conflict:
@@ -96,6 +103,7 @@ final class Store {
             successes += 1
             refreshDevice()
         } catch {
+            guard epoch == current else { throw CancellationError() }
             await handle(error)
             throw error
         }
@@ -174,6 +182,7 @@ final class Store {
         sessionID = UUID()
         offline = false
         biometric = false
+        notice = nil
         if !keepLink { pendingLink = nil; pendingSpace = nil; pendingInvite = nil }
         clearDevice()
         await repository.clear()
