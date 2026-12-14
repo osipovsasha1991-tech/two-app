@@ -52,7 +52,7 @@ struct Finance: View {
                 if !book.balances.isEmpty { Kicker("Баланс") }
                 ForEach(book.balances.indices, id: \.self) { i in
                     let b = book.balances[i]
-                    Row(icon: "equal.circle", title: name(b.userId, book), detail: b.amount.text + " " + b.currency).card()
+                    Row(icon: "equal.circle", title: name(b.userId, book), detail: ExpenseBreakdown.display(b.amount, currency: b.currency)).card()
                 }
                 if !book.budgets.isEmpty { Kicker("Бюджеты") }
                 ForEach(book.budgets) { row($0, .budget, book) }
@@ -73,7 +73,7 @@ struct Finance: View {
                         let s = book.settlements[i]
                         VStack {
                             Row(icon: "arrow.right", title: name(s.fromUserId, book) + " → " + name(s.toUserId, book),
-                                detail: s.amount.text + " " + s.currency + " · " + Dates.label(s.settledOn))
+                                detail: ExpenseBreakdown.display(s.amount, currency: s.currency) + " · " + Dates.label(s.settledOn))
                             if let id = s.id {
                                 DeleteButton(title: "Удалить расчёт") {
                                     try await store.remove(.finance, id: id, extra: ["kind":"settlement"])
@@ -119,13 +119,13 @@ struct Finance: View {
     private func row(_ value: Payment, _ kind: TransactionType, _ ledger: Ledger) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(value.title ?? value.name ?? "").editorial(.title3)
-            Text(value.amount.text + " " + value.currency).font(.headline.monospacedDigit())
+            Text(ExpenseBreakdown.display(value.amount, currency: value.currency)).font(.headline.monospacedDigit())
             if kind == .expense {
                 if let parts = value.splits, !parts.isEmpty {
                     DisclosureGroup("Доли участников") {
                         ForEach(parts.indices, id: \.self) { i in
                             LabeledContent(name(parts[i]["userId"]?.text, ledger),
-                                           value: (parts[i]["amount"]?.text ?? "—") + " " + value.currency)
+                                           value: parts[i]["amount"].map { ExpenseBreakdown.display($0, currency: value.currency) } ?? "—")
                         }
                     }
                 }

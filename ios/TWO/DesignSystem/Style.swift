@@ -18,6 +18,13 @@ enum Ink {
 }
 
 extension View {
+    // Do not let high-contrast photos behind the bar determine title color while scrolling.
+    func twoNavigationBar() -> some View {
+        toolbarBackground(Ink.paper, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
+    }
+
     func card() -> some View {
         padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(Ink.surface, in: RoundedRectangle(cornerRadius: Ink.radius, style: .continuous))

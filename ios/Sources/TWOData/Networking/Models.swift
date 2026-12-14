@@ -355,6 +355,17 @@ struct ExpenseBreakdown: Identifiable {
     }
 
     func display(_ value: Decimal) -> String {
+        Self.display(value, currency: currency)
+    }
+
+    static func display(_ source: Value, currency: String) -> String {
+        guard let value = Decimal(string: source.text, locale: Locale(identifier: "en_US_POSIX")) else {
+            return source.text + " " + currency
+        }
+        return display(value, currency: currency)
+    }
+
+    private static func display(_ value: Decimal, currency: String) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.numberStyle = .decimal

@@ -47,8 +47,10 @@ struct SpaceTabs: View {
                     get: { nav.paths[section] ?? [] }, set: { nav.paths[section] = $0 }
                 )) {
                     root(section)
-                        .navigationDestination(for: Destination.self) { target in destination(target) }
-                        .toolbarBackground(Ink.paper, for: .navigationBar)
+                        .navigationDestination(for: Destination.self) { target in
+                            destination(target).twoNavigationBar()
+                        }
+                        .twoNavigationBar()
                 }
                 .tabItem { Label(section.title, systemImage: section.symbol) }
                 .tag(section).toolbarBackground(Ink.surface, for: .tabBar).toolbarBackground(.visible, for: .tabBar)

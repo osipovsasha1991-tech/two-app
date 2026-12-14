@@ -155,6 +155,13 @@ struct Gallery: View {
         .navigationTitle(album?.title ?? "Фото").navigationBarTitleDisplayMode(albumID == nil ? .inline : .large)
         .searchable(text: $search, prompt: "Подписи и альбомы")
         .toolbar {
+            if albumID == nil {
+                ToolbarItem(placement: .principal) {
+                    Text("Фото").font(.headline).foregroundStyle(Ink.text).accessibilityAddTraits(.isHeader)
+                }
+            }
+        }
+        .toolbar {
             Menu {
                 Picker("Порядок загруженных фото", selection: $order) {
                     ForEach(PhotoOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }

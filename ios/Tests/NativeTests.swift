@@ -517,6 +517,7 @@ final class StageThreeTests: XCTestCase {
         XCTAssertEqual(groups[1].categories["Еда"],groups[1].total)
         XCTAssertEqual(groups[1].paid["a"],Decimal(string:"0.1001"))
         XCTAssertEqual(groups[0].total,Decimal(string:"1000.905"))
+        XCTAssertEqual(ExpenseBreakdown.display(.s("18.50"),currency:"EUR"),"18,5 EUR")
     }
 
     private func ready(_ server: MockServer) async throws -> Repository {

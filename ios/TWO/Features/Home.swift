@@ -41,8 +41,15 @@ struct Home: View {
         }
         .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.forest)
+                    .accessibilityAddTraits(.isHeader)
+            }
             ToolbarItem(placement: .primaryAction) {
-                NavigationLink(value: Destination.inbox) { Label("Уведомления", systemImage: "bell") }.accessibilityIdentifier("home.inbox")
+                NavigationLink(value: Destination.inbox) {
+                    Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)
+                        .frame(width: 38, height: 38).background(Ink.surface, in: Circle())
+                }.accessibilityIdentifier("home.inbox")
             }
         }
         .task(id: store.revision) {
@@ -165,7 +172,7 @@ struct Home: View {
         }
         if let amount = data.financeOverview?.first {
             NavigationLink(value: Destination.finance(nil)) {
-                Row(icon: "creditcard", title: amount.amount.text + " " + amount.currency, detail: "Расходы").card()
+                Row(icon: "creditcard", title: ExpenseBreakdown.display(amount.amount, currency: amount.currency), detail: "Расходы").card()
             }
         }
         if milestone == nil { NavigationLink(value: Destination.dates) { Row(icon: "heart", title: "Памятные даты").card() } }
