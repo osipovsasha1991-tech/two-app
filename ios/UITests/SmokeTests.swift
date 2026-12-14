@@ -481,6 +481,17 @@ final class SmokeTests: XCTestCase {
         capture("task-completed")
     }
 
+    @MainActor func testAlbumPhotoLinkWaitsForLogin() {
+        let app = launch(["--open-album-photo"])
+        XCTAssertFalse(element(app,"photo.close").exists)
+        signIn(app)
+        XCTAssertTrue(element(app,"photo.close").waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout:8))
+        tap(app,"photo.close")
+        XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.tabBars.buttons["Фото"].isSelected)
+    }
+
     @MainActor func testHabitProgressGoalAndReading() {
         let app = launch(["--rich"])
         signIn(app)

@@ -198,6 +198,7 @@ struct Gallery: View {
                 nav.albumTab = nil
             }
         }
+        .onChange(of: store.revision) { _,_ in selected = nil }
         .onChange(of: requested) { _, target in
             guard target != nil else { return }
             if filtered { search = ""; favorites = false; scope = ""; byMonth = false }
@@ -284,6 +285,7 @@ struct Gallery: View {
             }
             var page: PhotoPage = try await store.repository.get(.photos, query: params)
             var seen = Set(more ? photos.map(\.id) : [])
+            let photosBefore = photos.count
             var next = more ? photos : []
             var traversed = Set<String>()
             while true {
@@ -298,7 +300,13 @@ struct Gallery: View {
                 params["cursor"] = after
                 page = try await store.repository.get(.photos, query: params)
             }
+            if !more, selected != nil { selected = nil }
             photos = next
+            if let after = page.nextCursor, traversed.contains(after) || after == params["cursor"] || (more && next.count == photosBefore) {
+                cursor = nil
+                error = "Не удалось продолжить список. Обновите альбом."
+                return
+            }
             cursor = page.nextCursor
             missing = false
             if let id = requested, !seen.contains(id), cursor == nil {
@@ -307,7 +315,7 @@ struct Gallery: View {
             openRequested()
         } catch is CancellationError {} catch {
             if version == request {
-                if error as? Failure == .blocked || error as? Failure == .unauthorized {
+                if error as? Failure == .blocked || error as? Failure == .unauthorized || error as? Failure == .missing {
                     photos = []; albums = []; selected = nil
                 }
                 self.error = Failure.message(error); await store.handle(error)
@@ -359,6 +367,7 @@ struct PhotoUploader: View {
     @Environment(Store.self) var store
     let album: Album?
     var entryID: String? = nil
+    var targetEvent: Event? = nil
     @State private var selection: [PhotosPickerItem] = []
     @State private var files = [MediaFile]()
     @State private var camera = false
@@ -373,7 +382,7 @@ struct PhotoUploader: View {
     @State private var picking = false
     @State private var total = 0
 
-    private var publish: Bool { album.map { $0.visibility == "shared" } ?? shared }
+    private var publish: Bool { targetEvent != nil || (album.map { $0.visibility == "shared" } ?? shared) }
 
     var body: some View {
         Editor(title: "Фотографии", action: "Загрузить", valid: !picking && !files.isEmpty && (!publish || consent), cancellable: true, save: save) {
@@ -399,14 +408,12 @@ struct PhotoUploader: View {
             TextField("Подпись", text: $caption, axis: .vertical)
             Toggle("Указать дату", isOn: $useDate)
             if useDate { DatePicker("Снято", selection: $date, displayedComponents: .date) }
-            if let album { Text("Альбом · " + album.title) }
+            if let targetEvent { Label(targetEvent.title,systemImage:"calendar") }
+            else if let album { Text("Альбом · " + album.title) }
             else { Toggle("Общие с партнёром", isOn: $shared) }
             if publish {
                 Toggle("Разрешаю показать снимки партнёру", isOn: $consent)
-                Picker("Событие месяца", selection: $eventID) {
-                    Text("Без привязки").tag("")
-                    ForEach(events, id: \.key) { Text($0.title + " · " + Dates.label($0.occurrenceStart)).tag($0.key) }
-                }
+                if targetEvent == nil { eventPicker }
             }
         }
         .fullScreenCover(isPresented: $camera) { Camera { files = [$0]; total = 0; message = ""; consent = false }.ignoresSafeArea() }
@@ -428,6 +435,7 @@ struct PhotoUploader: View {
         }
         .task(id: String(Dates.day(date).prefix(7)) + String(publish)) {
             eventID = ""; events = []
+            guard targetEvent == nil else { return }
             guard publish else { consent = false; return }
             do {
                 let response = try await store.repository.events(month: date)
@@ -440,13 +448,25 @@ struct PhotoUploader: View {
         }
     }
 
+    private var eventPicker: some View {
+        Picker("Событие месяца", selection:$eventID) {
+            Text("Без привязки").tag("")
+            ForEach(events,id:\.key) { event in
+                let label = event.allDay == true ? Dates.label(String(event.occurrenceStart.prefix(10))) : Dates.label(event.occurrenceStart,time:true)
+                Text(event.title + " · " + label).tag(event.key)
+            }
+        }
+    }
+
     private func save() async throws {
+        guard !publish || consent else { throw Failure.blocked }
         var meta: Fields = ["visibility":publish ? "shared" : "private", "confirmShare":.flag(publish && consent)]
         if let entryID { meta["entryId"] = .s(entryID) }
         if let album { meta["albumId"] = .s(album.id) }
-        if publish, let event = events.first(where: { $0.key == eventID }) {
+        if publish, let event = targetEvent ?? events.first(where: { $0.key == eventID }) {
+            guard event.scope == "couple", event.automatic != true else { throw Failure.blocked }
             meta["calendarEventId"] = .s(event.id)
-            if event.recurrence?.frequency != "none" { meta["occurrenceStart"] = .s(event.anchor) }
+            if let rule = event.recurrence, rule.frequency != "none" { meta["occurrenceStart"] = .s(event.anchor) }
         }
         try await store.mutation {
             total = files.count

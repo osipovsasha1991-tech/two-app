@@ -723,6 +723,7 @@ struct EntryEditor: View {
                 }.disabled(ingredients.count >= 80)
             }
             d.text("method","Способ приготовления")
+            d.text("notes","Заметки к рецепту")
             d.lines("steps","Шаги по строкам")
             d.text("servings","Порции","2").keyboardType(.numberPad)
             d.text("prepMinutes","Минуты").keyboardType(.numberPad)

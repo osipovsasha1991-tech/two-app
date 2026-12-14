@@ -19,7 +19,14 @@ enum Platform {
         let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + ".sealed")
         let cache = OfflineCache(file: file)
         #endif
-        return Store(repository: Repository(client: client, cache: cache))
+        let store = Store(repository: Repository(client: client, cache: cache))
+        #if TWO_MOCK
+        if args.contains("--open-album-photo") {
+            let path = "/space?tab=memories&album=1423b36b-b690-42ca-acdd-b7a3d8d719cf&photo=40e216bb-ded5-4591-8c89-d281bf6c4a4b"
+            if let link = Incoming.push(path,environment:.mock) { store.receive(link) }
+        }
+        #endif
+        return store
     }
 
     #if TWO_MOCK

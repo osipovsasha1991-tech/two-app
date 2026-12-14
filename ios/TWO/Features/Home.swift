@@ -48,7 +48,7 @@ struct Home: View {
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
                     Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)
-                        .frame(width: 38, height: 38).background(Ink.surface, in: Circle())
+                        .frame(width: 44, height: 44).background(Ink.surface, in: Circle())
                 }.accessibilityIdentifier("home.inbox")
             }
         }

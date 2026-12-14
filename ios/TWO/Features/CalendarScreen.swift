@@ -4,6 +4,7 @@ struct CalendarScreen: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
     @State private var editing: Event?
+    @State private var addingPhoto: Event?
     @State private var exporting: Event?
     @State private var clearing: Event?
     @State private var showEditor = false
@@ -52,6 +53,7 @@ struct CalendarScreen: View {
         }
         .sheet(isPresented: $showEditor) { EventEditor(event: nil, day: nav.date) }
         .sheet(item: $editing) { EventEditor(event: $0, day: nav.date) }
+        .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
         .sheet(item: $exporting) { EventSheet(event: $0) }
         .confirmationDialog("Удалить событие?", isPresented: Binding(get: { clearing != nil },
             set: { if !$0 { clearing = nil } }), titleVisibility: .visible, presenting: clearing) { event in
@@ -96,6 +98,9 @@ struct CalendarScreen: View {
                 Spacer()
                 if event.editable {
                     Menu {
+                        if event.scope == "couple" {
+                            Button("Добавить фото") { addingPhoto = event }
+                        }
                         Button("Изменить") { editing = event }.accessibilityIdentifier("event.edit")
                         Button("Удалить", role: .destructive) { clearing = event }.accessibilityIdentifier("event.delete")
                     } label: { Label("Действия", systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(width: 44, height: 44) }
@@ -251,7 +256,7 @@ struct EventEditor: View {
                 Picker("Для кого", selection: $scope) {
                     Text("Для двоих").tag("couple"); Text("Личное").tag("personal")
                 }.disabled(event != nil)
-                if scope == "personal" { Toggle("Показывать партнёру", isOn: $shared) }
+                if scope == "personal" { Toggle("Показывать партнёру", isOn: $shared).disabled(editScope == "one") }
             }
             Section("Когда") {
                 Toggle("Весь день", isOn: $allDay)
