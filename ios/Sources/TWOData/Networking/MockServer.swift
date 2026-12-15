@@ -10,6 +10,7 @@ actor MockServer: Transport {
     private var solo = false
     private var paired: Bool
     private var signedIn = false
+    private var isolatedGuest = false
     private var slowHome = false
     private let homeResponse = AsyncStream<Void>.makeStream()
     private(set) var waitingForHome = false
@@ -320,7 +321,7 @@ actor MockServer: Transport {
         let id = provided.isEmpty ? (params["id"] ?? uuid) : provided
         let action = body["action"]?.text
         if path.hasPrefix("/api/couples/photos/") || (path == Resource.avatar.path || path == Resource.wishImage.path) && method == "GET" {
-            guard signedIn else { return try answer([:], 401) }
+            guard signedIn && !isolatedGuest else { return try answer([:], 401) }
             if path.hasPrefix("/api/couples/photos/") && !paired { return try answer([:], 403) }
             if let file = images[params["itemId"] ?? url.lastPathComponent] { return Reply(status: 200, data: file.bytes, type: file.type) }
             if let demoImage { return Reply(status: 200, data: demoImage, type: "image/jpeg") }
@@ -329,6 +330,7 @@ actor MockServer: Transport {
         guard let r = Resource(rawValue: String(path.dropFirst(5))) else { return try answer([:], 404) }
         if r == .check { return try answer(["accountExists":.flag(body["email"] == "anna@example.invalid")]) }
         if r == .login || r == .verify {
+            isolatedGuest = body["email"] == "guest@example.invalid"
             signedIn = true
             var result = try answer(["success":.flag(true)])
             let random = (uuid + UUID().uuidString.lowercased()).replacingOccurrences(of: "-", with: "")
@@ -342,6 +344,13 @@ actor MockServer: Transport {
         }
         if r.anonymous { return try answer(["success":.flag(true)]) }
         guard signedIn && request.value(forHTTPHeaderField: "Cookie") != nil else { return try answer([:], 401) }
+        if isolatedGuest && r != .logout {
+            if r == .me && method == "GET" {
+                return try answer(["user":.object(["id":"guest","email":"guest@example.invalid","display_name":"Гость"])])
+            }
+            if r == .mine && method == "GET" { return try answer(["couple":.null, "members":.list([])]) }
+            return try answer([:], 403)
+        }
         if (r == .invite || (r == .mine && method != "GET")) && couple["role"] != "owner" { return try answer([:], 403) }
         if !paired && r.rawValue.hasPrefix("couples/") && ![Resource.mine, .join, .create].contains(r) { return try answer([:], 403) }
         if r == .home && slowHome {
@@ -591,7 +600,7 @@ actor MockServer: Transport {
 
     func insert(_ image: MediaFile, target: MediaTarget, caption: String, date: Date?) throws {
         guard !offline else { throw Failure.offline }
-        guard signedIn else { throw Failure.unauthorized }
+        guard signedIn && !isolatedGuest else { throw Failure.unauthorized }
         let id = UUID().uuidString.lowercased()
         switch target {
         case .gallery(let metadata):

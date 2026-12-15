@@ -6,6 +6,7 @@ struct TWOApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = Platform.makeStore()
     @State private var navigator = Navigator()
+    @State private var suspendTask: Task<Void, Never>?
     @State private var connection = Connectivity()
 
     var body: some Scene {
@@ -44,17 +45,33 @@ struct TWOApp: App {
                         store.receive(link)
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    Task {
+                        await store.repository.purgePictures()
+                        let bytes = await store.repository.mediaBytes
+                        NativeTrace.record(.memoryWarning, count: bytes)
+                    }
+                }
                 .onChange(of: scenePhase) { old, new in
                     if new == .background {
                         let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)
                         let scope = store.workspace?.scope
-                        Task {
+                        navigator.trace(.background)
+                        let prior = suspendTask
+                        suspendTask = Task {
+                            await prior?.value
                             if let scope { await store.repository.cache.remember(history, scope: scope) }
                             await store.background()
                         }
                     }
-                    if new == .active && old != .active && [.ready, .starting, .setup].contains(store.access) {
-                        Task { await store.restore() }
+                    if new == .active && old != .active {
+                        navigator.trace(.active)
+                        let pending = suspendTask
+                        Task {
+                            await pending?.value
+                            guard scenePhase == .active, [.ready, .starting, .setup].contains(store.access) else { return }
+                            await store.restore()
+                        }
                     }
                 }
         }

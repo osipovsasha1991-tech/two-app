@@ -134,15 +134,25 @@ struct FullImage: View {
             else if let problem { RetryView(message: problem) { await load() } }
             else { ProgressView().tint(Ink.forest) }
         }.task(id: path) { await load() }
+        .onDisappear { image = nil }
     }
     private func load() async {
         image = nil
         problem = nil
         do {
             let file = try await store.repository.picture(path)
-            guard let photo = UIImage(data:file.bytes) else { throw Failure.invalid }
-            if !Task.isCancelled { image = photo }
-        } catch { problem = Failure.message(error); await store.handle(error) }
+            // Decode off the main actor. Only the visible page retains a raster.
+            let raster = try await Picture.decode(file.bytes, limit: 4096)
+            try Task.checkCancellation()
+            image = UIImage(cgImage: raster)
+            NativeTrace.record(.raster, count: raster.width * raster.height)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            problem = Failure.message(error)
+            await store.handle(error)
+        }
     }
 }
 
@@ -152,6 +162,10 @@ private struct ZoomImage: UIViewRepresentable {
     final class Coordinator: NSObject, UIScrollViewDelegate {
         let picture = UIImageView()
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            picture.accessibilityValue = "\(Int(scale * 100))%"
+            NativeTrace.record(.zoom, count: Int(scale * 100))
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> UIScrollView {
@@ -165,8 +179,15 @@ private struct ZoomImage: UIViewRepresentable {
         picture.frame = view.bounds
         picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         picture.isAccessibilityElement = true
+        picture.accessibilityIdentifier = "viewer.raster"
+        picture.accessibilityValue = "100%"
         view.addSubview(picture)
         return view
+    }
+    static func dismantleUIView(_ view: UIScrollView, coordinator: Coordinator) {
+        view.delegate = nil
+        coordinator.picture.image = nil
+        NativeTrace.record(.released)
     }
     func updateUIView(_ view: UIScrollView, context: Context) {
         let picture = context.coordinator.picture

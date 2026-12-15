@@ -27,9 +27,17 @@ final class Navigator {
         if let instant = Dates.parse(route.eventDate) { date = instant }
     }
 
-    func push(_ target: Destination) { paths[selected, default: []].append(target) }
+    func trace(_ event: NativeTrace.Event) {
+        NativeTrace.record(event, tab: selected, depth: paths[selected]?.count ?? 0)
+    }
+
+    func push(_ target: Destination) {
+        paths[selected, default: []].append(target)
+        if selected == .profile { trace(.push) }
+    }
 
     func reset() {
+        trace(.reset)
         paths.removeAll()
         date = Date()
         go(SpaceRoute())
@@ -66,6 +74,7 @@ struct SpaceTabs: View {
                 }.accessibilityIdentifier("offline")
             }
         }
+        .onChange(of: nav.selected) { _,_ in nav.trace(.tabChange) }
         .sensoryFeedback(.selection, trigger: nav.selected)
         .sensoryFeedback(.success, trigger: store.successes)
         .animation(reduced ? nil : .smooth(duration: 0.22), value: store.offline)
@@ -96,7 +105,7 @@ struct SpaceTabs: View {
         case .inbox: Inbox()
         case .settings: SettingsScreen()
         case .privacy: PrivacyPage()
-        case .preferences: Preferences()
+        case .preferences: Preferences().onAppear { nav.trace(.appeared) }
         case .wishes: Wishes()
         case .wish(let id): Wishes(focus: id)
         case .lookup(let id): EntryLookup(id: id)

@@ -1118,3 +1118,169 @@ final class StageFourTests: XCTestCase {
         XCTAssertEqual(changed.filter { $0.title == "Series new" }.count,4)
     }
 }
+
+// The first request announces its arrival and waits for an explicit signal.
+// No wall-clock delay, real URLSession or credentials.
+private actor ControlledTransport: Transport {
+    let mock = MockServer(image: Data([1, 2, 3]))
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    var armed = true
+    func execute(_ request: URLRequest) async throws -> Reply {
+        let reply = try await mock.execute(request)
+        if armed, request.url?.path.hasPrefix("/api/couples/photos/") == true ||
+            (request.url?.path == Resource.profile.path && request.httpMethod == "PATCH") {
+            armed = false
+            entered.continuation.finish()
+            for await _ in release.stream {}
+        }
+        return reply
+    }
+    func cancel() {}
+    func waitForRequest() async { for await _ in entered.stream {} }
+    func deliver() { release.continuation.finish() }
+}
+
+final class LifecycleTests: XCTestCase {
+    private let photoPath = "/api/couples/photos/40e216bb-ded5-4591-8c89-d281bf6c4a4b"
+
+    @MainActor private func open(_ transport: any Transport) async throws -> Store {
+        let client = Client(environment: .mock, transport: transport, vault: MemoryVault())
+        let store = Store(repository: Repository(client: client, cache: OfflineCache()))
+        try await store.signIn(email: "anna@example.invalid", password: UUID().uuidString)
+        XCTAssertEqual(store.access, .ready)
+        return store
+    }
+
+    @MainActor func testDelayedSaveSingleRevisionAndFirstNavigationIntent() async throws {
+        let gate = ControlledTransport()
+        let store = try await open(gate)
+        let before = store.revision
+        var route = ProfileTransition()
+        XCTAssertTrue(route.begin())
+        let delayed = Task { try await store.saveProfile(["displayName":"Test"]) }
+        await gate.waitForRequest()
+        XCTAssertTrue(store.busy)
+        XCTAssertNil(route.select(.preferences))
+        XCTAssertFalse(route.begin())
+        XCTAssertNil(route.select(.settings))
+        do { try await store.saveProfile([:]); XCTFail("duplicate") }
+        catch Failure.busy {}
+        XCTAssertEqual(store.revision, before)
+        await gate.deliver()
+        try await delayed.value
+        XCTAssertEqual(store.revision, before + 1)
+        XCTAssertFalse(store.busy)
+        XCTAssertEqual(route.dismissed(), .preferences)
+        XCTAssertNil(route.dismissed())
+        let updated: ProfileReply = try await store.repository.get(.profile)
+        XCTAssertEqual(updated.profile.displayName, "Test")
+    }
+
+    @MainActor func testBackgroundInvalidatesPendingDestinationAndSave() async throws {
+        let gate = ControlledTransport()
+        let store = try await open(gate)
+        var route = ProfileTransition()
+        route.begin()
+        XCTAssertNil(route.select(.preferences))
+        let save = Task { try await store.saveProfile(["displayName":"Changed"]) }
+        await gate.waitForRequest()
+        route.invalidateIntent()
+        await store.background()
+        await store.restore()
+        let revision = store.revision
+        await gate.deliver()
+        do { try await save.value; XCTFail("stale save") } catch is CancellationError {}
+        XCTAssertEqual(store.revision, revision)
+        XCTAssertEqual(store.access, .ready)
+        XCTAssertNil(route.dismissed())
+        XCTAssertFalse(store.busy)
+    }
+
+    @MainActor func testAccountChangeWhileSaveIsSuspended() async throws {
+        let gate = ControlledTransport()
+        let store = try await open(gate)
+        let save = Task { try await store.saveProfile(["displayName":"Changed"]) }
+        await gate.waitForRequest()
+        await store.forget()
+        try await store.signIn(email:"guest@example.invalid", password:UUID().uuidString)
+        let revision = store.revision
+        await gate.deliver()
+        do { try await save.value; XCTFail("cross-account completion") } catch is CancellationError {}
+        XCTAssertEqual(store.revision,revision)
+        XCTAssertEqual(store.userID,"guest")
+        XCTAssertEqual(store.access,.setup)
+        XCTAssertEqual(store.successes,0)
+        XCTAssertFalse(store.busy)
+    }
+
+    @MainActor func testCancelledPictureAndPressureRejectLateBytes() async throws {
+        for pressure in [false,true] {
+            let gate = ControlledTransport()
+            let store = try await open(gate)
+            let fetch = Task { try await store.repository.picture(photoPath) }
+            await gate.waitForRequest()
+            if pressure { await store.repository.purgePictures() } else { fetch.cancel() }
+            await gate.deliver()
+            do { _ = try await fetch.value; XCTFail("stale media") } catch is CancellationError {}
+            let empty = await store.repository.mediaBytes
+            XCTAssertEqual(empty,0)
+            let clean = try await store.repository.picture(photoPath)
+            XCTAssertEqual(clean.bytes.count,3)
+        }
+    }
+
+    @MainActor func testPressureKeepsSnapshotButLogoutClearsSessionAndPictures() async throws {
+        let store = try await open(MockServer(image:Data([1,2,3])))
+        let repo = store.repository
+        _ = try await repo.home()
+        _ = try await repo.picture(photoPath)
+        _ = try await repo.picture(photoPath)
+        _ = try await repo.picture(photoPath + "?variant=thumbnail")
+        let bytes = await repo.mediaBytes
+        XCTAssertEqual(bytes,6)
+        await repo.purgePictures()
+        let after = await repo.mediaBytes
+        let live = await repo.cache.identity()
+        XCTAssertEqual(after,0)
+        XCTAssertNotNil(live)
+        _ = try await repo.picture(photoPath)
+        try await store.logout()
+        let erased = await repo.mediaBytes
+        let identity = await repo.cache.identity()
+        let credentials = try await store.client.session()
+        XCTAssertEqual(erased,0)
+        XCTAssertNil(identity)
+        XCTAssertNil(credentials)
+        try await store.signIn(email:"guest@example.invalid",password:UUID().uuidString)
+        do { _ = try await repo.picture(photoPath); XCTFail("private media after logout") }
+        catch Failure.unauthorized {}
+    }
+
+    @MainActor func testActualSessionExpiryWinsOverTwelveHourWindow() async throws {
+        let clock = Clock()
+        let cache = OfflineCache(now: { clock.now() })
+        let vault = MemoryVault()
+        let mock = MockServer()
+        let client = Client(environment:.mock, transport:mock, vault:vault)
+        let store = Store(repository: Repository(client: client, cache: cache))
+        try await store.signIn(email:"anna@example.invalid",password:UUID().uuidString)
+        let session = await vault.read()
+        let item = try XCTUnwrap(session)
+        await vault.write(Credentials(value: item.value, expires:clock.now().addingTimeInterval(120)))
+        await store.restore()
+        _ = try await store.repository.home()
+        await cache.consent(true)
+        await mock.setOffline(true)
+        await store.restore()
+        clock.advance(119)
+        let left = await cache.remaining()
+        XCTAssertEqual(left,1,accuracy:0.01)
+        clock.advance(1)
+        await store.guardOfflineAccess()
+        let allowed = await cache.widgetsAllowed()
+        XCTAssertFalse(allowed)
+        XCTAssertNil(store.workspace)
+        XCTAssertEqual(store.access,.unavailable)
+    }
+}

@@ -9,8 +9,12 @@ enum Platform {
         let environment = ServiceEnvironment.current
         #if TWO_MOCK
         let args = ProcessInfo.processInfo.arguments
-        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(0),
-                                 slowHome: args.contains("--slow-home"), postcards: (1...(args.contains("--library") ? 29 : 5)).compactMap { artwork($0) },
+        let large = args.contains("--memory-session")
+        let cards = (1...(args.contains("--library") ? 29 : 5)).compactMap { index in
+            autoreleasepool { artwork(index, large: large && index <= 4) }
+        }
+        let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(0, large: large),
+                                 slowHome: args.contains("--slow-home"), postcards: cards,
                                  populated: args.contains("--rich"))
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
@@ -31,15 +35,25 @@ enum Platform {
 
     #if TWO_MOCK
     // Synthetic illustrated postcards for Mock. No photo library, remote assets or personal data.
-    private static func artwork(_ index: Int) -> Data? {
+    private static var closed = 0
+    static func simulatePressureIfNeeded() {
+        guard ProcessInfo.processInfo.arguments.contains("--memory-session") else { return }
+        closed += 1
+        if closed == 15 {
+            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        }
+    }
+
+    private static func artwork(_ index: Int, large: Bool = false) -> Data? {
         let scene = index % 6
         let variation = index / 6
-        let size = CGSize(width: 720, height: 540)
+        let size = large ? CGSize(width: 4032, height: 3024) : CGSize(width: 720, height: 540)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let image = renderer.image { context in
+            if large { context.cgContext.scaleBy(x: 5.6, y: 5.6) }
             drawPostcard(in: context.cgContext, scene: scene, variation: variation)
         }
         return image.jpegData(compressionQuality: 0.88)

@@ -597,6 +597,67 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+
+    @MainActor func testLongPhotoSession() {
+        let app = launch(["--rich","--library","--memory-session"])
+        func mark(_ phase: String, _ cycle: Int) {
+            print("TWO_MEMORY phase=\(phase) cycle=\(cycle) epoch=\(Int(Date().timeIntervalSince1970 * 1000))")
+        }
+        signIn(app)
+        home(app)
+        app.tabBars.buttons["Фото"].tap()
+        let first = "photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b"
+        let second = "photo.13396836-bfe3-4767-aa44-8dcdb6449000"
+        let third = "photo.13396836-bfe3-4767-aa44-8dcdb6449001"
+        let ids = [first, second, third]
+        let titles = ["Утро у моря", "Горы в дымке", "Тёплый вечер", "Белый парус"]
+        requireState(element(app,first).waitForExistence(timeout:8),app,"memory-library")
+        mark("baseline",0)
+        for cycle in 1...30 {
+            let slot = cycle <= 10 ? 0 : (cycle - 1) % ids.count
+            let key = "memory-\(cycle)"
+            mark("open",cycle)
+            tap(app,ids[slot])
+            let raster = element(app,"viewer.raster")
+            let from = app.staticTexts[titles[slot]]
+            requireState(from.waitForExistence(timeout:8) && raster.waitForExistence(timeout:8),app,key + "-open")
+            // Start the drag inside the image. Confirm the page actually changed.
+            raster.swipeLeft()
+            let next = app.staticTexts[titles[slot+1]]
+            requireState(next.waitForExistence(timeout:8) && raster.waitForExistence(timeout:8),app,key + "-page")
+            mark("page",cycle)
+            raster.pinch(withScale: 1.8, velocity: 2)
+            let zoomed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != nil AND value != %@", "100%"),object:raster)
+            requireState(XCTWaiter.wait(for:[zoomed],timeout:4) == .completed,app,key + "-zoom")
+            let scale = Int((raster.value as? String ?? "").replacingOccurrences(of:"%",with:"")) ?? 0
+            requireState(scale > 100,app,key + "-scale")
+            mark("zoom",cycle)
+            if [1,15,30].contains(cycle) { capture(key) }
+            tap(app,"photo.close")
+            requireState(app.tabBars.buttons["Фото"].waitForExistence(timeout:8) &&
+                         element(app,ids[slot]).isHittable && !raster.exists,app,key + "-close")
+            mark("closed",cycle)
+        }
+        app.tabBars.buttons["Главная"].tap()
+        home(app)
+        mark("home",30)
+        app.tabBars.buttons["Мы"].tap()
+        tap(app,"profile.settings")
+        tap(app,"settings.logout")
+        let email = app.textFields["auth.email"]
+        requireState(email.waitForExistence(timeout:10),app,"memory-logout")
+        mark("logout",30)
+        email.tap()
+        email.typeText("guest@example.invalid")
+        let password = app.secureTextFields["auth.password"]
+        password.tap()
+        password.typeText("12345678\n")
+        requireState(element(app,"setup.name").waitForExistence(timeout:10),app,"memory-guest")
+        XCTAssertFalse(element(app,first).exists)
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        mark("guest",30)
+    }
+
     @MainActor func testOfflineSignIn() {
         let app = launch(["--offline"])
         signIn(app)

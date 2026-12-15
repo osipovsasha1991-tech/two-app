@@ -163,7 +163,7 @@ actor Client {
         }
         #if TWO_STAGING
         let env = ProcessInfo.processInfo.environment
-        if let name = env["TWO_STAGE_USER"], let pass = env["TWO_STAGE_PASSWORD"] {
+        if origin == .staging, let name = env["TWO_STAGE_USER"], let pass = env["TWO_STAGE_PASSWORD"] {
             request.setValue("Basic " + Data((name + ":" + pass).utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
         }
         #endif
@@ -206,6 +206,9 @@ actor Client {
                                        body: body, type: type, credentials: item)
         let reply = try await send(request, retry: method == .get)
         guard try await vault.read() == item, version == epoch else { throw CancellationError() }
+        if resource == .profile && method == .patch {
+            NativeTrace.record(.profileResponse, count: reply.status)
+        }
         if reply.basic { throw Failure.input("Стенд требует отдельного доступа.") }
         if reply.status == 302 && method == .get { return reply }
         guard (200..<300).contains(reply.status) else {

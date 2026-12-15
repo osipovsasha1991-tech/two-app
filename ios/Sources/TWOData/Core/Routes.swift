@@ -210,7 +210,14 @@ enum Incoming: Equatable {
 struct ProfileTransition {
     private(set) var presenting = false
     private var deferred: Destination?
-    mutating func begin() { presenting = true; deferred = nil }
+    @discardableResult mutating func begin() -> Bool {
+        guard !presenting else { return false }
+        presenting = true
+        deferred = nil
+        return true
+    }
+
+    mutating func invalidateIntent() { deferred = nil }
     mutating func select(_ destination: Destination) -> Destination? {
         guard presenting else { return destination }
         if deferred == nil { deferred = destination }

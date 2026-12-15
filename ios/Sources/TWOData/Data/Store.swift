@@ -1,5 +1,30 @@
 import Foundation
 import Observation
+#if canImport(OSLog)
+import OSLog
+#endif
+
+// Fixed vocabulary. No route descriptions, record identifiers, user strings or errors.
+enum NativeTrace {
+    enum Event: String {
+        case beginEdit, saveStart, profileResponse, saveEnd, saveFailed, revision
+        case cancelEdit, requestDismiss, didDismiss, rootReady, tabChange, action, push, appeared
+        case background, active, reset, memoryWarning, viewerOpen, viewerClose, zoom, released
+        case raster, photoCleared, newSession
+    }
+    #if canImport(OSLog)
+    private static let logger = Logger(subsystem: "ru.only-two.app", category: "NativeLifecycle")
+    #endif
+
+    static func record(_ event: Event, tab: SectionID? = nil, depth: Int = -1,
+                       revision: Int = -1, count: Int = -1) {
+        #if canImport(OSLog)
+        let section = tab?.rawValue ?? "none"
+        let line = "TWO_NATIVE t=\(Int(ProcessInfo.processInfo.systemUptime * 1000)) event=\(event.rawValue) tab=\(section) depth=\(depth) rev=\(revision) count=\(count)"
+        logger.notice("\(line, privacy: .public)")
+        #endif
+    }
+}
 
 @MainActor @Observable
 final class Store {
@@ -17,11 +42,13 @@ final class Store {
     var notice: String?
     var busy = false
     var biometric = false
-    var revision = 0
+    var revision = 0 {
+        didSet { NativeTrace.record(.revision, revision: revision) }
+    }
     private(set) var noticeRevision = 0
     var successes = 0
     var sessionID = UUID()
-    private var restoring = false
+    private var restoration: UUID?
     private var epoch = UUID()
     @ObservationIgnored var clearDevice: () -> Void = {}
     @ObservationIgnored var refreshDevice: () -> Void = {}
@@ -29,12 +56,15 @@ final class Store {
     init(repository: Repository) { self.repository = repository }
 
     func restore(revalidating: Bool = false) async {
-        guard !restoring else { return }
-        restoring = true
-        defer { restoring = false }
+        guard restoration == nil else { return }
+        let attempt = UUID()
+        restoration = attempt
+        defer { if restoration == attempt { restoration = nil } }
         let current = epoch
         do {
-            biometric = try await client.vault.protected()
+            let protected = try await client.vault.protected()
+            guard current == epoch else { return }
+            biometric = protected
             let data = try await repository.attach()
             guard current == epoch else { return }
             if let previous = workspace, previous.scope != data.value.scope {
@@ -153,6 +183,21 @@ final class Store {
         try await change(resource, .delete, query: extra.merging(["id": id]) { _, id in id })
     }
 
+    func saveProfile(_ fields: Fields) async throws {
+        let version = epoch
+        NativeTrace.record(.saveStart, revision: revision)
+        do {
+            try await change(.profile, .patch, fields)
+            guard version == epoch else { throw CancellationError() }
+            await restore(revalidating: true)
+            guard version == epoch, access == .ready else { throw CancellationError() }
+            NativeTrace.record(.saveEnd, revision: revision)
+        } catch {
+            NativeTrace.record(.saveFailed, revision: revision)
+            throw error
+        }
+    }
+
     func signIn(email: String, password: String) async throws {
         _ = try await client.write(.login, body: Login(email: email, password: password), as: Acknowledged.self)
         await restore()
@@ -189,6 +234,7 @@ final class Store {
     }
 
     func background() async {
+        restoration = nil
         epoch = UUID()
         await client.vault.lock()
         await repository.suspend()
@@ -232,6 +278,7 @@ final class Store {
     }
 
     func forget(keepLink: Bool = false) async {
+        restoration = nil
         epoch = UUID()
         access = .signedOut
         workspace = nil

@@ -6,6 +6,7 @@ private let visibilityOptions = [("private","Только мне"),("partner","�
 struct People: View {
     @Environment(Store.self) private var store
     @Environment(Navigator.self) private var nav
+    @Environment(\.scenePhase) private var phase
     @State private var transition = ProfileTransition()
     @State private var edit: Profile?
     var body: some View {
@@ -38,7 +39,11 @@ struct People: View {
                             if mine {
                                 Text([reply.profile.city, Dates.label(reply.profile.birthday)].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline)
-                                Button("Изменить профиль") { transition.begin(); edit = reply.profile }.buttonStyle(TextAction()).accessibilityIdentifier("profile.edit")
+                                Button("Изменить профиль") {
+                                    guard transition.begin() else { return }
+                                    nav.trace(.beginEdit)
+                                    edit = reply.profile
+                                }.buttonStyle(TextAction()).accessibilityIdentifier("profile.edit")
                             } else { Text(member.role == "owner" ? "Партнёр · Владелец" : "Партнёр").font(.subheadline).foregroundStyle(Ink.detail) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -57,17 +62,35 @@ struct People: View {
                 link(.settings, "gearshape", "Настройки").card().accessibilityIdentifier("profile.settings")
             }
         }.navigationTitle("Мы")
-        .sheet(item: $edit, onDismiss: { open(transition.dismissed()) }) { ProfileEditor(profile: $0) }
+        .onAppear { ready() }
+        .onChange(of: nav.selected) { _,_ in transition.invalidateIntent(); ready() }
+        .onChange(of: phase) { _,new in
+            if new != .active { transition.invalidateIntent() }
+            else { ready() }
+        }
+        .sheet(item: $edit, onDismiss: {
+            nav.trace(.didDismiss)
+            let pending = transition.dismissed()
+            ready()
+            open(pending)
+        }) { ProfileEditor(profile: $0) }
+    }
+
+    private func ready() {
+        if store.access == .ready, nav.selected == .profile, phase == .active,
+           !transition.presenting, nav.paths[.profile, default: []].isEmpty {
+            nav.trace(.rootReady)
+        }
     }
 
     private func open(_ target: Destination?) {
-        guard let target, store.access == .ready, nav.selected == .profile,
+        guard let target, phase == .active, store.access == .ready, nav.selected == .profile,
               nav.paths[.profile, default: []].isEmpty else { return }
         nav.push(target)
     }
 
     private func link(_ destination: Destination, _ icon: String, _ title: String) -> some View {
-        Button { open(transition.select(destination)) } label: {
+        Button { nav.trace(.action); open(transition.select(destination)) } label: {
             HStack { Row(icon: icon, title: title); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.detail).accessibilityHidden(true) }
                 .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -110,9 +133,8 @@ private struct ProfileEditor: View {
     }
     var body: some View {
         let f = FieldsForm(data: $fields)
-        Editor(title: "Мой профиль", save: {
-            try await store.change(.profile, .patch, fields)
-            await store.restore(revalidating: true)
+        Editor(title: "Мой профиль", traceProfile: true, save: {
+            try await store.saveProfile(fields)
         }) {
             Section("Аватар обновляется сразу") {
                 UploadButton(target: .avatar)

@@ -41,13 +41,14 @@ struct Picture: View {
         }
     }
 
-    nonisolated private static func decode(_ data: Data, limit: Int) async throws -> CGImage {
+    nonisolated static func decode(_ data: Data, limit: Int) async throws -> CGImage {
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.invalid }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:limit,
             kCGImageSourceShouldCacheImmediately:true]
         guard let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { throw Failure.invalid }
+        try Task.checkCancellation()
         return raster
     }
 }
@@ -504,7 +505,11 @@ struct PhotoViewer: View {
             VStack {
                 TabView(selection: $current) {
                     ForEach(photos) { item in
-                        FullImage(path: item.url, label: item.caption).tag(item.id)
+                        Group {
+                            if current == item.id {
+                                FullImage(path: item.url, label: item.caption)
+                            } else { Ink.paper }
+                        }.tag(item.id)
                     }
                 }.tabViewStyle(.page(indexDisplayMode: .never))
                 if let photo {
@@ -574,7 +579,16 @@ struct PhotoViewer: View {
                 }
             }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.light)
             .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
-            .onAppear { if current.isEmpty { current = initial } }
+            .onAppear {
+                if current.isEmpty { current = initial }
+                NativeTrace.record(.viewerOpen)
+            }
+            .onDisappear {
+                NativeTrace.record(.viewerClose)
+                #if TWO_MOCK
+                Platform.simulatePressureIfNeeded()
+                #endif
+            }
             .sheet(item: $edited) { item in PhotoEdit(photo: item, close: { dismiss() }) }
             .confirmationDialog("Изменить доступ к снимку?", isPresented: $confirm, titleVisibility: .visible) {
                 if let photo {

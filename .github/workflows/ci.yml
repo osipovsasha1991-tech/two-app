@@ -16,6 +16,11 @@ on:
         type: choice
         options: [web, ios-simulator]
         default: web
+      suite:
+        description: Native tests on Mock only
+        type: choice
+        options: [quick, diagnostic, full]
+        default: quick
       intel:
         description: Use standard Intel macOS for the simulator
         type: boolean
@@ -33,6 +38,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0' && inputs.target == 'ios-simulator'
     uses: ./.github/workflows/ios-simulator.yml
     with:
+      suite: ${{ inputs.suite }}
       intel: ${{ inputs.intel }}
       macos15: ${{ inputs.macos15 }}
 

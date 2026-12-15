@@ -19,23 +19,30 @@ actor Repository {
     nonisolated let cache: OfflineCache
     private var revision = UUID()
     private var media = [String: MediaFile]()
-    private var mediaBytes = 0
+    private(set) var mediaBytes = 0
+    private var imageGeneration = UUID()
+
+    // A warning must not invalidate unrelated requests or erase offline snapshots.
+    func purgePictures() {
+        imageGeneration = UUID()
+        media.removeAll()
+        mediaBytes = 0
+        NativeTrace.record(.photoCleared, count: mediaBytes)
+    }
 
     init(client: Client, cache: OfflineCache) { self.client = client; self.cache = cache }
 
     func clear() async {
         revision = UUID()
         workspace = nil
-        media.removeAll()
-        mediaBytes = 0
+        purgePictures()
         await client.cancel()
         await cache.clear()
     }
 
     func suspend() async {
         revision = UUID()
-        media.removeAll()
-        mediaBytes = 0
+        purgePictures()
         await client.cancel()
         await cache.suspend()
     }
@@ -55,8 +62,7 @@ actor Repository {
                 revision = token
                 await client.cancel()
                 guard revision == token else { throw CancellationError() }
-                media.removeAll()
-                mediaBytes = 0
+                purgePictures()
             }
             workspace = next
             await cache.identify(next)
@@ -85,9 +91,10 @@ actor Repository {
             let value: T = try await get(resource, query: query)
             guard version == revision else { throw CancellationError() }
             await cache.save(value, key: key, scope: scope)
+            guard version == revision else { throw CancellationError() }
             return ReadResult(value: value, saved: nil)
         } catch Failure.offline {
-            guard version == revision, let data: ReadResult<T> = await cache.load(key: key, scope: scope) else {
+            guard version == revision, let data: ReadResult<T> = await cache.load(key: key, scope: scope), version == revision else {
                 throw Failure.offline
             }
             return data
@@ -117,17 +124,20 @@ actor Repository {
 
     func invalidate() async {
         revision = UUID()
-        media.removeAll()
-        mediaBytes = 0
+        purgePictures()
         await cache.invalidate()
     }
 
     func picture(_ path: String) async throws -> MediaFile {
-        guard workspace != nil, try await client.session() != nil else { throw Failure.unauthorized }
-        if let file = media[path] { return file }
         let version = revision
+        let generation = imageGeneration
+        try Task.checkCancellation()
+        guard workspace != nil, try await client.session() != nil else { throw Failure.unauthorized }
+        guard version == revision, generation == imageGeneration else { throw CancellationError() }
+        if let file = media[path] { return file }
         let file = try await client.media(path)
-        guard version == revision else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard version == revision, generation == imageGeneration else { throw CancellationError() }
         if media[path] == nil, file.bytes.count < 4_000_000, file.type.hasPrefix("image/") {
             if mediaBytes + file.bytes.count > 16_000_000 { media.removeAll(); mediaBytes = 0 }
             media[path] = file

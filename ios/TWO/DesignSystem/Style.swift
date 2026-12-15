@@ -234,6 +234,7 @@ struct Editor<Content: View>: View {
     var action = "Сохранить"
     var valid = true
     var cancellable = false
+    var traceProfile = false
     @State private var pending: Task<Void, Never>?
     let save: () async throws -> Void
     @ViewBuilder var content: () -> Content
@@ -256,7 +257,10 @@ struct Editor<Content: View>: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(saving && cancellable ? "Остановить" : "Отмена") {
-                        if saving { pending?.cancel() } else { dismiss() }
+                        if saving { pending?.cancel() } else {
+                            if traceProfile { NativeTrace.record(.cancelEdit) }
+                            close()
+                        }
                     }.disabled(saving && !cancellable).accessibilityIdentifier("editor.cancel")
                 }
                 if action == "Сохранить" {
@@ -273,14 +277,19 @@ struct Editor<Content: View>: View {
         }.interactiveDismissDisabled(saving).preferredColorScheme(.light)
     }
 
+    private func close() {
+        if traceProfile { NativeTrace.record(.requestDismiss) }
+        dismiss()
+    }
+
     private func submit() {
         guard valid, !saving else { return }
         saving = true
         problem = nil
         pending = Task {
             defer { saving = false; pending = nil }
-            do { try await save(); dismiss() }
-            catch is CancellationError { problem = "Отправка остановлена. Проверьте уже загруженные снимки перед повтором." }
+            do { try await save(); close() }
+            catch is CancellationError { problem = cancellable ? "Отправка остановлена. Проверьте уже загруженные снимки перед повтором." : "Действие прервано. Проверьте изменения перед повтором." }
             catch { problem = Failure.message(error) }
         }
     }
