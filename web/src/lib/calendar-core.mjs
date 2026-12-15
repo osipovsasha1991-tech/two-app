@@ -356,7 +356,7 @@ export function normalizeCalendarEvent(input) {
 }
 
 /** Expand only the requested calendar window; recurring series remain one DB row. */
-export function expandCalendarEvents(events, rangeStart, rangeEnd) {
+export function expandCalendarEvents(events, rangeStart, rangeEnd, maxPerSeries = 500) {
   const start = new Date(rangeStart);
   const end = new Date(rangeEnd);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) return [];
@@ -453,7 +453,7 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd) {
         }
         count += 1;
       }
-      if (count >= 500) break;
+      if (count >= 500 || (maxPerSeries===1 && output.at(-1)?.id===event.id)) break;
     }
     for (const [seriesOccurrenceStart, override] of overrides) {
       if (exceptions.has(seriesOccurrenceStart) || emittedOverrides.has(seriesOccurrenceStart)) continue;

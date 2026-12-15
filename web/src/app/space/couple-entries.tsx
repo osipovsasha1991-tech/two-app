@@ -1,4 +1,5 @@
 "use client";
+import {ShareButton} from "./smart-cards";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import AppDialog from "@/components/app-dialog";
@@ -179,7 +180,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [shoppingListFilter, setShoppingListFilter] = useState("all");
+  const [shoppingListFilter, setShoppingListFilter] = useState(()=>typeof window!=="undefined"&&new URLSearchParams(location.search).get("shopping")||"all");
   const [taskListFilter, setTaskListFilter] = useState("all");
   const [editing, setEditing] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -232,8 +233,14 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
     return () => { active = false; };
   }, [load]);
 
+  useEffect(()=>{
+    const refresh=()=>{if(fixedCategory==="task")void load().catch(()=>setMessage("Не удалось обновить задачи."));};
+    window.addEventListener("two:tasks-updated",refresh);
+    return ()=>window.removeEventListener("two:tasks-updated",refresh);
+  },[fixedCategory,load]);
+
   useEffect(() => {
-    if (!focusEntryId || kind !== "collection" || !entries.length) return;
+    if (!focusEntryId || !entries.length) return;
     const target = document.getElementById(`collection-entry-${focusEntryId}`);
     if (!target) return;
     target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -790,6 +797,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
           <div className="flex flex-wrap gap-2">{shoppingLists.map((list) => {
             const progress = list.itemCount ? Math.round((list.purchasedCount / list.itemCount) * 100) : 0;
             return <article key={list.id} className={`min-w-0 flex-1 basis-56 rounded-xl border p-3 ${shoppingListFilter === list.id ? "border-[var(--gold)]" : "border-[var(--line)]"}`}>
+              <ShareButton type="shopping" id={list.id}/>
               {editingListId === list.id ? <form onSubmit={(event) => { event.preventDefault(); void renameShoppingList(list); }} className="flex gap-2"><input aria-label="Новое название списка" maxLength={100} required value={editingListName} onChange={(event) => setEditingListName(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-[var(--line)] bg-[var(--ivory)] px-2 py-2 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-lg bg-[var(--forest)] px-3 py-2 text-xs text-white">Сохранить</button></form> : <button type="button" onClick={() => { setShoppingListFilter(list.id); setSelectedShoppingListId(list.id); }} className="w-full text-left"><span className="block font-medium text-[var(--ink)]">{list.name}</span><span className="mt-1 block text-xs text-[var(--muted)]">{list.purchasedCount} из {list.itemCount} куплено</span><span role="progressbar" aria-label={`Выполнено ${progress}%`} aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--ivory)]"><span className="block h-full bg-[var(--forest)]" style={{ width: `${progress}%` }} /></span></button>}
               <div className="mt-2 flex gap-3 text-xs"><button type="button" onClick={() => { setEditingListId(list.id); setEditingListName(list.name); }} className="text-[var(--forest)] underline">Переименовать</button><button type="button" onClick={() => setPendingDeleteList(list)} className="text-[var(--color-error)] underline">Удалить пустой список</button></div>
             </article>;
@@ -822,7 +830,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
             const categoryEntries = kind === "collection" ? entries.filter((item) => (item.collectionCategory ?? "date_idea") === (entry.collectionCategory ?? "date_idea")) : entries;
             const categoryIndex = categoryEntries.findIndex((item) => item.id === entry.id);
             return (
-              <li id={kind === "collection" ? `collection-entry-${entry.id}` : undefined} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className={`rounded-xl bg-[var(--color-background)] ${compactPlans ? "p-3" : "p-4"} outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]`}>
+              <li id={`collection-entry-${entry.id}`} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className={`rounded-xl bg-[var(--color-background)] ${compactPlans ? "p-3" : "p-4"} outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]`}>
                 {editing === entry.id ? (
                   <div className="grid gap-3">
                     <label className="grid gap-1 text-sm">Название<input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>
@@ -837,6 +845,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
                   <div className={compactPlans ? "flex flex-wrap items-center justify-between gap-2" : "flex items-start justify-between gap-3"}>
                     <div className="min-w-0">
                       <h3 className={`font-medium text-[var(--color-text-primary)] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
+                      {kind==="collection"? !["shopping","travel"].includes(entry.collectionCategory??"")&&<ShareButton id={entry.id} type={["task","goal","recipe","place","link","media"].includes(entry.collectionCategory??"")?entry.collectionCategory!:"collection"}/>:["note","habit","goal"].includes(kind)&&<ShareButton id={entry.id} type={kind}/>}
                       {(entry.collectionCategory === "recipe" || entry.collectionCategory === "place") && entry.recipePhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: entry.recipePhotoId } }))} aria-label={`Открыть фотографию: ${entry.title}`} className="mt-3 block w-full"><Image src={`/api/couples/photos/${entry.recipePhotoId}`} alt={`Фотография: ${entry.title}`} width={960} height={640} unoptimized loading="lazy" className="max-h-64 w-full rounded-xl object-cover" /></button>}
                       {categoryLabel && <p className="mt-1 text-xs font-medium text-[var(--color-accent)]">{categoryLabel}</p>}
                       {entry.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--color-text-secondary)]">{entry.description}</p>}

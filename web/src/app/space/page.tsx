@@ -1,5 +1,6 @@
 
 "use client";
+import {ShareProvider} from "./smart-cards";
 
 import { useState, useEffect, useCallback, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -492,6 +493,8 @@ export default function Home() {
       setFocusCalendarEventId(params.get("event"));
       setFocusCalendarEventDate(params.get("eventDate"));
       setFocusPhotoId(params.get("photo"));
+      const wish=params.get("wish");
+      if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
       setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
       setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
@@ -592,7 +595,7 @@ export default function Home() {
         <div className="brand">TWO<span>.</span></div>
       </header>
 
-      <div className="content">
+      <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
@@ -792,6 +795,7 @@ export default function Home() {
         </div>
       </AppDialog>}
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
+      </ShareProvider>
     </main>
   );
 }

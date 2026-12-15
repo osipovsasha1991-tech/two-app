@@ -113,8 +113,9 @@ function Preview({item}:{item:Upload}){
   if(file.type.startsWith("audio/"))return <audio controls src={url} onPlay={e=>document.querySelectorAll("audio").forEach(a=>{if(a!==e.currentTarget)a.pause();})}/>;
   return <span>{file.name}</span>;
 }
-type Props={route:string;account:string;change:(files:Upload[],cid:string)=>void};
-export function Attach({route,account,change}:Props){
+type Props={share?:()=>void;route:string;account:string;change:(files:Upload[],cid:string)=>void};
+export function Attach({route,account,change,share}:Props){
+  const [menu,showMenu]=useState(false);
   const list=useRef<Upload[]>([]);
   const cid=useRef("");
   const input=useRef<HTMLInputElement>(null);
@@ -239,7 +240,13 @@ export function Attach({route,account,change}:Props){
   return <>
     <input hidden ref={input} type="file" multiple accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.mp4,.mov,.webm,.pdf,.txt,.docx,.xlsx,.pptx"
       onChange={e=>{add(Array.from(e.target.files??[]));e.target.value="";}}/>
-    {!recording&&<button type="button" aria-label="Вложения" onClick={()=>input.current?.click()}>＋</button>}
+    {!recording&&<button type="button" aria-label="Вложения" onClick={()=>share?showMenu(true):input.current?.click()}>＋</button>}
+    {menu&&<AppDialog title="Вложения" onClose={()=>showMenu(false)}>
+      <div className="grid gap-3">
+        <button type="button" onClick={()=>{showMenu(false);input.current?.click();}}>Фото, видео или документ</button>
+        <button type="button" onClick={()=>{showMenu(false);share?.();}}>Из TWO</button>
+      </div>
+    </AppDialog>}
     {recording?<div className="voice-record"><span aria-label="Идёт запись" role="timer">{duration(elapsed)}</span><button type="button" onClick={()=>recorder.current?.stop()}>Стоп</button>
       <button type="button" onClick={()=>{const rec=recorder.current;recorder.current=null;rec?.stop();}}>Отмена</button></div>:
       !items.length&&<button type="button" className="mic" aria-label="Записать голосовое" onClick={start}>

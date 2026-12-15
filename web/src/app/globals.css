@@ -1982,5 +1982,24 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-day {text-align:center;font-size:12px;color:var(--muted);padding:8px}
 .chat-history article {background:white;border:1px solid var(--line);border-radius:17px 17px 17px 4px;align-self:flex-start;max-width:85%;padding:9px 13px;overflow-wrap:anywhere;white-space:pre-wrap}
 .chat-history article.mine {background:var(--forest);color:white;align-self:flex-end;border-radius:17px 17px 4px 17px}
+
+.smart-dialog .two-dialog-backdrop {z-index:150;pointer-events:auto}
+.smart-dialog :is(select,input,textarea) {width:100%;min-width:0;min-height:44px;background:var(--ivory);border:1px solid var(--line);border-radius:14px;padding:10px;font-size:16px}
+.smart-dialog button,.two-share {min-height:44px}
+.two-share {display:inline-flex;align-items:center;padding:0 10px;border-radius:16px;background:var(--paper);color:var(--forest);font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.chat-history article:has(.two-card) {width:min(86%,380px)}
+.two-card {display:block;text-align:left;background:var(--ivory);color:var(--forest);border-radius:14px;padding:12px;min-width:0;overflow-wrap:anywhere;border:1px solid var(--line)}
+.chat-history .two-card {min-height:166px}
+.chat-history .two-card.unavailable {min-height:0;font-size:14px;color:var(--muted)}
+.chat-history {overflow-anchor:auto}
+.two-card-body {display:block;font-size:13px;line-height:1.45}
+.two-card-body strong {display:block;font:normal 21px/1.12 Georgia,serif;margin:6px 0}
+.two-card-kind {display:flex;align-items:center;gap:7px;letter-spacing:.08em;text-transform:uppercase;font-size:10px}
+.smart-summary {min-height:96px;display:flow-root}
+.smart-dialog .two-card {width:100%}
+.smart-dialog .two-card strong {font-size:19px}
+.smart-dialog .two-card-kind {color:var(--muted)}
+.chat-history .two-card a {display:inline-flex;align-items:center;min-height:44px;text-decoration:underline;text-underline-offset:3px}
+.smart-primary,.chat-history .two-card .smart-primary {background:var(--forest);color:white;display:inline-grid;place-items:center;min-height:44px;border-radius:22px;padding:8px 14px}
 .chat-room small {display:block;font-size:11px;opacity:.85}
 .chat-down {position:absolute;bottom:calc(165px + env(safe-area-inset-bottom));right:16px;padding:8px 12px;border-radius:22px;background:var(--paper);border:1px solid var(--line)}

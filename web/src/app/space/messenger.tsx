@@ -1,4 +1,6 @@
 "use client";
+import {CardFeed, SmartCard, useShare,type CardRef} from "./smart-cards";
+import {labels} from "@/lib/messaging/cards.mjs";
 
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
 import {Attach,FileActions,Gallery,types,type Media,type Upload} from "./chat-media";
@@ -9,7 +11,7 @@ import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
 type Props={push:boolean;account:string;active:boolean;badge:(n:number)=>void;invite:()=>void};
 type Chat={hint:string;id:string;partner:string|null;avatar:string|null;archived:boolean;closedAt:string;muted:boolean;unread:number;time:string;preview:string};
 type List={items:Chat[];state:string;nextBefore:string|null};
-type Msg={version:number;hidden?:boolean;deleted:boolean;replyId?:string;quote?:{mine:boolean;text:string};files:Media[];pinned?:boolean;reactions:{symbol:string;mine:boolean}[];id:string;seq:string;mine:boolean;createdAt:string;text:string;clientMessageId?:string};
+type Msg={card?:CardRef;version:number;hidden?:boolean;deleted:boolean;replyId?:string;quote?:{mine:boolean;text:string};files:Media[];pinned?:boolean;reactions:{symbol:string;mine:boolean}[];id:string;seq:string;mine:boolean;createdAt:string;text:string;clientMessageId?:string};
 type Batch=Chat & {soundAllowed?:boolean;revision:string;changes:Msg[];pins?:Msg[];messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
 type Draft={files:string[];replyId?:string;text:string;clientMessageId:string;failed:boolean};
 const time=(d:string)=>new Date(d).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
@@ -44,6 +46,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
 
     return ()=>{window.removeEventListener("pointerdown",unlock);void audio.current?.close();audio.current=null;};
   },[push]);
+  const share=useShare();
   const [selected,select]=useState("");
   const id=active?selected:"";
   const [list,setList]=useState<List>();
@@ -404,7 +407,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   function submit(){
     if(saving||[...draft].length>8000||uploads.some(u=>u.state!=="Готово"))return;
     if(editing){
-      if(draft.trim()||editing.files.length){
+      if(draft.trim()||editing.files.length||editing.card){
         setSaving(true);
         void act(editing,"edit",{text:draft.trim()?draft:""}).then(ok=>{
           if(ok)editSet(old=>old===editing?undefined:old);
@@ -417,7 +420,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       files:uploads.map(u=>u.id!),replyId:reply?.id});
     replySet(undefined);uploadSet([]);advance(n=>n+1);
   }
-  function snippet(m:Msg){return m.text||types[m.files[0]?.kind]||"Вложение";}
+  function snippet(m:Msg){return (m.card?labels[m.card.type as keyof typeof labels]:m.text)||types[m.files[0]?.kind]||"Вложение";}
   function status(m:Msg){
     const read=BigInt(chat!.peerSeen)>=BigInt(m.seq),received=BigInt(chat!.peerDelivered)>=BigInt(m.seq);
     const label=read?"Прочитано":received?"Доставлено":"Принято сервером";
@@ -448,7 +451,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       <button aria-label="Меню переписки" onClick={()=>setMenu(true)}>•••</button></header>
     {alert}
     {!!pins.length&&<button className="chat-quote" onClick={()=>panelSet("pins")}>Закреплено · {pins.length} — {snippet(pins[0])}</button>}
-    <div ref={scroller} className="chat-history" role="log" aria-label="История сообщений" tabIndex={0} onScroll={e=>{
+    <CardFeed key={id} account={account} chat={archived?"":id}><div ref={scroller} className="chat-history" role="log" aria-label="История сообщений" tabIndex={0} onScroll={e=>{
       const el=e.currentTarget;
       const atEnd=el.scrollHeight-el.scrollTop-el.clientHeight<48;
       bottom.current=atEnd;setAway(!atEnd);activity.current=Date.now();
@@ -466,6 +469,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
           {m.deleted?<p>Сообщение удалено</p>:<>
             {m.replyId&&<button className="chat-quote" disabled={!m.quote} onClick={()=>void jump(m.replyId!)}>{m.quote?(m.quote.mine?"Вы · ":"Партнёр · ")+m.quote.text:"Сообщение недоступно"}</button>}
             {m.files.length>0&&<Gallery files={m.files} chat={id}/>}
+            {m.card&&<SmartCard card={m.card} id={m.id}/>}
             <p>{m.text}</p>
             <div className="chat-meta">
               {[...new Set(m.reactions.map(r=>r.symbol))].map(symbol=>{
@@ -480,14 +484,15 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       </Fragment>)}
       {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.files.length>0&&<small>Вложений · {m.files.length}</small>}{m.failed?<button onClick={()=>void send(m)}><span aria-hidden>⚠ </span>Ошибка отправки · Повторить</button>:<small role="status"><span aria-hidden>◷</span><span className="sr-only">Отправляется</span></small>}</article>)}
     </div>
+    </CardFeed>
     {away&&<button className="chat-down" onClick={()=>{const el=scroller.current;if(el)el.scrollTop=el.scrollHeight;}}>К последнему ↓</button>}
     {!archived&&(reply||editing)&&<div className="chat-mode"><span className="truncate">{editing?"Изменение":reply?.mine?"Вы":"Партнёр"} · {snippet((editing||reply)!)}</span>
       <button onClick={()=>{if(editing)change("");editSet(undefined);replySet(undefined);}}>Отмена</button></div>}
     {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form className="chat-compose" onSubmit={e=>{e.preventDefault();submit();}}>
-      {!editing&&<Attach key={id+batch} account={account} route={route} change={(files,cid)=>{uploadSet(files);setClientId(cid);}}/>}
+      {!editing&&<Attach share={share&&!uploads.length?()=>share({chat:id,replyId:reply?.id,sent:()=>{replySet(undefined);bottom.current=true;transport.current?.wake();}}):undefined} key={id+batch} account={account} route={route} change={(files,cid)=>{uploadSet(files);setClientId(cid);}}/>}
       <textarea ref={field} disabled={saving} aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft} onChange={e=>change(e.target.value)}
         onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&matchMedia("(pointer:fine)").matches){e.preventDefault();submit();}}}/>
-      {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={saving||uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length)}>↑</button>}
+      {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={saving||uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length&&!editing?.card)}>↑</button>}
     </form>}
     {panel&&<AppDialog title={panel==="search"?"Поиск":"Закреплённые сообщения"} onClose={closePanel}>
       {panel==="search"&&<form onSubmit={e=>{e.preventDefault();void search();}}><input placeholder="Текст или имя файла" className="min-w-0 flex-1" maxLength={128} value={query} onChange={e=>{searchRequest.current?.abort();querySet(e.target.value);results([]);nextSet(null);working(false);}}/><button disabled={!query.trim()||busy}>Найти</button></form>}

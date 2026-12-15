@@ -89,6 +89,8 @@ export async function GET(request: Request) {
       beforeAlbumOrder = order;
     }
     const url = new URL(request.url);
+    const photoId = url.searchParams.get("photoId");
+    if (photoId !== null && !isUuid(photoId)) return NextResponse.json({error:"Проверьте фотографию."},{status:400,headers:noStore});
     const albumId = url.searchParams.get("albumId");
     const scope = url.searchParams.get("scope");
     const tripId = url.searchParams.get("tripId");
@@ -116,7 +118,7 @@ export async function GET(request: Request) {
        LEFT JOIN couple_albums a ON a.couple_id=ap.couple_id AND a.id=ap.album_id
        LEFT JOIN couple_photo_calendar_links cl ON cl.couple_id=p.couple_id AND cl.photo_id=p.id
        LEFT JOIN couple_album_photos selected_link ON $2::uuid IS NOT NULL AND selected_link.couple_id=p.couple_id AND selected_link.album_id=$2 AND selected_link.photo_id=p.id
-       WHERE p.couple_id=$1
+       WHERE p.couple_id=$1 AND ($14::uuid IS NULL OR p.id=$14::uuid)
          AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM couple_album_photos filter_link WHERE filter_link.couple_id=p.couple_id AND filter_link.photo_id=p.id AND filter_link.album_id=$2))
          AND ($3::text IS NULL OR p.visibility=$3)
          AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM couple_album_photos trip_link JOIN couple_albums trip_album ON trip_album.couple_id=trip_link.couple_id AND trip_album.id=trip_link.album_id WHERE trip_link.couple_id=p.couple_id AND trip_link.photo_id=p.id AND trip_album.trip_id=$4))
@@ -129,7 +131,7 @@ export async function GET(request: Request) {
             ($2::uuid IS NOT NULL AND (selected_link.sort_order<$13::integer OR (selected_link.sort_order=$13::integer AND (COALESCE(p.taken_at,p.created_at),p.id)<($8::timestamptz,$9::uuid)))))
         GROUP BY p.id,selected_link.sort_order
         ORDER BY CASE WHEN $2::uuid IS NOT NULL THEN selected_link.sort_order END ASC NULLS LAST, COALESCE(p.taken_at,p.created_at) DESC,p.id DESC LIMIT $10::integer`,
-      [coupleId, albumId, scope, tripId, favoriteOnly, monthStart, query, beforeAt, beforeId, PHOTO_PAGE_SIZE + 1, user.id, tripOnly, beforeAlbumOrder]);
+      [coupleId, albumId, scope, tripId, favoriteOnly, monthStart, query, beforeAt, beforeId, PHOTO_PAGE_SIZE + 1, user.id, tripOnly, beforeAlbumOrder, photoId]);
     const hasMore = result.rows.length > PHOTO_PAGE_SIZE;
     const pageRows = hasMore ? result.rows.slice(0, PHOTO_PAGE_SIZE) : result.rows;
     const photos = await Promise.all(pageRows.map(async (photo) => ({

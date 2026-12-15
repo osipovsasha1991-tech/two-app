@@ -277,6 +277,22 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const partnerPhotos = await api(partner, "GET", "/api/couples/photos", undefined, 200);
     expect((partnerPhotos.data.photos as JsonRecord[]).some((item) => item.id === sharedPhotoId)).toBe(true);
     expect((partnerPhotos.data.photos as JsonRecord[]).some((item) => item.id === privatePhotoId)).toBe(false);
+    const cardsBase="/api/messaging/conversations";
+    const photoChat=String(asRecord((await api(owner,"POST",cardsBase+"/couple",{})).data.data).id);
+    const photoRoute=cardsBase+"/"+photoChat;
+    const refs=[{type:"photo",id:sharedPhotoId},{type:"photo",id:privatePhotoId},
+      {type:"album",id:asRecord(album.data.album).id},{type:"album",id:asRecord(privateAlbum.data.album).id},
+      {type:"trip",id:tripId}].map(r=>({...r,v:1}));
+    for(const ctx of [owner,partner]){
+      const items=asRecord((await api(ctx,"POST",photoRoute+"/cards",{refs})).data.data).items as JsonRecord[];
+      expect(items[0].image).toContain(sharedPhotoId);
+      expect(items[1]).toBeNull();
+      expect(items[2].image).toContain(sharedPhotoId);
+      expect(items[3]).toBeNull();
+      expect(items[4].title).toBe("TWO E2E winter trip");
+      expect(JSON.stringify(items[4])).not.toMatch(/booking|budget|document/i);
+    }
+    for(const card of [refs[1],refs[3]])await api(owner,"POST",photoRoute+"/messages",{card,text:"",clientMessageId:randomUUID()},404);
     const deniedPrivatePhoto = await partner.request.get(`${appOrigin}/api/couples/photos/${privatePhotoId}`);
     expect(deniedPrivatePhoto.status(), "private photo must remain private to its owner").toBe(404);
     const sharedPhoto = await partner.request.get(`${appOrigin}/api/couples/photos/${sharedPhotoId}`);
@@ -332,6 +348,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     expect((partnerNotifications.data.notifications as JsonRecord[]).some((item) => item.title === "Партнёр добавил общее событие")).toBe(true);
 
     const third = await registerAndVerify(otherUser, "TWO E2E Other Pair");
+    await api(otherUser,"POST",photoRoute+"/cards",{refs},404);
     const replay = await api(otherUser, "POST", "/api/couples/join", { token: inviteToken }, 404);
     expect(Boolean(replay.data.success)).toBe(false);
     await api(otherUser, "POST", "/api/couples/create", { name: "TWO E2E isolated space" }, 201);
@@ -608,6 +625,133 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await otherUser.close();
     await partner.close();
   }
+});
+
+
+test("smart cards: private references, live task, two send paths and retirement",async({page,browser},testInfo)=>{
+  test.setTimeout(120000);
+  const a=page.context(), b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  try{
+    await registerAndVerify(a,"Вера");
+    await registerAndVerify(b,"Саша");
+    const space=await api(a,"POST","/api/couples/create",{name:"Два берега"},201);
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
+    const base="/api/messaging/conversations";
+    const id=String(asRecord((await api(a,"POST",base+"/couple",{})).data.data).id);
+    const route=base+"/"+id;
+    const cards=async(ctx:BrowserContext,body:object)=>asRecord((await api(ctx,"POST",route+"/cards",body)).data.data).items as JsonRecord[];
+    const task={v:1,type:"task",id:asRecord((await api(a,"POST","/api/couples/entries",{kind:"collection",collectionCategory:"task",title:"Собрать рюкзак",details:{priority:"high",dueDate:"2027-01-03",assignee:"both"}},201)).data.entry).id};
+    const ev={scope:"couple",title:"Прогулка у моря",startsAt:"2027-01-03T11:00:00.000Z",endsAt:"2027-01-03T13:00:00.000Z",category:"other",location:"Набережная",timeZone:"Europe/Moscow",recurrence:{frequency:"none",interval:1},allDay:false,reminders:[]};
+    const event={v:1,type:"event",id:asRecord((await api(a,"POST","/api/calendar/events",ev,201)).data.event).id};
+    const personal={...event,id:asRecord((await api(a,"POST","/api/calendar/events",{...ev,title:"Личная встреча",scope:"personal",visibility:"private"},201)).data.event).id};
+    const wish={v:1,type:"wish",id:asRecord((await api(a,"POST","/api/profile/wishlist",{title:"Каяк",visibility:"partner"},201)).data.item).id};
+    await api(b,"POST","/api/profile/wishlist/surprises",{itemId:wish.id});
+    const entries=[];
+    for(const type of ["note","goal","habit","media","link","recipe","place","shopping","collection"]){
+      const simple=["note","goal","habit"].includes(type);
+      const entry=asRecord((await api(a,"POST","/api/couples/entries",{
+        title:"Карта "+type,kind:simple?type:"collection",collectionCategory:simple?undefined:type==="collection"?"date_idea":type,
+        description:"Общая запись",details:{},url:type==="link"?"https://example.invalid/path":undefined
+      },201)).data.entry);
+      entries.push({v:1,type,id:type==="shopping"?entry.shoppingListId:entry.id});
+    }
+    const expense=await api(a,"POST","/api/couples/finance",{kind:"expense",title:"Ужин",category:"Кафе",amount:"345.70",currency:"RUB",splitMethod:"equal",comment:"Не в карточке"},201);
+    entries.push({v:1,type:"expense",id:expense.data.id});
+    const projected=await cards(b,{refs:entries});
+    expect(projected.map(item=>item.ref)).toEqual(entries);
+    expect(JSON.stringify(projected)).not.toContain("Не в карточке");
+    expect(projected.at(-1)?.info).toContain("345");
+    await api(a,"POST",route+"/cards",{refs:Array(41).fill(task)},400);
+    const snapshot=await cards(a,{refs:[wish,task,event,personal]});
+    expect(snapshot[0].title).toBe("Каяк");
+    expect(JSON.stringify(snapshot)).not.toMatch(/surprise|planner|object_key|image_key/);
+    expect(snapshot[3]).toBeNull();
+    await api(a,"POST",route+"/messages",{card:personal,text:"",clientMessageId:randomUUID()},404);
+    const device=randomUUID();
+    await api(b,"POST","/api/notifications/push-subscription",{
+      subscription:{endpoint:"http://push-sink:8765/push/"+device,keys:{auth:randomBytes(16).toString("base64url"),p256dh:randomBytes(65).toString("base64url")}}
+    });
+    const packet={card:wish,text:"",clientMessageId:randomUUID()};
+    const post=async()=>asRecord(asRecord((await api(a,"POST",route+"/messages",packet)).data.data).message);
+    const [one,two]=await Promise.all([post(),post()]);
+    expect(one.id).toBe(two.id);
+    await expect.poll(async()=> (await fetch("http://push-sink:8765/received/"+device)).status,{timeout:15000}).toBe(204);
+    await api(b,"DELETE","/api/notifications/push-subscription",{endpoint:"http://push-sink:8765/push/"+device});
+    await api(b,"POST",route+"/actions",{messageId:one.id,op:"reaction",symbol:"❤️"});
+    await api(b,"POST",route+"/actions",{messageId:one.id,op:"pin"});
+    const reply=asRecord(asRecord((await api(b,"POST",route+"/messages",{text:"Хорошо",replyId:one.id,clientMessageId:randomUUID()})).data.data).message);
+    expect(asRecord(reply.quote).text).toBe("Желание");
+    const pageData=asRecord((await api(b,"GET",route+"/messages")).data.data);
+    expect(asRecord((pageData.pins as JsonRecord[])[0]).id).toBe(one.id);
+    expect(((pageData.messages as JsonRecord[])[0].reactions as unknown[])).toHaveLength(1);
+    await api(a,"POST",route+"/messages",{...packet,card:task},409);
+    await api(a,"POST",route+"/actions",{messageId:one.id,op:"edit",version:1,text:"Подарок"});
+    const edited=asRecord((await api(b,"GET",route+"/messages")).data.data).messages as JsonRecord[];
+    expect(edited[0].card).toEqual(wish);
+    expect(edited[0].text).toBe("Подарок");
+    await api(a,"PATCH","/api/profile/wishlist",{id:wish.id,title:"Каяк",status:"want",visibility:"private"});
+    expect(await cards(b,{refs:[wish]})).toEqual([null]);
+    await api(a,"POST",route+"/messages",{...packet,clientMessageId:randomUUID()},404);
+    await page.goto(appOrigin+"/space?tab=calendar&event="+event.id+"&eventDate="+encodeURIComponent(ev.startsAt));
+    await page.locator(".calendar-event-card").filter({hasText:ev.title}).getByRole("button",{name:"Поделиться в чате"}).click();
+    const dialog=page.getByRole("dialog").last();
+    await expect(dialog.getByText("Прогулка у моря",{exact:true})).toBeVisible();
+    await dialog.locator("textarea").fill("Встретимся здесь?");
+    await page.screenshot({path:testInfo.outputPath("card-preview.png")});
+    await dialog.getByText("Отправить в чат",{exact:true}).click();
+    await dialog.getByText("Открыть переписку").click();
+    const history=page.locator(".chat-history");
+    await expect(history.getByText("Встретимся здесь?")).toBeVisible();
+    await expect(history.getByText("Объект больше недоступен")).toBeVisible();
+    await page.getByRole("button",{name:"Вложения",exact:true}).click();
+    await dialog.getByText("Из TWO",{exact:true}).click();
+    await dialog.getByPlaceholder("Поиск по названию").fill("рюкзак");
+    await dialog.locator(".two-card").filter({hasText:"Собрать рюкзак"}).click();
+    await dialog.getByText("Отправить в чат").click();
+    await dialog.getByText("Готово").click();
+    await expect(history.getByText("Собрать рюкзак")).toBeVisible({timeout:15000});
+    await expect(history.getByText("Открыть в календаре")).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.screenshot({path:testInfo.outputPath("smart-chat.png")});
+    const found=asRecord((await api(b,"POST",route+"/search",{query:"рюкзак"})).data.data).items as JsonRecord[];
+    expect(found).toHaveLength(1);
+    await history.getByRole("button",{name:"Выполнить",exact:true}).click();
+    await expect(history.getByText(/Выполнено/)).toBeVisible();
+    expect((await cards(b,{refs:[task]}))[0].done).toBe(true);
+    await api(a,"DELETE","/api/couples/entries?kind=collection&id="+task.id);
+    expect(await cards(b,{refs:[task]})).toEqual([null]);
+    await api(a,"POST",route+"/actions",{messageId:one.id,op:"delete",version:2});
+    const removed=asRecord((await api(b,"GET",route+"/messages")).data.data).messages as JsonRecord[];
+    expect(removed[0].deleted).toBe(true);
+    expect(removed[0].card).toBeUndefined();
+    await history.getByText("Открыть в календаре").click();
+    await expect(page.locator(".calendar-event-card").filter({hasText:ev.title})).toBeVisible();
+    if(testInfo.project.name==="chromium-desktop"){
+      const timed=async(fn:()=>Promise<unknown>)=>{const start=performance.now();await fn();return Math.round(performance.now()-start);};
+      const bench=async()=>{const times=[];for(let i=0;i<5;i++)times.push(await timed(()=>api(a,"GET",route+"/messages")));return times.sort((l,r)=>l-r)[2];};
+      const fill=async(card?:object)=>{for(let i=0;i<40;i++)await api(a,"POST",route+"/messages",{text:"Встреча",card,clientMessageId:randomUUID()});};
+      await fill();const plain=await bench();
+      await fill(event);const sealed=await bench();
+      const batch=await timed(()=>cards(b,{refs:Array(40).fill(event)}));
+      console.log("CARD_METRICS_MS",{plain,sealed,batch});
+    }
+    await api(b,"POST","/api/couples/leave",{});
+    await api(b,"POST",route+"/cards",{refs:[event]},409);
+    await api(a,"POST",route+"/cards",{refs:[event]},409);
+    await page.goto(appOrigin+"/space?tab=chats&conversation="+id);
+    await expect(history).toBeVisible({timeout:15000});
+    await expect(history.getByText("Объект больше недоступен").first()).toBeVisible();
+    await expect(history.getByText(ev.title)).toHaveCount(0);
+    const fresh=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+    try{
+      await registerAndVerify(fresh,"Павел");
+      const next=await api(fresh,"POST","/api/couples/create",{name:"Новое пространство"},201);
+      await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(next.data.invite).link)).pathname.split("/").at(-1)});
+      const newChat=String(asRecord((await api(b,"POST",base+"/couple",{})).data.data).id);
+      await api(fresh,"GET",route+"/messages",undefined,404);
+      await api(b,"POST",base+"/"+newChat+"/messages",{card:event,text:"",clientMessageId:randomUUID()},404);
+    }finally{await fresh.close();}
+  }finally{await b.close();}
 });
 
 test("messaging: two independent clients, receipts, reconnect and personal archive", async ({page,browser})=>{
@@ -891,7 +1035,9 @@ test("rich messaging: encrypted media, revisions and archive", async ({page,brow
     const file={name:"forest.png",mimeType:"image/png",buffer:png};
     const select=page.locator(".chat-compose input[type=file]");
     const attach=page.getByRole("button",{name:"Вложения",exact:true});
-    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),desktop?attach.click():attach.tap()]);
+    await (desktop?attach.click():attach.tap());
+    const filesOption=page.getByRole("button",{name:"Фото, видео или документ"});
+    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),desktop?filesOption.click():filesOption.tap()]);
     await page.route("**/files/*",route=>route.abort(),{times:1});
     await chooser.setFiles([file,{...file,name:"lake.png"},{name:"Дневник.txt",mimeType:"text/plain",buffer:Buffer.from("У озера")}]);
     const submit=page.getByRole("button",{name:"Отправить",exact:true});

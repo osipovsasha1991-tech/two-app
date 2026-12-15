@@ -1,3 +1,6 @@
+import {cardRequest,resolveCards} from "./card-store";
+import {encodeCard,labels,reference,unpack} from "./cards.mjs";
+const cardLabel=(type:string)=>labels[type as keyof typeof labels]||"Карточка";
 import { deferDuringQuietHours } from "../notification-time-core.mjs";
 import { chatHint, enqueueChatPush, messengerPushEnabled } from "./push";
 import { randomUUID } from "node:crypto";
@@ -54,7 +57,7 @@ function message(row:MessageRow, id:string, user:string, dek:Buffer) {
   const text=row.deleted?"":decrypt(dek,id,row.id,row.sender_id,row.version===1?row.seq:row.seq+"v"+row.version,row.sealed);
   return { id:row.id, seq:row.seq, mine:row.sender_id===user, createdAt:row.created_at,version:row.version,
     clientMessageId:row.sender_id===user ? row.client_message_id : undefined,
-    text:text==="\0"?"":text,deleted:row.deleted,replyId:row.reply_id };
+    ...unpack(text),deleted:row.deleted,replyId:row.reply_id };
 }
 
 async function hydrate(client:PoolClient,rows:MessageRow[],id:string,user:string,dek:Buffer){
@@ -69,13 +72,13 @@ async function hydrate(client:PoolClient,rows:MessageRow[],id:string,user:string
   return rows.map(row=>{
     const actions=responses.rows.filter(a=>a.message_id===row.id);
     const hidden=actions.some(a=>a.kind==="hide");
-    if(hidden||row.deleted)return {id:row.id,seq:row.seq,hidden,deleted:true,text:"",createdAt:row.created_at,mine:row.sender_id===user,files:[],reactions:[],version:row.version};
+    if(hidden||row.deleted)return {id:row.id,seq:row.seq,hidden,deleted:true,card:undefined,text:"",createdAt:row.created_at,mine:row.sender_id===user,files:[],reactions:[],version:row.version};
     const original=originals.find(m=>m.id===row.reply_id);
     const quote=original&&message(original,id,user,dek);
     const first=quote&&!quote.text&&files.find(f=>f.message_id===quote.id);
     const label=first?({photo:"Фото",voice:"Голосовое сообщение",video:"Видео",document:"Документ"} as Record<string,string>)[metadata(first,dek).kind]:null;
     return {...message(row,id,user,dek),
-      quote:quote?{id:quote.id,mine:quote.mine,text:[...quote.text].slice(0,100).join("")||label||"Вложение"}:null,
+      quote:quote?{id:quote.id,mine:quote.mine,text:[...quote.text].slice(0,100).join("")||(quote.card?cardLabel(quote.card.type):label)||"Вложение"}:null,
       files:files.filter(f=>f.message_id===row.id).map(f=>({id:f.id,...metadata(f,dek)})),
       pinned:actions.some(a=>a.kind==="pin"),
       reactions:actions.filter(a=>a.kind==="reaction").map(a=>({mine:a.actor===user,symbol:a.symbol}))};
@@ -92,8 +95,11 @@ async function mutate(client:PoolClient,id:string,user:string,dek:Buffer,body:Re
   }
   const revision=(await client.query("UPDATE messaging.conversations SET revision=revision+1 WHERE id=$1 RETURNING revision",[id])).rows[0].revision;
   if(op==="edit"){
-    requireInput(validText(text)||(text===""&&row.has_files));
-    const sealed=encrypt(dek,id,messageId,user,row.seq+"v"+(row.version+1),text||"\0");
+    const {card}=message(row,id,user,dek);
+    requireInput(typeof text==="string"&&(validText(text)||(text===""&&(row.has_files||card))));
+    const payload=card?encodeCard(card,text):text||"\0";
+    requireInput(Buffer.byteLength(payload)<=32000);
+    const sealed=encrypt(dek,id,messageId,user,row.seq+"v"+(row.version+1),payload);
     await client.query("UPDATE messaging.messages SET sealed=$2,version=version+1,changed=$3 WHERE id=$1",[messageId,sealed,revision]);
   }else if(op==="delete"){
     await client.query("UPDATE messaging.messages SET deleted=true,changed=$2 WHERE id=$1",[messageId,revision]);
@@ -141,7 +147,7 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
       const item=media.find(f=>f.message_id===row?.id);
       const label=item?({photo:"Фото",video:"Видео",voice:"Голосовое сообщение",document:"Документ"} as Record<string,string>)[metadata(item,dek).kind]:"";
       return {id:c.id,hint:chatHint(c.id),archived:!!c.closed_at,closedAt:c.closed_at,partner:c.partner,avatar:c.avatar,
-        unread:c.unread,muted:c.muted,preview:[label,preview?.text.slice(0,100)].filter(Boolean).join(" · "),time:preview?.createdAt??c.created_at};
+        unread:c.unread,muted:c.muted,preview:preview?.card?cardLabel(preview.card.type):[label,preview?.text.slice(0,100)].filter(Boolean).join(" · "),time:preview?.createdAt??c.created_at};
     });
     let state=couple?"waiting":"no_space";
     if(items.some(c=>!c.archived)) state="ready";
@@ -174,7 +180,10 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
     const {rows}=await client.query("SELECT m.* FROM messaging.messages m WHERE m.conversation_id=$1 AND ($2::bigint IS NULL OR seq<$2) AND "+visible+" ORDER BY seq DESC LIMIT 41",[id,before]);
     const candidates=await hydrate(client,rows.slice(0,40),id,user,dek);
     const query=body.query.trim().normalize().toLowerCase();
-    return {items:candidates.filter(m=>[m.text,...m.files.map(f=>f.name)].some(t=>t.normalize().toLowerCase().includes(query))),before:rows.length>40?rows[39].seq:null};
+    const refs=candidates.flatMap(m=>m.card?[m.card]:[]);
+    const cards=refs.length&&!archived?await resolveCards(client,id,refs):[];
+    let idx=0;
+    return {items:candidates.filter(m=>[m.text,...(m.card?[cardLabel(m.card.type),cards[idx++]?.title??""]:[]),...m.files.map(f=>f.name)].some(t=>t.normalize().toLowerCase().includes(query))),before:rows.length>40?rows[39].seq:null};
   }
   if(get && (action==="messages" || sync)){
     const revision=params.get("revision")??"0";
@@ -227,6 +236,7 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
   }
   if(archived) throw new ChatError(409,"archived");
   requireInput(method==="POST" && couple===c.couple_id);
+  if(action==="cards")return cardRequest(client,id,body);
   if(action==="actions")return mutate(client,id,user,dek,body);
   if(action==="uploads")return beginUpload(client,user,id,dek,body);
   if(action==="cancel"){
@@ -235,23 +245,33 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
     return {ok:true};
   }
   if(action==="messages"){
-    fields(body,"clientMessageId","text","files","replyId");
+    fields(body,"clientMessageId","text","files","replyId","card");
+    const card=reference(body.card);
+    requireInput(body.card===undefined||card);
     const files=body.files??[], reply=body.replyId??null;
     requireInput(Array.isArray(files)&&files.length<=10&&files.every(f=>typeof f==="string"&&uuid.test(f))&&new Set(files).size===files.length);
     requireInput(reply===null||typeof reply==="string"&&uuid.test(reply));
     const {clientMessageId,text}=body;
-    requireInput(typeof clientMessageId==="string" && uuid.test(clientMessageId) && typeof text==="string" && (validText(text)||(files.length&&text==="")));
+    requireInput(typeof clientMessageId==="string" && uuid.test(clientMessageId) && typeof text==="string" && (validText(text)||((files.length||card)&&text==="")));
     const existing=(await client.query("SELECT * FROM messaging.messages WHERE conversation_id=$1 AND sender_id=$2 AND client_message_id=$3",[id,user,clientMessageId])).rows[0];
     if(existing){
       const [prior]=await hydrate(client,[existing],id,user,dek);
-      if(prior.deleted||prior.text!==text||existing.reply_id!==reply||prior.files.map(f=>f.id).join()!==files.join()) throw new ChatError(409,"idempotency_conflict");
+      if(JSON.stringify(prior.card??null)!==JSON.stringify(card)||prior.deleted||prior.text!==text||existing.reply_id!==reply||prior.files.map(f=>f.id).join()!==files.join()) throw new ChatError(409,"idempotency_conflict");
       return {message:prior};
     }
+    if(card){
+      requireInput(!files.length);
+      const [current]=await resolveCards(client,id,[card]);
+      if(!current)throw new ChatError(404,"not_found");
+      requireInput(current.ref.anchor===card.anchor);
+    }
+    const payload=card?encodeCard(card,text):text||"\0";
+    requireInput(Buffer.byteLength(payload)<=32000);
     if(reply&&!(await client.query("SELECT m.id FROM messaging.messages m WHERE m.id=$1 AND conversation_id=$2 AND "+visible,[reply,id])).rowCount)throw new ChatError(404,"not_found");
     const seq=(await client.query("UPDATE messaging.conversations SET last_seq=last_seq+1 WHERE id=$1 RETURNING last_seq",[id])).rows[0].last_seq;
     const mid=randomUUID();
     const row=(await client.query(`INSERT INTO messaging.messages(id,conversation_id,sender_id,client_message_id,seq,sealed,has_files,reply_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,[mid,id,user,clientMessageId,seq,encrypt(dek,id,mid,user,seq,text||"\0"),!!files.length,reply])).rows[0];
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,[mid,id,user,clientMessageId,seq,encrypt(dek,id,mid,user,seq,payload),!!files.length,reply])).rows[0];
     if(files.length){
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,341))",[user]);
       const linked=await client.query(`UPDATE messaging.files SET state='linked',expires=NULL,message_id=$1,position=array_position($2::uuid[],id)-1
