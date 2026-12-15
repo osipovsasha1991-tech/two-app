@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -166,4 +169,29 @@ extension Client {
                           body: file.multipart(fields: [:], boundary: boundary),
                           type: "multipart/form-data; boundary=" + boundary)
     }
+}
+
+// ImageIO itself is synchronous. Reject work both before invoking the codec
+// and after it returns, before a stale raster can be retained by the view.
+enum ImageDecode {
+    static func checked<T>(_ operation: () throws -> T) throws -> T {
+        try Task.checkCancellation()
+        let result = try operation()
+        try Task.checkCancellation()
+        return result
+    }
+
+    #if canImport(ImageIO)
+    static func raster(_ data: Data, limit: Int) async throws -> CGImage {
+        try checked {
+            guard limit > 0, let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.invalid }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:limit,
+                kCGImageSourceShouldCacheImmediately:true]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { throw Failure.invalid }
+            return image
+        }
+    }
+    #endif
 }

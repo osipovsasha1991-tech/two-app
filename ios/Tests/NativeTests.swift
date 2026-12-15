@@ -1,4 +1,8 @@
 import XCTest
+#if canImport(ImageIO)
+import CoreGraphics
+import ImageIO
+#endif
 @testable import TWOData
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -1319,6 +1323,11 @@ final class StagingTests: XCTestCase {
             fields[key] = nil
             XCTAssertThrowsError(try StagePermit.local(fields))
         }
+        XCTAssertTrue(StagePermit.allows(try XCTUnwrap(URL(string: "https://stage.only-two.ru/space"))))
+        for link in ["https://only-two.ru/space","https://stage.only-two.ru@only-two.ru/space",
+                     "https://stage.only-two.ru:443/space","http://stage.only-two.ru/space"] {
+            XCTAssertFalse(StagePermit.allows(try XCTUnwrap(URL(string:link))))
+        }
         for origin in ["https://only-two.ru", "https://stage.only-two.ru:443", "http://stage.only-two.ru",
                        "https://stage.only-two.ru.example", "https://stage.only-two.ru/"] {
             var fields = metadata()
@@ -1532,4 +1541,42 @@ final class AcceptanceSequenceTests: XCTestCase {
             XCTAssertEqual(prompts,stop ? 0 : 3)
         }
     }
+}
+
+final class DecodeTests: XCTestCase {
+    func testCancelledRasterNeverReachesView() async throws {
+        for early in [true,false] {
+            let job = Task {
+                if early { withUnsafeCurrentTask { $0?.cancel() } }
+                var invoked = false
+                do {
+                    _ = try ImageDecode.checked {
+                        invoked = true
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return Data(repeating:1,count:1024)
+                    }
+                    XCTFail("Cancelled result")
+                } catch is CancellationError {
+                    XCTAssertEqual(invoked,!early)
+                }
+            }
+            try await job.value
+        }
+    }
+
+    #if canImport(ImageIO)
+    func testLargeRasterRespectsDecodeLimit() async throws {
+        let context = try XCTUnwrap(CGContext(data:nil,width:4032,height:3024,bitsPerComponent:8,
+            bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red:0.1,green:0.5,blue:0.2,alpha:1)
+        context.fill(CGRect(x:0,y:0,width:4032,height:3024))
+        let data = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData,"public.jpeg" as CFString,1,nil))
+        CGImageDestinationAddImage(target,try XCTUnwrap(context.makeImage()),nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let thumbnail = try await ImageDecode.raster(data as Data,limit:540)
+        XCTAssertEqual(thumbnail.width,540)
+        XCTAssertEqual(thumbnail.height,405)
+    }
+    #endif
 }

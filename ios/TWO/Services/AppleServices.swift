@@ -9,6 +9,9 @@ import PDFKit
 func safeURL(_ address: String?) -> URL? {
     guard let address, let url = URL(string: address), ["http","https"].contains(url.scheme?.lowercased() ?? ""),
           url.host != nil, url.user == nil, url.password == nil else { return nil }
+    #if TWO_STAGING
+    guard StagePermit.allows(url) else { return nil }
+    #endif
     return url
 }
 
@@ -142,7 +145,7 @@ struct FullImage: View {
         do {
             let file = try await store.repository.picture(path)
             // Decode off the main actor. Only the visible page retains a raster.
-            let raster = try await Picture.decode(file.bytes, limit: 4096)
+            let raster = try await ImageDecode.raster(file.bytes, limit: 4096)
             try Task.checkCancellation()
             image = UIImage(cgImage: raster)
             NativeTrace.record(.raster, count: raster.width * raster.height)

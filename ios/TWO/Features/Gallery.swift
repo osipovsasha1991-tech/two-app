@@ -29,7 +29,7 @@ struct Picture: View {
             failed = false; image = nil
             do {
                 let file = try await store.repository.picture(path)
-                let raster = try await Self.decode(file.bytes, limit: resolution)
+                let raster = try await ImageDecode.raster(file.bytes, limit: resolution)
                 try Task.checkCancellation()
                 image = UIImage(cgImage: raster)
             } catch is CancellationError {
@@ -41,16 +41,6 @@ struct Picture: View {
         }
     }
 
-    nonisolated static func decode(_ data: Data, limit: Int) async throws -> CGImage {
-        try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.invalid }
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:limit,
-            kCGImageSourceShouldCacheImmediately:true]
-        guard let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { throw Failure.invalid }
-        try Task.checkCancellation()
-        return raster
-    }
 }
 
 private struct PhotoTile: View {

@@ -136,6 +136,11 @@ struct StagePermit: Sendable {
         self.pwa = pwa
     }
 
+    static func allows(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host == ServiceEnvironment.staging.host &&
+        url.port == nil && url.user == nil && url.password == nil && url.fragment == nil
+    }
+
     static func local(_ values: [String:String]) throws -> Self {
         try Self(origin: values["TWO_STAGE_ORIGIN"] ?? "", run: values["TWO_STAGE_RUN"] ?? "",
                  backend: values["TWO_STAGE_BACKEND_SHA"] ?? "", pwa: values["TWO_STAGE_PWA_SHA"] ?? "",
@@ -203,7 +208,7 @@ actor StageTransport: Transport {
             _ = try Client.storageURL(url.absoluteString, environment:.staging)
             return try await transport.execute(request)
         }
-        guard url.host == ServiceEnvironment.staging.host, url.path.hasPrefix("/api/"),
+        guard StagePermit.allows(url), url.path.hasPrefix("/api/"),
               request.value(forHTTPHeaderField:"Origin") == ServiceEnvironment.staging.origin,
               request.value(forHTTPHeaderField:"Authorization") == nil else { throw Failure.blocked }
         if !checked { try await check() }
