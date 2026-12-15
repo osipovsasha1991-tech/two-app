@@ -28,3 +28,19 @@ test('all four phases, tail, process IDs, missing samples and log timings',()=>{
   assert.equal(ok.trace.actionToAppearMs.median,4)
   assert.equal(summarize(lines.toSpliced(3,1).join('\n'),'','').memory.finished,false)
 })
+
+test('use the grid baseline and only idle samples before the next image or the 3s boundary',()=>{
+  const phases = ['baseline','open','page','zoom','closed','open','page','zoom','closed']
+  const ui = phases.map((name,i) =>
+    'TWO_MEMORY phase='+name+' cycle='+Math.ceil(i/4)+' epoch='+[1,4,5,6,7,12,13,14,15][i]*1000)
+  ui.push('TWO_ZOOM cycle=1 percent=156','TWO_ZOOM cycle=2 percent=172')
+  const rows = [0,1,3,4,6,7,9,10,12,13,14,15,16].map(second => second+' 19 '+second*100)
+  const {memory} = summarize(ui.join('\n'),rows.join('\n'),'')
+  assert.equal(memory.finished,false)
+  assert.equal(memory.pids,1)
+  assert.equal(memory.baselineKiB,300)
+  assert.equal(memory.cycles[0].peakKiB,600)
+  assert.equal(memory.cycles[0].idleKiB,900)
+  assert.equal(memory.observedKiB.max,1500)
+  assert.deepEqual(memory.zoomPercent,{n:2,min:156,median:164,max:172})
+})

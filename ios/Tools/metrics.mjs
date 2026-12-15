@@ -51,16 +51,17 @@ export function summarize(ui, rss, life) {
     if (!phases.every((phase,j) => group[j]?.phase === phase && group[j].n === i)) break
     if (group.some((p,j) => p.t < points[index+j-1].t)) break
     const active = read(group[0].t,group[3].t)
-    const rest = read(group[3].t,points[index+4]?.t ?? group[3].t)
+    const rest = read(group[3].t,Math.min(group[3].t+3000,points[index+4]?.t ?? group[3].t))
     cycles.push({ cycle:i, durationMs:group[3].t-group[0].t, peakKiB:distribution(active)?.max ?? null,
       lastBeforeCloseKiB:active.at(-1) ?? null, idleKiB:rest.at(-1) ?? null })
   }
+  const zoom = matches(ui,/TWO_ZOOM cycle=(\d+) percent=(\d+)/g)
   const tail = points.slice(121)
   const finished = cycles.length === 30 && tail.length === 3 &&
     ['home','logout','guest'].every((name,i) => tail[i].phase === name && tail[i].n === 30)
   const end = Object.fromEntries(['home','logout','guest'].map(name => {
     const point = points.find(p => p.phase === name)
-    const value = point ? read(point.t - 1500,point.t + 1).at(-1) : null
+    const value = point ? read(point.t - 3000,point.t + 1).at(-1) : null
     return [name,value ?? null]
   }))
   return {
@@ -70,7 +71,9 @@ export function summarize(ui, rss, life) {
       requestToDismissMs:delays('requestDismiss','didDismiss'), actionToAppearMs:delays('action','appeared'),
       maxPixels:distribution(events.filter(e=>e[1]==='raster').map(e=>Number(e[5])))?.max ?? null,
       warningCacheBytes:events.filter(e=>e[1]==='memoryWarning').map(e=>Number(e[5])) },
-    memory: { finished, pids, observedKiB:distribution(samples.map(p=>p.kib)), endKiB:end, cycles },
+    memory: { finished, pids, zoomPercent:distribution(zoom.map(entry => Number(entry[1]))),
+      baselineKiB: baseline && points[1] ? read(points[0].t,points[1].t).at(-1) ?? null : null,
+      observedKiB:distribution(samples.map(p=>p.kib)), endKiB:end, cycles },
     gestures: { attempted:matches(ui,/TWO_GESTURE (begin)/g).length, passed:matches(ui,/TWO_GESTURE (pass)/g).length }
   }
 }
