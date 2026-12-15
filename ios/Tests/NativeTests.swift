@@ -1284,3 +1284,252 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(store.access,.unavailable)
     }
 }
+
+private actor GateRecorder: Transport {
+    let code: Int
+    var calls: [URLRequest] = []
+    init(_ code: Int = 204) { self.code = code }
+    func cancel() {}
+    func execute(_ request: URLRequest) throws -> Reply {
+        calls.append(request)
+        if request.url?.path == "/api/health" {
+            return Reply(status:code,data:Data(),location:code == 302 ? ServiceEnvironment.production.origin : nil)
+        }
+        return Reply(status:200,data:Data("{}".utf8))
+    }
+}
+
+final class StagingTests: XCTestCase {
+    private func metadata() -> [String:String] {
+        let run = UUID().uuidString.lowercased()
+        let revision = String(repeating:"ab",count:20)
+        return ["TWO_STAGE_ORIGIN":ServiceEnvironment.staging.origin,
+                "TWO_STAGE_RUN":run,"TWO_STAGE_APPROVAL":"approved-isolated-db-bucket-mail:" + run,
+                "TWO_STAGE_BACKEND_SHA":revision,"TWO_STAGE_PWA_SHA":revision]
+    }
+
+    private func login(_ env: ServiceEnvironment = .staging) throws -> URLRequest {
+        try Client.request(origin:env,path:Resource.login.path,query:[:],method:.post,
+                           body:Data("{}".utf8),type:nil,credentials:nil)
+    }
+
+    func testPermitHasNoNetworkFallback() async throws {
+        for key in metadata().keys {
+            var fields = metadata()
+            fields[key] = nil
+            XCTAssertThrowsError(try StagePermit.local(fields))
+        }
+        for origin in ["https://only-two.ru", "https://stage.only-two.ru:443", "http://stage.only-two.ru",
+                       "https://stage.only-two.ru.example", "https://stage.only-two.ru/"] {
+            var fields = metadata()
+            fields["TWO_STAGE_ORIGIN"] = origin
+            XCTAssertThrowsError(try StagePermit.local(fields))
+        }
+        let transport = GateRecorder()
+        let gate = StageTransport(permit:nil,transport:transport)
+        do { _ = try await gate.execute(login()); XCTFail() } catch Failure.blocked {}
+        let calls = await transport.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testStagePreflightBlocksRedirectAndMissingIsolation() async throws {
+        for code in [200,302,401,403,503] {
+            let driver = GateRecorder(code)
+            let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+            do { _ = try await gate.execute(login()); XCTFail() } catch Failure.unavailable {}
+            let calls = await driver.calls
+            XCTAssertEqual(calls.map { $0.url?.path },["/api/health"])
+            XCTAssertNil(calls.first?.value(forHTTPHeaderField:"Cookie"))
+            XCTAssertNil(calls.first?.httpBody)
+        }
+    }
+
+    func testApprovedStageUsesSeparateBasicAndRestrictsStorage() async throws {
+        let driver = GateRecorder()
+        let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+        do { _ = try await gate.execute(login(.production)); XCTFail() } catch Failure.blocked {}
+        try await gate.checkBasic(name:"fixture",password:UUID().uuidString)
+        _ = try await gate.execute(login())
+        let prefix = "https://s3.twcstorage.ru/"
+        for path in ["other/private", "two-test-integration-other", "two-test-integration/../other", "two-test-integration/%2e%2e/other"] {
+            XCTAssertThrowsError(try Client.storageURL(prefix + path,environment:.staging))
+        }
+        let url = try Client.storageURL(prefix + "two-test-integration/photos/fixture?sig=test",environment:.staging)
+        var download = URLRequest(url:url)
+        _ = try await gate.execute(download)
+        download.setValue("fixture",forHTTPHeaderField:"Cookie")
+        do { _ = try await gate.execute(download); XCTFail() } catch Failure.blocked {}
+        await gate.cancel()
+        _ = try await gate.execute(login())
+        let calls = await driver.calls
+        XCTAssertEqual(calls.map { $0.url?.path },["/api/health","/api/auth/login",url.path,"/api/health","/api/auth/login"])
+        XCTAssertNotNil(calls[1].value(forHTTPHeaderField:"Authorization"))
+        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Authorization"))
+        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Cookie"))
+        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Origin"))
+    }
+
+    func testNoSpeculativeDeletionOutsideMock() async throws {
+        for env in [ServiceEnvironment.staging,.production] {
+            let driver = GateRecorder()
+            let client = Client(environment:env,transport:driver,vault:MemoryVault())
+            let repo = Repository(client:client,cache:OfflineCache())
+            let terms = try await repo.deletion()
+            XCTAssertFalse(terms.available)
+            do { _ = try await client.raw(Resource.deletion.path,method:.post); XCTFail() } catch Failure.unavailable {}
+            let calls = await driver.calls
+            XCTAssertTrue(calls.isEmpty)
+        }
+    }
+}
+
+final class AcceptanceCheckTests: XCTestCase {
+    func testBalancesDetectWrongCurrenciesAndPartialOrReversedTransfers() throws {
+        let data = """
+        {"members":[],"budgets":[],"expenses":[
+         {"id":"1","paidBy":"a","currency":"RUB","amount":"100.0000","splits":[{"userId":"a","amount":"60"},{"userId":"b","amount":"40"}]},
+         {"id":"2","paidBy":"b","currency":"RUB","amount":"20","splits":[{"userId":"a","amount":"10"},{"userId":"b","amount":"10"}]},
+         {"id":"3","paidBy":"a","currency":"EUR","amount":"12.50","splits":[{"userId":"a","amount":"6.25"},{"userId":"b","amount":"6.25"}]}],
+         "settlements":[],"balances":[{"currency":"RUB","userId":"a","amount":"30"},{"currency":"RUB","userId":"b","amount":"-30"},
+         {"currency":"EUR","userId":"a","amount":"6.25"},{"currency":"EUR","userId":"b","amount":"-6.25"}]}
+        """
+        let users: Set<String> = ["a","b"]
+        let original = try StageChecks.balances(decode(Ledger.self,data),users:users)
+        XCTAssertEqual(original["RUB"]?["a"],30)
+        let settled = data.replacingOccurrences(of:"\"30\"",with:"\"0\"").replacingOccurrences(of:"\"-30\"",with:"\"0\"")
+            .replacingOccurrences(of:"\"settlements\":[]",with:"\"settlements\":[{\"fromUserId\":\"b\",\"toUserId\":\"a\",\"currency\":\"RUB\",\"amount\":\"30\",\"settledOn\":\"2026-03-01\"}]")
+        let cleared = try StageChecks.balances(decode(Ledger.self,settled),users:users)
+        XCTAssertEqual(cleared["RUB"]?["b"],0)
+        XCTAssertEqual(original["EUR"],cleared["EUR"])
+        for bad in [data.replacingOccurrences(of:"\"60\"",with:"\"59\""),
+                    data.replacingOccurrences(of:"EUR",with:"RUB"),
+                    settled.replacingOccurrences(of:"\"30\"",with:"\"29.9999\"")] {
+            XCTAssertThrowsError(try StageChecks.balances(decode(Ledger.self,bad),users:users))
+        }
+    }
+
+    func testRejectsExposedSurpriseOrPrivateAnswer() throws {
+        let prefs = try decode(PreferencesReply.self,#"{"preferences":[]}"#)
+        let hidden = try decode(PreferencesReply.self,#"{"preferences":[{"id":"p","categoryKey":"k","categoryLabel":"l","answer":"a","visibility":"private","isMine":false}]}"#)
+        let wishes = try decode(Wishlist.self,#"{"items":[{"id":"w","title":"test","visibility":"partner","status":"open","category":"test","priority":1,"isMine":true}]}"#)
+        XCTAssertNoThrow(try StageChecks.visible(prefs,wishes,Surprises(plannedItemIds:[])))
+        XCTAssertThrowsError(try StageChecks.visible(prefs,wishes,Surprises(plannedItemIds:["w"])))
+        XCTAssertThrowsError(try StageChecks.visible(hidden,wishes,Surprises(plannedItemIds:[])))
+    }
+
+    func testBoundedPaginationAndNoRepeatedPrivateImages() async throws {
+        let server = MockServer(postcards:Array(repeating:Data([0]),count:80))
+        let left = Client(environment:.mock,transport:server,vault:MemoryVault())
+        _ = try await left.write(.login,body:Fields(),as:Acknowledged.self)
+        let a = Repository(client:left,cache:OfflineCache())
+        let checks = StageChecks(a:a,b:a,run:UUID(),record:{ _ in })
+        do { _ = try await checks.pair(); XCTFail() } catch AcceptanceStop.identity {}
+        do { _ = try await checks.pages(a); XCTFail() } catch AcceptanceStop.incomplete {}
+        let sample = #"{"photos":[{"id":"p","url":"/x","visibility":"private","isMine":true,"isFavorite":false}]}"#
+        var seen = Set<String>()
+        let page = try decode(PhotoPage.self,sample)
+        try StageChecks.validate(page,seen:&seen)
+        XCTAssertThrowsError(try StageChecks.validate(page,seen:&seen))
+        seen.removeAll()
+        XCTAssertThrowsError(try StageChecks.validate(decode(PhotoPage.self,sample.replacingOccurrences(of:"true",with:"false")),seen:&seen))
+    }
+}
+
+// Exercises the network-free acceptance driver with two fronts to a single
+// synthetic task. Unlike a server or a browser, this verifies the order,
+// field names, consistency checks and stop conditions of the tool itself.
+private actor PairScript: Transport {
+    private let marker: String
+    private let failPrivate: Bool
+    var writes = 0
+    var title: String?
+    var reads = 0
+    let taskID = UUID().uuidString.lowercased()
+
+    init(run:UUID, failPrivate:Bool = false) {
+        marker = "TWO-" + run.uuidString.lowercased()
+        self.failPrivate = failPrivate
+    }
+
+    func cancel() {}
+    func execute(_ request:URLRequest) throws -> Reply {
+        guard let url = request.url, url.host == ServiceEnvironment.mock.host,
+              let cookie = request.value(forHTTPHeaderField:"Cookie"),
+              let key = Resource(rawValue:String(url.path.dropFirst(5))) else { throw Failure.blocked }
+        let owner = cookie.hasSuffix("a")
+        let role:Value = owner ? "owner" : "member"
+        let uid:Value = owner ? "a" : "b"
+        func ok(_ result:Fields) throws -> Reply { Reply(status:200,data:try JSONEncoder().encode(result)) }
+        func task(_ name:String) -> Value {
+            .object(["id":.s(taskID),"kind":"collection","collectionCategory":"task","title":.s(name)])
+        }
+        if request.httpMethod != "GET" {
+            guard owner, key == .entries, request.httpMethod == "POST", writes == 0,
+                  let body = request.httpBody, try JSONDecoder().decode(Fields.self,from:body)["title"]?.text == marker
+            else { throw Failure.blocked }
+            writes += 1
+            title = marker
+            return try ok(["entry":task(marker)])
+        }
+        switch key {
+        case .me: return try ok(["user":.object(["id":uid,"email":"fixture@example.invalid"])])
+        case .mine:
+            return try ok(["couple":.object(["id":"pair","name":.s(marker),"role":role]),
+                           "members":.list([.object(["user_id":"a","role":"owner"]),.object(["user_id":"b","role":"member"])])])
+        case .entries:
+            if title != nil {
+                reads += 1
+                if reads == 2 { title = marker + "-PWA" }
+                if reads == 3 { title = nil }
+            }
+            return try ok(["entries":.list(title.map { [task($0)] } ?? [])])
+        case .preferences: return try ok(["preferences":.list([])])
+        case .wishes: return try ok(["items":.list([])])
+        case .surprises: return try ok(["plannedItemIds":.list([])])
+        case .albums: return try ok(["albums":.list([])])
+        case .home: return try ok(["daysTogether":.number(2)])
+        case .photos:
+            let exposed:Value = .object(["id":"test","isMine":.flag(false),"isFavorite":.flag(false),
+                                         "url":"/x","visibility":"private"])
+            return try ok(["photos":.list(failPrivate ? [exposed] : [])])
+        case .tasks,.shopping: return try ok(["lists":.list([])])
+        case .trips: return try ok(["trips":.list([])])
+        case .events: return try ok(["events":.list([])])
+        case .notices:
+            return try ok(["notifications":.list([]),"unreadCount":.number(0),"settings":.object([
+                "eventsEnabled":.flag(true),"birthdaysEnabled":.flag(false),"anniversariesEnabled":.flag(false),
+                "travelEnabled":.flag(false),"tasksEnabled":.flag(true),"timeZone":"UTC"])])
+        case .finance:
+            return try ok(["members":.list([]),"expenses":.list([]),"budgets":.list([]),
+                           "balances":.list([]),"settlements":.list([])])
+        default: throw Failure.invalid
+        }
+    }
+}
+
+final class AcceptanceSequenceTests: XCTestCase {
+    func testReadChecklistSingleTaskAndPrivacyStop() async throws {
+        for stop in [true,false] {
+            let run = UUID()
+            let script = PairScript(run:run,failPrivate:stop)
+            func make(_ role:String) async -> Repository {
+                let vault = MemoryVault()
+                await vault.write(Credentials(value:String(repeating:role,count:64),expires:Date().addingTimeInterval(60)))
+                let client = Client(environment:.mock,transport:script,vault:vault)
+                return Repository(client:client,cache:OfflineCache())
+            }
+            let a = await make("a")
+            let b = await make("b")
+            let suite = StageChecks(a:a,b:b,run:run,record:{ _ in })
+            var prompts = 0
+            do {
+                try await suite.inspect()
+                try await suite.exchange { _ in prompts += 1 }
+                XCTAssertFalse(stop)
+            } catch AcceptanceStop.privacy { XCTAssertTrue(stop) }
+            let writes = await script.writes
+            XCTAssertEqual(writes,stop ? 0 : 1)
+            XCTAssertEqual(prompts,stop ? 0 : 3)
+        }
+    }
+}

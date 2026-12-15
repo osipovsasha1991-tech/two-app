@@ -19,9 +19,13 @@ enum NativeTrace {
     static func record(_ event: Event, tab: SectionID? = nil, depth: Int = -1,
                        revision: Int = -1, count: Int = -1) {
         #if canImport(OSLog)
+        #if TWO_PRODUCTION
+        return
+        #else
         let section = tab?.rawValue ?? "none"
-        let line = "TWO_NATIVE t=\(Int(ProcessInfo.processInfo.systemUptime * 1000)) event=\(event.rawValue) tab=\(section) depth=\(depth) rev=\(revision) count=\(count)"
+        let line = "TWO_NATIVE t=\(Int(Date().timeIntervalSince1970 * 1000)) event=\(event.rawValue) tab=\(section) depth=\(depth) rev=\(revision) count=\(count)"
         logger.notice("\(line, privacy: .public)")
+        #endif
         #endif
     }
 }
@@ -48,6 +52,7 @@ final class Store {
     private(set) var noticeRevision = 0
     var successes = 0
     var sessionID = UUID()
+    private var erasing = false
     private var restoration: UUID?
     private var epoch = UUID()
     @ObservationIgnored var clearDevice: () -> Void = {}
@@ -56,7 +61,7 @@ final class Store {
     init(repository: Repository) { self.repository = repository }
 
     func restore(revalidating: Bool = false) async {
-        guard restoration == nil else { return }
+        guard restoration == nil, !erasing else { return }
         let attempt = UUID()
         restoration = attempt
         defer { if restoration == attempt { restoration = nil } }
@@ -199,6 +204,7 @@ final class Store {
     }
 
     func signIn(email: String, password: String) async throws {
+        guard !erasing else { throw Failure.busy }
         _ = try await client.write(.login, body: Login(email: email, password: password), as: Acknowledged.self)
         await restore()
     }
@@ -278,9 +284,12 @@ final class Store {
     }
 
     func forget(keepLink: Bool = false) async {
+        guard !erasing else { return }
+        erasing = true
+        defer { erasing = false }
         restoration = nil
         epoch = UUID()
-        access = .signedOut
+        access = .starting
         workspace = nil
         sessionID = UUID()
         offline = false
@@ -289,7 +298,10 @@ final class Store {
         if !keepLink { pendingLink = nil; pendingSpace = nil; pendingInvite = nil }
         clearDevice()
         await repository.clear()
-        do { try await client.vault.clear() }
+        do {
+            try await client.vault.clear()
+            access = .signedOut
+        }
         catch { access = .locked; notice = "Не удалось удалить локальный вход." }
     }
 

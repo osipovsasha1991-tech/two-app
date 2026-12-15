@@ -96,6 +96,10 @@ jobs:
           xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "$SCHEME" \
             2>&1 | tee -a "$OUT/resolve.log"
           swift test 2>&1 | tee "$OUT/unit.log"
+          if [[ "$DEVICE" == pro-max ]]; then
+            # Compile the standalone tool, but never activate its network modes in CI.
+            bash Tools/stage-check.sh --plan 2>&1 | tee "$OUT/acceptance-dry.log"
+          fi
 
       - name: Select and start an available iPhone
         run: |

@@ -75,7 +75,7 @@ struct Reply: Sendable {
 
 protocol Transport: Actor {
     func execute(_ request: URLRequest) async throws -> Reply
-    func cancel()
+    func cancel() async
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -111,6 +111,104 @@ actor HTTPS: Transport {
                      cookie: http.value(forHTTPHeaderField: "Set-Cookie"),
                      location: http.value(forHTTPHeaderField: "Location"),
                      basic: http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased().hasPrefix("basic") == true)
+    }
+}
+
+// An explicit operator assertion is required because /api/health is also
+// available in production and does not attest a release or database isolation.
+struct StagePermit: Sendable {
+    let run: UUID
+    let backend: String
+    let pwa: String
+
+    init(origin: String, run: String, backend: String, pwa: String, isolation: String) throws {
+        func revision(_ value: String) -> Bool {
+            value.utf8.count == 40 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+                && Set(value).count > 1
+        }
+        guard origin == "https://stage.only-two.ru", origin == ServiceEnvironment.staging.origin,
+              let id = UUID(uuidString: run), id.uuidString.lowercased() == run,
+              revision(backend), revision(pwa), isolation == "approved-isolated-db-bucket-mail:\(run)" else {
+            throw Failure.blocked
+        }
+        self.run = id
+        self.backend = backend
+        self.pwa = pwa
+    }
+
+    static func local(_ values: [String:String]) throws -> Self {
+        try Self(origin: values["TWO_STAGE_ORIGIN"] ?? "", run: values["TWO_STAGE_RUN"] ?? "",
+                 backend: values["TWO_STAGE_BACKEND_SHA"] ?? "", pwa: values["TWO_STAGE_PWA_SHA"] ?? "",
+                 isolation: values["TWO_STAGE_APPROVAL"] ?? "")
+    }
+}
+
+// One gate per user, with a separate ephemeral transport. Never forwards API
+// headers to storage and never follows an HTTP redirect during preflight.
+actor StageTransport: Transport {
+    private let permit: StagePermit?
+    private let transport: any Transport
+    private var basic: String?
+    private var checked = false
+    private var generation = UUID()
+
+    init(permit: StagePermit?, transport: any Transport, basic: String? = nil) {
+        self.permit = permit
+        self.transport = transport
+        self.basic = basic
+    }
+
+    func cancel() async {
+        generation = UUID()
+        checked = false
+        await transport.cancel()
+    }
+
+    private func authorize(_ request: URLRequest) -> URLRequest {
+        var scoped = request
+        if let basic { scoped.setValue("Basic " + basic, forHTTPHeaderField:"Authorization") }
+        return scoped
+    }
+
+    func checkBasic(name: String, password: String) async throws {
+        guard name.isEmpty == password.isEmpty, !name.contains(":") else { throw Failure.blocked }
+        checked = false
+        basic = name.isEmpty ? nil : Data((name + ":" + password).utf8).base64EncodedString()
+        do { try await check() }
+        catch { basic = nil; throw error }
+    }
+
+    func check() async throws {
+        guard permit != nil else { throw Failure.blocked }
+        let current = generation
+        let request = try Client.request(origin:.staging, path:"/api/health", query:[:], method:.get,
+                                         body:nil, type:nil, credentials:nil)
+        let reply = try await transport.execute(authorize(request))
+        try Task.checkCancellation()
+        guard generation == current else { throw CancellationError() }
+        guard reply.status == 204, reply.data.isEmpty, reply.location == nil, !reply.basic else {
+            throw Failure.unavailable
+        }
+        checked = true
+    }
+
+    func execute(_ request: URLRequest) async throws -> Reply {
+        guard permit != nil, let url = request.url, url.scheme == "https", url.port == nil,
+              url.user == nil, url.password == nil, url.fragment == nil else { throw Failure.blocked }
+        if url.host == "s3.twcstorage.ru" {
+            guard checked, request.value(forHTTPHeaderField:"Cookie") == nil,
+                  request.value(forHTTPHeaderField:"Authorization") == nil,
+                  request.value(forHTTPHeaderField:"Origin") == nil,
+                  ["POST","GET"].contains(request.httpMethod ?? "") else { throw Failure.blocked }
+            _ = try Client.storageURL(url.absoluteString, environment:.staging)
+            return try await transport.execute(request)
+        }
+        guard url.host == ServiceEnvironment.staging.host, url.path.hasPrefix("/api/"),
+              request.value(forHTTPHeaderField:"Origin") == ServiceEnvironment.staging.origin,
+              request.value(forHTTPHeaderField:"Authorization") == nil else { throw Failure.blocked }
+        if !checked { try await check() }
+        try Task.checkCancellation()
+        return try await transport.execute(authorize(request))
     }
 }
 
@@ -161,12 +259,6 @@ actor Client {
             request.setValue(type ?? "application/json", forHTTPHeaderField: "Content-Type")
             if type != nil { request.timeoutInterval = 120 }
         }
-        #if TWO_STAGING
-        let env = ProcessInfo.processInfo.environment
-        if origin == .staging, let name = env["TWO_STAGE_USER"], let pass = env["TWO_STAGE_PASSWORD"] {
-            request.setValue("Basic " + Data((name + ":" + pass).utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
-        }
-        #endif
         return request
     }
 
@@ -197,6 +289,7 @@ actor Client {
              body: Data? = nil, type: String? = nil) async throws -> Reply {
         let version = epoch
         let resource = Resource(rawValue: String(path.dropFirst(5)))
+        if environment != .mock && path == Resource.deletion.path { throw Failure.unavailable }
         if method != .get && !mutations.insert(path).inserted { throw Failure.busy }
         defer { if method != .get { mutations.remove(path) } }
         let item = try await session()
@@ -219,7 +312,9 @@ actor Client {
                 if reply.status == 401 { throw Failure.input("Проверьте email и пароль.") }
             }
             if reply.status == 401 && resource?.anonymous != true {
+                // Do not clear a replacement account after a slow transport cancellation.
                 await cancel()
+                guard try await vault.read() == item else { throw CancellationError() }
                 try await vault.clear()
             }
             throw Failure.status(reply.status)

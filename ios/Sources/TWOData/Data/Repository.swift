@@ -153,6 +153,7 @@ actor Repository {
     }
 
     func deletion() async throws -> DeletionTerms {
+        guard client.environment == .mock else { return DeletionTerms(available: false, days: nil) }
         do { return try await get(.deletion) }
         catch Failure.missing { return DeletionTerms(available: false, days: nil) }
     }

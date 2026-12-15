@@ -50,10 +50,16 @@ enum MediaTarget {
 }
 
 extension Client {
-    static func storageURL(_ address: String) throws -> URL {
+    static func storageURL(_ address: String, environment: ServiceEnvironment = .mock) throws -> URL {
         guard let url = URL(string: address), url.scheme == "https", url.host == "s3.twcstorage.ru",
               url.port == nil, url.user == nil, url.password == nil, url.fragment == nil,
               url.path.count > 1 else { throw Failure.blocked }
+        if environment == .staging {
+            let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+            let bucket = "/two-test-integration"
+            guard path == bucket || path.hasPrefix(bucket + "/"),
+                  !path.contains(".."), !path.contains("\\"), !path.contains("%") else { throw Failure.blocked }
+        }
         return url
     }
 
@@ -83,7 +89,10 @@ extension Client {
         do {
             try Task.checkCancellation()
             guard let address = ticket.url, let fields = ticket.fields else { throw Failure.invalid }
-            let url = try Self.storageURL(address)
+            let url = try Self.storageURL(address, environment:environment)
+            if environment == .staging, let bucket = fields["bucket"], bucket != "two-test-integration" {
+                throw Failure.blocked
+            }
             let boundary = UUID().uuidString
             var upload = URLRequest(url: url, timeoutInterval: 150)
             upload.httpMethod = "POST"
@@ -137,7 +146,7 @@ extension Client {
         let previous = try await session()
         var response = try await raw(c.path, query: query)
         if response.status == 302, let location = response.location {
-            let url = try Self.storageURL(location)
+            let url = try Self.storageURL(location, environment:environment)
             response = try await send(URLRequest(url: url, timeoutInterval: 45), retry: true)
             if [401,403].contains(response.status) {
                 throw Failure.input("Ссылка на файл больше не действует. Обновите снимок или документ.")

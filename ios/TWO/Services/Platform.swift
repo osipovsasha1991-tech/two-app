@@ -19,8 +19,18 @@ enum Platform {
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
         #else
-        let client = Client(environment: environment, transport: HTTPS(), vault: Keychain(host: environment.host))
-        let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + ".sealed")
+        #if TWO_STAGING
+        let variables = ProcessInfo.processInfo.environment
+        let slot = variables["TWO_STAGE_SLOT"] ?? ""
+        let permit = ["A","B"].contains(slot) ? try? StagePermit.local(variables) : nil
+        let transport = StageTransport(permit: permit, transport: HTTPS())
+        let scope = permit.map { "." + $0.run.uuidString + "." + slot } ?? ".unconfigured"
+        #else
+        let transport = HTTPS()
+        let scope = ""
+        #endif
+        let client = Client(environment: environment, transport: transport, vault: Keychain(host: environment.host + scope))
+        let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + scope + ".sealed")
         let cache = OfflineCache(file: file)
         #endif
         let store = Store(repository: Repository(client: client, cache: cache))

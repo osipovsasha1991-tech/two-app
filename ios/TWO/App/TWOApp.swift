@@ -9,74 +9,121 @@ struct TWOApp: App {
     @State private var suspendTask: Task<Void, Never>?
     @State private var connection = Connectivity()
 
+    #if TWO_STAGING
+    @State private var approved = false
+    #endif
+
     var body: some Scene {
         WindowGroup {
-            Root()
-                .environment(store).environment(navigator)
-                .environment(\.locale, Locale(identifier: "ru_RU"))
-                .tint(Ink.leaf)
-                .preferredColorScheme(.light)
-                .environment(\.colorScheme, .light)
-                .foregroundStyle(Ink.text)
-                .privacySensitive()
-                .overlay {
-                    if scenePhase != .active {
-                        ZStack {
-                            Ink.paper.ignoresSafeArea()
-                            Text("TWO.").editorial(.largeTitle).foregroundStyle(Ink.leaf)
-                        }.accessibilityHidden(true)
-                    }
-                }
-                .task {
-                    Platform.connect(store)
-                    if store.access == .starting { await store.restore() }
-                    connection.start(store)
-                }
-                .onOpenURL { url in
-                    if let link = Incoming.parse(url, environment: store.environment) { store.receive(link) }
-                }
-                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                    if let url = activity.webpageURL, let link = Incoming.parse(url, environment: store.environment) {
-                        store.receive(link)
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
-                    if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {
-                        store.receive(link)
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    Task {
-                        await store.repository.purgePictures()
-                        let bytes = await store.repository.mediaBytes
-                        NativeTrace.record(.memoryWarning, count: bytes)
-                    }
-                }
-                .onChange(of: scenePhase) { old, new in
-                    if new == .background {
-                        let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)
-                        let scope = store.workspace?.scope
-                        navigator.trace(.background)
-                        let prior = suspendTask
-                        suspendTask = Task {
-                            await prior?.value
-                            if let scope { await store.repository.cache.remember(history, scope: scope) }
-                            await store.background()
-                        }
-                    }
-                    if new == .active && old != .active {
-                        navigator.trace(.active)
-                        let pending = suspendTask
-                        Task {
-                            await pending?.value
-                            guard scenePhase == .active, [.ready, .starting, .setup].contains(store.access) else { return }
-                            await store.restore()
-                        }
-                    }
-                }
+            #if TWO_STAGING
+            if approved { content }
+            else { StageEntry(approved: $approved).environment(store).preferredColorScheme(.light) }
+            #else
+            content
+            #endif
         }
     }
+
+    private var content: some View {
+        Root()
+            .environment(store).environment(navigator)
+            .environment(\.locale, Locale(identifier: "ru_RU"))
+            .tint(Ink.leaf)
+            .preferredColorScheme(.light)
+            .environment(\.colorScheme, .light)
+            .foregroundStyle(Ink.text)
+            .privacySensitive()
+            .overlay {
+                if scenePhase != .active {
+                    ZStack {
+                        Ink.paper.ignoresSafeArea()
+                        Text("TWO.").editorial(.largeTitle).foregroundStyle(Ink.leaf)
+                    }.accessibilityHidden(true)
+                }
+            }
+            .task {
+                Platform.connect(store)
+                if store.access == .starting { await store.restore() }
+                connection.start(store)
+            }
+            .onOpenURL { url in
+                if let link = Incoming.parse(url, environment: store.environment) { store.receive(link) }
+            }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL, let link = Incoming.parse(url, environment: store.environment) {
+                    store.receive(link)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
+                if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {
+                    store.receive(link)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                Task {
+                    await store.repository.purgePictures()
+                    let bytes = await store.repository.mediaBytes
+                    NativeTrace.record(.memoryWarning, count: bytes)
+                }
+            }
+            .onChange(of: scenePhase) { old, new in
+                if new == .background {
+                    let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)
+                    let scope = store.workspace?.scope
+                    navigator.trace(.background)
+                    let prior = suspendTask
+                    suspendTask = Task {
+                        await prior?.value
+                        if let scope { await store.repository.cache.remember(history, scope: scope) }
+                        await store.background()
+                    }
+                }
+                if new == .active && old != .active {
+                    navigator.trace(.active)
+                    let pending = suspendTask
+                    Task {
+                        await pending?.value
+                        guard scenePhase == .active, [.ready, .starting, .setup].contains(store.access) else { return }
+                        await store.restore()
+                    }
+                }
+            }
+    }
 }
+
+#if TWO_STAGING
+// This view is compiled out of Mock and Production. No secret Xcode launch arguments.
+private struct StageEntry: View {
+    @Environment(Store.self) private var store
+    @Binding var approved: Bool
+    @State private var name = ""
+    @State private var secret = ""
+    @State private var busy = false
+    @State private var error = false
+    var body: some View {
+        Form {
+            Section("Тестовый стенд") {
+                Text("stage.only-two.ru")
+                Text("Только для согласованного прогона с тестовыми данными.")
+                SecureField("Логин Basic, если нужен", text: $name)
+                SecureField("Пароль Basic, если нужен", text: $secret)
+            }
+            if error { Text("Проверка стенда не пройдена. Проверьте конфигурацию и доступ.") }
+            Button("Проверить стенд") {
+                busy = true
+                Task {
+                    defer { name = ""; secret = ""; busy = false }
+                    do {
+                        guard let gate = store.client.transport as? StageTransport else { throw Failure.blocked }
+                        try await gate.checkBasic(name: name, password: secret)
+                        approved = true
+                    } catch { self.error = true }
+                }
+            }.disabled(busy)
+        }.privacySensitive().disabled(busy)
+    }
+}
+#endif
 
 struct Root: View {
     @Environment(Store.self) var store
