@@ -612,13 +612,18 @@ final class SmokeTests: XCTestCase {
         let ids = [first, second, third]
         let titles = ["Утро у моря", "Горы в дымке", "Тёплый вечер", "Белый парус"]
         requireState(element(app,first).waitForExistence(timeout:8),app,"memory-library")
+        // Fixed sampling windows for ps, never used to satisfy an assertion.
+        func sampleIdle() { Thread.sleep(forTimeInterval: 3) }
         mark("baseline",0)
+        sampleIdle()
         for cycle in 1...30 {
             let slot = cycle <= 10 ? 0 : (cycle - 1) % ids.count
             let key = "memory-\(cycle)"
             mark("open",cycle)
-            tap(app,ids[slot])
-            let raster = element(app,"viewer.raster")
+            let tile = app.buttons[ids[slot]].firstMatch
+            requireState(tile.isHittable,app,key + "-tile")
+            tile.tap()
+            let raster = app.images["viewer.raster"].firstMatch
             let from = app.staticTexts[titles[slot]]
             requireState(from.waitForExistence(timeout:8) && raster.waitForExistence(timeout:8),app,key + "-open")
             // Start the drag inside the image. Confirm the page actually changed.
@@ -626,26 +631,33 @@ final class SmokeTests: XCTestCase {
             let next = app.staticTexts[titles[slot+1]]
             requireState(next.waitForExistence(timeout:8) && raster.waitForExistence(timeout:8),app,key + "-page")
             mark("page",cycle)
+            let original = raster.frame
             raster.pinch(withScale: 1.8, velocity: 2)
-            let zoomed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != nil AND value != %@", "100%"),object:raster)
-            requireState(XCTWaiter.wait(for:[zoomed],timeout:4) == .completed,app,key + "-zoom")
+            // XCUI already synchronizes pinch with idle. Check geometry and the
+            // delegate's percentage instead of racing two AX polls in a predicate.
+            let enlarged = raster.frame
             let scale = Int((raster.value as? String ?? "").replacingOccurrences(of:"%",with:"")) ?? 0
-            requireState(scale > 100,app,key + "-scale")
+            requireState(scale > 100 && original.width > 0 && enlarged.width > original.width &&
+                         enlarged.height > original.height,app,key + "-scale")
+            print("TWO_ZOOM cycle=\(cycle) percent=\(scale)")
             mark("zoom",cycle)
             if [1,15,30].contains(cycle) { capture(key) }
-            tap(app,"photo.close")
+            app.buttons["photo.close"].firstMatch.tap()
             requireState(app.tabBars.buttons["Фото"].waitForExistence(timeout:8) &&
-                         element(app,ids[slot]).isHittable && !raster.exists,app,key + "-close")
+                         tile.isHittable && !raster.exists,app,key + "-close")
             mark("closed",cycle)
+            if [1,10,15,20,30].contains(cycle) { sampleIdle() }
         }
         app.tabBars.buttons["Главная"].tap()
         home(app)
+        sampleIdle()
         mark("home",30)
         app.tabBars.buttons["Мы"].tap()
         tap(app,"profile.settings")
         tap(app,"settings.logout")
         let email = app.textFields["auth.email"]
         requireState(email.waitForExistence(timeout:10),app,"memory-logout")
+        sampleIdle()
         mark("logout",30)
         email.tap()
         email.typeText("guest@example.invalid")
@@ -655,6 +667,7 @@ final class SmokeTests: XCTestCase {
         requireState(element(app,"setup.name").waitForExistence(timeout:10),app,"memory-guest")
         XCTAssertFalse(element(app,first).exists)
         XCTAssertFalse(app.tabBars.firstMatch.exists)
+        sampleIdle()
         mark("guest",30)
     }
 
