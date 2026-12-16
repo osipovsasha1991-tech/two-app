@@ -14,6 +14,18 @@ private actor PairLab: Transport {
     private(set) var sends = 0
     private(set) var puts = 0
     private(set) var cancelled = 0
+    private var delayed:String?
+    private var held:CheckedContinuation<Void,Never>?
+    func holdNext(_ method:String) { delayed = method }
+    func resume() { held?.resume(); held = nil; delayed = nil }
+    func waitForReply() async throws {
+        for _ in 0..<500 {
+            if held != nil { return }
+            try await Task.sleep(nanoseconds:10_000_000)
+        }
+        resume()
+        throw Failure.invalid
+    }
     func loseReply() { lose = true }
     func revoke() { revoked = true }
     func clearBatches() { batches = [] }
@@ -64,6 +76,10 @@ private actor PairLab: Transport {
             sends += 1
             if lose { lose = false; throw URLError(.networkConnectionLost) }
         }
+        if let delayed, method == delayed {
+            self.delayed = nil
+            await withCheckedContinuation { held = $0 }
+        }
         if role == "B" && method == "GET" && answer.type == "application/json" {
             let raw = try JSONDecoder().decode(Fields.self,from:answer.data)
             var page = raw["data"]?.fields ?? [:]
@@ -89,6 +105,55 @@ final class ChatTests:XCTestCase {
         _ = try await client.write(.login,body:Login(email:name+"@example.invalid",password:"test"),as:Acknowledged.self)
         let repo = Repository(client:client,cache:OfflineCache())
         return ChatAPI(repo:repo,scope:try await repo.attach().value.scope)
+    }
+
+    func testTypingOnlyOnInputAndAtMostOncePerThreeSeconds() {
+        var typing = ChatTyping()
+        XCTAssertNil(typing.change(nonempty:false,now:0))
+        XCTAssertEqual(typing.change(nonempty:true,now:1),true)
+        XCTAssertNil(typing.change(nonempty:true,now:3.99))
+        XCTAssertEqual(typing.change(nonempty:true,now:4),true)
+        XCTAssertEqual(typing.change(nonempty:false,now:4.01),false)
+        XCTAssertNil(typing.change(nonempty:false,now:4.1))
+    }
+
+    func testSessionChangeRejectsDelayedHistoryEvenIfTransportIgnoresCancel() async throws {
+        let lab = PairLab()
+        let b = try await client(lab,"B"), id = try await b.current()
+        await lab.holdNext("GET")
+        let delayed = Task { try await b.page(id) }
+        try await lab.waitForReply()
+        await lab.revoke()
+        let next = try await b.repo.attach()
+        XCTAssertNotEqual(next.value.scope,b.scope)
+        await lab.resume()
+        do { _ = try await delayed.value; XCTFail() } catch is CancellationError {}
+        await b.repo.clear()
+        do { _ = try await b.page(id); XCTFail() } catch Failure.unavailable {}
+        let fresh = try await client(lab,"C")
+        do { _ = try await fresh.page(id); XCTFail() } catch Failure.blocked {}
+    }
+
+    @MainActor func testDoubleTapAndCancelDuringUploadPreserveDraft() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        let draft = ChatDraft()
+        draft.text = "Отложить"
+        try draft.add(.init(name:"plan.txt",data:Data("demo".utf8)))
+        await lab.holdNext("PUT")
+        let delayed = Task { try await draft.submit(api,id) }
+        try await lab.waitForReply()
+        do { _ = try await draft.submit(api,id); XCTFail() } catch Failure.busy {}
+        delayed.cancel()
+        await lab.resume()
+        do { _ = try await delayed.value; XCTFail() } catch is CancellationError {}
+        let sent = await lab.sends, cancelled = await lab.cancelled
+        XCTAssertEqual(sent,0); XCTAssertEqual(cancelled,1)
+        XCTAssertEqual(draft.files.count,1); XCTAssertEqual(draft.text,"Отложить")
+        XCTAssertFalse(draft.frozen)
+        _ = try await draft.submit(api,id)
+        let count = await lab.sends
+        XCTAssertEqual(count,1)
     }
 
     func testTextAndRichBoundaries() throws {

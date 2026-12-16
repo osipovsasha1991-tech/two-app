@@ -140,6 +140,7 @@ private struct ChatRoom: View {
     @State private var read:Int64 = 0
     @State private var onScreen = false
     @State private var soundReady = false
+    @State private var typing = ChatTyping()
     private var archive:Bool { history.page?.archived == true }
     private var watching:Bool {
         onScreen && phase == .active && !choosing && !searching && preview == nil && audio == nil && group == nil && editing == nil && !hiding && deleting == nil
@@ -172,13 +173,12 @@ private struct ChatRoom: View {
         .task(id:watching) {
             while watching && !Task.isCancelled {
                 await refresh()
-                do { try await Task.sleep(for:.seconds(issue == nil ? 5 : 30)) } catch { return }
+                do { try await Task.sleep(for:.seconds(issue == nil ? (history.moreForward ? 1 : 5) : 30)) } catch { return }
             }
         }
-        .task(id:draft.text.isEmpty || !watching || archive) {
-            guard watching, !archive, !draft.text.isEmpty else { return }
-            try? await Task.sleep(for:.milliseconds(350))
-            if !Task.isCancelled { try? await api.typing(id,active:true) }
+        .onChange(of:draft.text) { _,value in
+            guard watching, !archive, !store.offline, let active = typing.change(nonempty:!value.isEmpty) else { return }
+            Task { try? await api.typing(id,active:active) }
         }
         .sheet(isPresented:$choosing) {
             CardPicker(api:api,conversation:id,reply:draft.reply) { target in draft.reply = nil; jump = target }
@@ -477,7 +477,7 @@ private struct ChatRoom: View {
     private func stop() {
         if let preview { try? FileManager.default.removeItem(at:preview); self.preview = nil }
         sending?.cancel()
-        if !draft.text.isEmpty && !archive { Task { try? await api.typing(id,active:false) } }
+        if typing.change(nonempty:false) != nil && !archive { Task { try? await api.typing(id,active:false) } }
     }
 
     private func perform(_ action:@escaping @MainActor () async throws -> Void) {

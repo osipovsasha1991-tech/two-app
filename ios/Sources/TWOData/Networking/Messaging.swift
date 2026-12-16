@@ -174,6 +174,22 @@ struct ChatPage: Decodable {
     var muted, hidden, typing, soundAllowed: Bool?
 }
 
+// Match the Web notification cadence. Never transmit the draft or keep the indicator
+// alive on a timer after the person has stopped entering text.
+struct ChatTyping {
+    private var last:TimeInterval?
+    mutating func change(nonempty:Bool, now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool? {
+        if !nonempty {
+            guard last != nil else { return nil }
+            last = nil
+            return false
+        }
+        guard last.map({ now - $0 >= 3 }) ?? true else { return nil }
+        last = now
+        return true
+    }
+}
+
 struct ChatHistory {
     private(set) var rows: [ChatMessage] = []
     private(set) var page: ChatPage?
@@ -190,6 +206,10 @@ struct ChatHistory {
               ChatRules.sequence(value.cursor), ChatRules.sequence(value.revision),
               (Int64(value.cursor) ?? -1) <= (Int64(value.last) ?? -1) else { throw Failure.blocked }
         if older && value.archived != page?.archived { throw ChatFault.resync }
+        if older, let page, (Int64(value.revision) ?? -1) < (Int64(page.revision) ?? 0) {
+            // A delayed page may contain a message hidden or removed by a newer sync.
+            throw ChatFault.resync
+        }
         if older && value.more && (value.messages.first?.number ?? .max) >= (rows.first?.number ?? .max) {
             throw Failure.invalid
         }
