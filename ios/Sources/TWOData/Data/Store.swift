@@ -35,6 +35,10 @@ final class Store {
     let repository: Repository
     var client: Client { repository.client }
     var environment: ServiceEnvironment { client.environment }
+    var chat: ChatAPI? {
+        guard access == .ready, let workspace, workspace.messagingEnabled == true else { return nil }
+        return ChatAPI(repo:repository,scope:workspace.scope)
+    }
     private(set) var access: AccessState = .starting
     private(set) var workspace: Workspace?
     var membership: Membership { workspace?.membership ?? Membership(couple: nil, members: []) }

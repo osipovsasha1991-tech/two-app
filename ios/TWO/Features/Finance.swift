@@ -179,6 +179,7 @@ struct Finance: View {
                     }
                 }
                 if let trip = value.tripId, tripID == nil { NavigationLink("Открыть поездку", value: Destination.trip(trip)) }
+                ChatShare(CardRef(.expense,value.id))
                 Text(name(value.paidBy, ledger) + " · " + Dates.label(value.paidOn))
                 Text([value.category,value.comment].compactMap { $0 }.joined(separator: " · ")).font(.subheadline)
             } else {

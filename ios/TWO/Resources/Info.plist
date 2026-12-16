@@ -19,8 +19,9 @@
         <key>CFBundleURLSchemes</key><array><string>two</string></array>
     </dict></array>
     <key>NSFaceIDUsageDescription</key><string>Подтвердите личность, чтобы открыть ваше пространство TWO.</string>
-    <key>NSCameraUsageDescription</key><string>Снимите фотографию для ваших воспоминаний.</string>
-    <key>NSPhotoLibraryUsageDescription</key><string>Выберите фото для профиля или альбома TWO.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Запишите голосовое сообщение для чата пары.</string>
+	<key>NSCameraUsageDescription</key><string>Снимите фотографию для ваших воспоминаний.</string>
+    <key>NSPhotoLibraryUsageDescription</key><string>Выберите фото или видео для чата, профиля или альбома TWO.</string>
     <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>Добавьте выбранное событие в календарь iPhone.</string>
     <key>UIApplicationSceneManifest</key>
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>

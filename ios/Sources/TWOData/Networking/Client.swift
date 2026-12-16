@@ -44,7 +44,7 @@ enum Failure: Error, Equatable, LocalizedError {
     }
 }
 
-enum Method: String { case get = "GET", post = "POST", patch = "PATCH", delete = "DELETE" }
+enum Method: String { case get = "GET", post = "POST", patch = "PATCH", delete = "DELETE", put = "PUT" }
 
 enum Resource: String, CaseIterable {
     case me = "auth/me", check = "auth/check-email", login = "auth/login", register = "auth/register"
@@ -223,6 +223,7 @@ actor Client {
     let vault: any SessionVault
     private var epoch = UUID()
     private var mutations = Set<String>()
+    private var chatRetry = Date.distantPast
 
     init(environment: ServiceEnvironment, transport: any Transport, vault: any SessionVault) {
         self.environment = environment
@@ -291,7 +292,7 @@ actor Client {
     }
 
     func raw(_ path: String, method: Method = .get, query: [String: String] = [:],
-             body: Data? = nil, type: String? = nil) async throws -> Reply {
+             body: Data? = nil, type: String? = nil, chatAccount: String? = nil) async throws -> Reply {
         let version = epoch
         let resource = Resource(rawValue: String(path.dropFirst(5)))
         if environment != .mock && path == Resource.deletion.path { throw Failure.unavailable }
@@ -300,14 +301,37 @@ actor Client {
         let item = try await session()
         if resource?.anonymous != true && item == nil { throw Failure.unauthorized }
         guard version == epoch else { throw CancellationError() }
-        let request = try Self.request(origin: environment, path: path, query: query, method: method,
+        var request = try Self.request(origin: environment, path: path, query: query, method: method,
                                        body: body, type: type, credentials: item)
-        let reply = try await send(request, retry: method == .get)
+        if path.hasPrefix("/api/messaging/") {
+            guard let account = chatAccount, !account.isEmpty, account.utf8.count <= 64,
+                  account.range(of:"^[A-Za-z0-9-]+$",options:.regularExpression) != nil else { throw Failure.blocked }
+            guard Date() >= chatRetry else { throw Failure.rateLimit }
+            request.setValue(account,forHTTPHeaderField:"X-Two-Account")
+            if method == .put { request.setValue(String(body?.count ?? 0),forHTTPHeaderField:"Content-Length") }
+        }
+        let reply = try await send(request, retry: method == .get && chatAccount == nil)
         guard try await vault.read() == item, version == epoch else { throw CancellationError() }
         if resource == .profile && method == .patch {
             NativeTrace.record(.profileResponse, count: reply.status)
         }
         if reply.basic { throw Failure.input("Стенд требует отдельного доступа.") }
+        if chatAccount != nil {
+            if reply.status == 429 { chatRetry = Date().addingTimeInterval(60) }
+            if reply.status == 302 { throw Failure.blocked }
+            if reply.status == 409 || reply.status == 404 {
+                let reason = (try? JSONDecoder().decode(Fields.self,from:reply.data))?["data"]?.fields["error"]?.text
+                switch reason {
+                case "disabled": throw Failure.unavailable
+                case "resync_required": throw ChatFault.resync
+                case "archived": throw ChatFault.archived
+                case "quota": throw Failure.input("Недостаточно места для вложений.")
+                case "pin_limit": throw Failure.input("Открепите одно из десяти сообщений.")
+                case "upload_incomplete": throw Failure.input("Не все файлы загружены. Добавьте их заново.")
+                default: break
+                }
+            }
+        }
         if reply.status == 302 && method == .get { return reply }
         guard (200..<300).contains(reply.status) else {
             if resource == .login {

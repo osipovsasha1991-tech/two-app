@@ -104,6 +104,14 @@ actor Repository {
         }
     }
 
+    func messageRequest(_ scope:Scope, path:String, method:Method, query:[String:String], body:Data?, type:String?) async throws -> Reply {
+        guard workspace?.scope == scope, workspace?.messagingEnabled == true else { throw Failure.unavailable }
+        let current = revision
+        let result = try await client.raw("/api/messaging/" + path,method:method,query:query,body:body,type:type,chatAccount:scope.user)
+        guard workspace?.scope == scope, workspace?.messagingEnabled == true, current == revision else { throw CancellationError() }
+        return result
+    }
+
     func products(_ list: NamedList) async throws -> EntryList {
         var items = [Entry](), seen = Set<String>()
         let start = revision

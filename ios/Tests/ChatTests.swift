@@ -1,0 +1,334 @@
+import XCTest
+@testable import TWOData
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Three independent vaults, two spaces. Only the fixture owner sends in A/B exchange tests.
+private actor PairLab: Transport {
+    let mock = MockServer(populated:true,chat:true,longChat:true)
+    private var sessions = [String:String]()
+    private var lose = false
+    private var revoked = false
+    private(set) var batches = [Int]()
+    private(set) var sends = 0
+    private(set) var puts = 0
+    private(set) var cancelled = 0
+    func loseReply() { lose = true }
+    func revoke() { revoked = true }
+    func clearBatches() { batches = [] }
+    func cancel() {}
+    func execute(_ request:URLRequest) async throws -> Reply {
+        let path = request.url?.path ?? ""
+        let fields = (try? JSONDecoder().decode(Fields.self,from:request.httpBody ?? Data())) ?? [:]
+        let method = request.httpMethod
+        if path == Resource.login.path {
+            let response = try await mock.execute(request)
+            guard let cookie = response.cookie?.components(separatedBy:";").first,
+                  let name = fields["email"]?.text.first else { throw Failure.invalid }
+            sessions[cookie] = String(name)
+            return response
+        }
+        guard let role = sessions[request.value(forHTTPHeaderField:"Cookie") ?? ""] else { throw Failure.unauthorized }
+        func response(_ fields:Fields) throws -> Reply {
+            Reply(status:200,data:try JSONEncoder().encode(fields))
+        }
+        let other = role == "C" || (revoked && role == "B")
+        if path == Resource.me.path {
+            return try response(["user":.object(["id":.s(role),"email":.s(role+"@example.invalid")]),"messagingEnabled":.flag(true)])
+        }
+        if path == Resource.mine.path {
+            let ids = other ? ["C","D"] : ["A","B"]
+            return try response(["members":.list(ids.map { .object(["user_id":.s($0),"role":"member"]) }),
+                                 "couple":.object(["id":other ? "other" : "pair","name":"Демо","role":"member"])])
+        }
+        if other { return Reply(status:403,data:Data()) }
+        guard path.hasPrefix("/api/messaging/") else { return try await mock.execute(request) }
+        guard request.value(forHTTPHeaderField:"X-Two-Account") == role,
+              request.value(forHTTPHeaderField:"Origin") == ServiceEnvironment.mock.origin else { throw Failure.blocked }
+        if path.hasSuffix("/cards") {
+            XCTAssertEqual(method,"POST")
+            if let refs = fields["refs"] { batches.append(refs.items.count) }
+        }
+        if path.hasSuffix("/search") { XCTAssertEqual(method,"POST"); XCTAssertNotNil(fields["query"]); XCTAssertNil(request.url?.query) }
+        if path.contains("/files/") && method == "PUT" {
+            XCTAssertEqual(request.value(forHTTPHeaderField:"Content-Type"),"application/octet-stream")
+            XCTAssertEqual(request.value(forHTTPHeaderField:"Content-Length"),String(request.httpBody?.count ?? 0))
+            puts += 1
+        }
+        if path.hasSuffix("/cancel") { cancelled += 1 }
+        var copy = request
+        copy.setValue("me",forHTTPHeaderField:"X-Two-Account")
+        let answer = try await mock.execute(copy)
+        if path.hasSuffix("/messages") && method == "POST" {
+            sends += 1
+            if lose { lose = false; throw URLError(.networkConnectionLost) }
+        }
+        if role == "B" && method == "GET" && answer.type == "application/json" {
+            let raw = try JSONDecoder().decode(Fields.self,from:answer.data)
+            var page = raw["data"]?.fields ?? [:]
+            for key in ["messages","changes","pins"] {
+                guard let list = page[key]?.items else { continue }
+                page[key] = .list(list.map {
+                    var item = $0.fields
+                    item["mine"] = .flag(item["mine"] == .flag(false))
+                    item["clientMessageId"] = nil
+                    return .object(item)
+                })
+            }
+            return try response(["version":.number(1),"data":.object(page)])
+        }
+        return answer
+    }
+}
+
+final class ChatTests:XCTestCase {
+    private func uuid() -> String { UUID().uuidString.lowercased() }
+    private func client(_ lab:PairLab,_ name:String = "A") async throws -> ChatAPI {
+        let client = Client(environment:.mock,transport:lab,vault:MemoryVault())
+        _ = try await client.write(.login,body:Login(email:name+"@example.invalid",password:"test"),as:Acknowledged.self)
+        let repo = Repository(client:client,cache:OfflineCache())
+        return ChatAPI(repo:repo,scope:try await repo.attach().value.scope)
+    }
+
+    func testTextAndRichBoundaries() throws {
+        for unit in ["а","😀"] {
+            let max = String(repeating:unit,count:8000)
+            XCTAssertTrue(ChatRules.valid(max))
+            XCTAssertFalse(ChatRules.valid(max+unit))
+        }
+        XCTAssertFalse(ChatRules.valid(String(repeating:"👩‍💻",count:2667)))
+        XCTAssertFalse(ChatRules.valid("\0")); XCTAssertFalse(ChatRules.valid("  "))
+        XCTAssertTrue(ChatRules.valid("",files:true))
+        XCTAssertFalse(ChatRules.valid(String(repeating:"😀",count:8000),card:CardRef(.note,uuid())))
+        let m = ChatRules.mib
+        try ChatRules.check([8*m],duration:600)
+        try ChatRules.check([8*m,8*m,8*m,8*m],used:480*m)
+        try ChatRules.check(Array(repeating:1,count:10))
+        XCTAssertThrowsError(try ChatRules.check([8*m+1]))
+        XCTAssertThrowsError(try ChatRules.check([8*m,8*m,8*m,8*m,1]))
+        XCTAssertThrowsError(try ChatRules.check([1],used:512*m))
+        XCTAssertThrowsError(try ChatRules.check([1],duration:600.01))
+        XCTAssertThrowsError(try ChatRules.check(Array(repeating:1,count:11)))
+        for ext in ChatRules.types.keys { XCTAssertNotNil(try ChatRules.mime("Пример."+ext)) }
+        for file in ["../bad.txt","bad.html","bad.exe","bad.pdf/1.txt"] { XCTAssertThrowsError(try ChatRules.mime(file)) }
+        XCTAssertThrowsError(try Outgoing(clientID:uuid(),text:"x",files:[uuid()],card:CardRef(.goal,uuid())).body())
+    }
+
+    func testUnknownAndIncomplete() throws {
+        var row:Fields = ["id":"x","seq":"2","mine":.flag(false),"version":.number(1),"createdAt":"day",
+                          "text":"private","files":.list([]),"card":.object(["v":.number(1),"type":"future","id":.s(uuid())])]
+        func decode() throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self,from:JSONEncoder().encode(row))
+        }
+        XCTAssertTrue(try decode().unknown)
+        XCTAssertEqual(try decode().text,"")
+        row["card"] = nil; row["files"] = nil
+        XCTAssertTrue(try decode().unknown)
+        row["deleted"] = .flag(true)
+        XCTAssertEqual(try decode().text,"")
+        row["seq"] = nil
+        XCTAssertThrowsError(try decode())
+        let bad = LiveCard(ref:CardRef(.link,uuid()),title:"",info:"",url:"javascript:alert(1)",image:"https://example.invalid/")
+        XCTAssertNil(bad.external); XCTAssertNil(bad.preview)
+        XCTAssertFalse(CardRef(.task,uuid(),anchor:"2026-01-01").valid)
+    }
+
+    func testHistoryAndActions() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        var history = ChatHistory()
+        let page = try await api.page(id)
+        try history.apply(page)
+        while history.hasOlder {
+            let seq = try XCTUnwrap(history.rows.first?.seq)
+            try history.apply(try await api.page(id,before:seq),older:true)
+        }
+        XCTAssertEqual(history.rows.map(\.number),(1...85).map(Int64.init))
+        let peer = history.rows[0], mine = history.rows[1]
+        do { try await api.action(id,peer,"edit",value:"test"); XCTFail() } catch Failure.blocked {}
+        do { try await api.action(id,peer,"delete"); XCTFail() } catch Failure.blocked {}
+        try await api.action(id,mine,"edit",value:"Изменено")
+        try await api.action(id,peer,"reaction",value:"💚")
+        for item in history.rows.prefix(10) { try await api.action(id,item,"pin") }
+        do { try await api.action(id,history.rows[10],"pin"); XCTFail() } catch Failure.input {}
+        let delta = try await api.page(id,after:page)
+        try history.apply(delta); try history.apply(delta)
+        XCTAssertEqual(history.rows.count,85)
+        XCTAssertEqual(history.pins.count,10)
+        XCTAssertEqual(history.rows[0].reactions.first?.symbol,"💚")
+        XCTAssertEqual(history.rows[1].text,"Изменено")
+        try await api.action(id,peer,"reaction")
+        try await api.action(id,peer,"unpin")
+        try await api.action(id,history.rows[1],"delete")
+        let message = try await api.send(id,Outgoing(clientID:uuid(),text:"Вместе",reply:peer.id))
+        XCTAssertEqual(message.quote?.id,peer.id)
+        try await api.action(id,peer,"hide")
+        try history.apply(try await api.page(id,after:delta))
+        XCTAssertNil(history.rows.last?.quote)
+        XCTAssertEqual(history.pins.count,8)
+        XCTAssertTrue(history.rows[0].reactions.isEmpty)
+        XCTAssertTrue(history.rows[1].deleted)
+        var cursor:String?, matches = [ChatMessage]()
+        repeat {
+            let result = try await api.search(id,query:"выходные",before:cursor)
+            cursor = result.before; matches += result.items
+        } while cursor != nil
+        XCTAssertEqual(Set(matches.map(\.id)).count,83)
+        try await api.acknowledge(id,through:message.seq,read:false)
+        try await api.acknowledge(id,through:message.seq,read:true)
+        let unread = try await api.unread()
+        XCTAssertEqual(unread,0)
+        try await api.typing(id,active:true)
+        try await api.settings(id,archived:false,mute:true,hours:8)
+        await lab.mock.archiveChat()
+        let list = try await api.list()
+        XCTAssertNil(list.target(id:id,hint:nil))
+        do { _ = try await api.send(id,Outgoing(clientID:uuid(),text:"x")); XCTFail() } catch ChatFault.archived {}
+        try await api.settings(id,archived:true,mute:false)
+        let hidden = try await api.list()
+        XCTAssertTrue(hidden.items.isEmpty)
+    }
+
+    @MainActor func testAmbiguousSendReconcilesAndFileOrder() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        let draft = ChatDraft()
+        draft.text = "Прогулка"
+        let files = ["Маршрут.txt","Речь.m4a","Парк.jpg","План.pdf","Клип.mp4"]
+        for name in files { try draft.add(ChatAttachment(name:name,data:Data(name.utf8))) }
+        await lab.loseReply()
+        do { _ = try await draft.submit(api,id); XCTFail() } catch Failure.offline {}
+        XCTAssertTrue(draft.frozen)
+        let confirmed = try await draft.submit(api,id)
+        XCTAssertFalse(draft.frozen)
+        XCTAssertEqual(confirmed.files.map(\.name),files)
+        for file in confirmed.files {
+            let value = try await api.download(id,file)
+            XCTAssertEqual(value,Data(file.name.utf8))
+        }
+        let puts = await lab.puts, sends = await lab.sends
+        XCTAssertEqual(puts,files.count)
+        XCTAssertEqual(sends,1)
+        let key = try await api.upload(id,client:uuid(),name:"Тест.txt",bytes:Data([1]))
+        try await api.cancel(id,key)
+        let cancelled = await lab.cancelled
+        XCTAssertEqual(cancelled,1)
+    }
+
+    func testSharedListTwoSessionsAndForeignAccount() async throws {
+        let lab = PairLab()
+        let a = try await client(lab), b = try await client(lab,"B"), c = try await client(lab,"C")
+        let id = try await a.current()
+        XCTAssertNotEqual(a.scope,b.scope); XCTAssertEqual(a.scope.pair,b.scope.pair); XCTAssertNotEqual(a.scope.pair,c.scope.pair)
+        let lists:NamedLists = try await b.repo.get(.shopping)
+        let list = try XCTUnwrap(lists.lists.first { $0.id == MockConversation.listID })
+        let ref = CardRef(.shopping,list.id)
+        let sent = try await a.send(id,Outgoing(clientID:uuid(),text:"",card:ref))
+        let received = try await b.page(id)
+        XCTAssertEqual(received.messages.last?.id,sent.id)
+        XCTAssertEqual(received.messages.last?.mine,false)
+        XCTAssertNil(received.messages.last?.clientMessageId)
+        for (writer,reader,n) in [(b,a,1),(a,b,0)] {
+            let entries = try await writer.repo.products(list)
+            let product = try XCTUnwrap(entries.entries.first { $0.title == "Хлеб" })
+            try await writer.repo.change(.entries,.patch,fields:ProductDraft(product).payload(list:list,toggle:true))
+            let progress = try await reader.resolve(id,[ref])
+            XCTAssertEqual(progress[ref]?.info,"Куплено \(n) из 3")
+            let home:NamedLists = try await reader.repo.get(.shopping)
+            XCTAssertEqual(home.lists.first { $0.id == list.id }?.purchasedCount,n)
+        }
+        let rows = try await a.repo.products(list).entries
+        async let left:Void = a.repo.change(.entries,.patch,fields:ProductDraft(rows[0]).payload(list:list,toggle:true))
+        async let right:Void = b.repo.change(.entries,.patch,fields:ProductDraft(rows[1]).payload(list:list,toggle:true))
+        _ = try await (left,right)
+        let progress = try await a.resolve(id,[ref])
+        XCTAssertEqual(progress[ref]?.info,"Куплено 2 из 3")
+        do { _ = try await c.page(id); XCTFail() } catch Failure.blocked {}
+        await lab.revoke()
+        do { _ = try await b.resolve(id,[ref]); XCTFail() } catch Failure.blocked {}
+        let next = try await b.repo.attach()
+        XCTAssertNotEqual(next.value.scope,b.scope)
+        do { _ = try await b.page(id); XCTFail() } catch Failure.unavailable {}
+    }
+
+    @MainActor func testEveryCardBothEntrypointsAndRevocation() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        for kind in CardKind.allCases {
+            let key:String
+            switch kind {
+            case .shopping:key = Resource.shopping.rawValue
+            case .event:key = "events"
+            case .wish:key = "items"
+            case .photo:key = "photos"
+            case .album:key = "albums"
+            case .trip:key = "trips"
+            case .expense:key = "expense"
+            default:key = "entries"
+            }
+            let original = "2026-12-16T19:00:00.000Z"
+            let ref = CardRef(kind,uuid(),anchor:kind == .event ? original : nil)
+            var row:Fields = ["id":.s(ref.id),"title":"Каникулы","kind":"collection",
+                              "collectionCategory":.s(kind == .collection ? "custom" : kind.rawValue),
+                              "visibility":(kind == .photo || kind == .album) ? "shared" : "partner",
+                              "startsAt":"2026-12-17T19:00:00.000Z","seriesOccurrenceStart":.s(original),
+                              "url":.s(kind == .photo ? "/api/couples/photos/"+ref.id : "https://example.invalid/")]
+            var hidden = row
+            hidden["visibility"] = "private"; hidden["id"] = .s(uuid())
+            await lab.mock.fixture(key,rows:[row,hidden])
+            let options = try await api.pick(id,category:kind,query:"Каникулы")
+            XCTAssertEqual(options.first?.ref,ref)
+            if [.event,.photo,.wish,.album].contains(kind) { XCTAssertEqual(options.count,1) }
+            let chosen = try XCTUnwrap(options.first)
+            let draft = ChatDraft()
+            draft.text = "Когда?"
+            let a = try await draft.submit(api,id,card:ref)
+            let b = try await draft.submit(api,id,card:chosen.ref)
+            XCTAssertNotEqual(a.id,b.id); XCTAssertEqual(b.card,ref)
+            let encoded = try Outgoing(clientID:uuid(),text:"Когда?",card:ref).body()
+            XCTAssertEqual(encoded["card"],.object(ref.fields))
+            XCTAssertNil(encoded["url"]); XCTAssertNil(encoded["title"])
+            row["title"] = "После правки"
+            await lab.mock.fixture(key,rows:[row])
+            let after = try await api.resolve(id,[ref,ref])
+            XCTAssertEqual(after.count,1); XCTAssertEqual(after[ref]?.title,"После правки")
+            let target = try XCTUnwrap(after[ref]?.target)
+            var stack:[Destination] = [.chats(id,nil),target]
+            if kind == .event { XCTAssertEqual(target,.sharedEvent(ref.id,"2026-12-17T19:00:00.000Z",original)) }
+            if kind == .task {
+                try await api.complete(id,task:ref)
+                let updated = try await api.resolve(id,[ref]); XCTAssertEqual(updated[ref]?.done,true)
+            }
+            if kind == .photo { XCTAssertNotNil(after[ref]?.preview) }
+            if kind == .link || kind == .place { XCTAssertNotNil(after[ref]?.external) }
+            _ = stack.popLast()
+            XCTAssertEqual(stack.last,.chats(id,nil))
+            var history = ChatHistory()
+            try history.apply(try await api.page(id))
+            while history.moreForward { try history.apply(try await api.page(id,after:history.page)) }
+            XCTAssertEqual(history.rows.suffix(2).map(\.id),[a.id,b.id])
+            await lab.mock.fixture(key,rows:[])
+            let gone = try await api.resolve(id,[ref])
+            XCTAssertNil(gone[ref])
+            do { _ = try await draft.submit(api,id,card:ref); XCTFail() } catch Failure.missing {}
+        }
+    }
+
+    func testCardBatches() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        let refs = (0..<41).map { _ in CardRef(.note,uuid()) }
+        await lab.mock.fixture("entries",rows:refs.dropLast().map { ["id":.s($0.id),"title":"Заметка","kind":"note"] })
+        for (n,expected) in [(0,[Int]()),(1,[1]),(40,[40]),(41,[40,1])] {
+            await lab.clearBatches()
+            let group = Array(refs.prefix(n))
+            let result = try await api.resolve(id,group+group)
+            let archived = try await api.resolve(id,group,archived:true)
+            XCTAssertTrue(archived.isEmpty)
+            let counts = await lab.batches
+            XCTAssertEqual(counts,expected)
+            XCTAssertEqual(result.count,min(40,n))
+        }
+    }
+}

@@ -143,6 +143,7 @@ struct TripDetail: View {
             if let trip = data.trips.first(where: { $0.id == id }) {
                 Page {
                     TripCover(trip: trip)
+                    ChatShare(CardRef(.trip,trip.id))
                     if let notes = trip.description, !notes.isEmpty { Text(notes).font(.body) }
                     HStack {
                         if let album = trip.albumId {

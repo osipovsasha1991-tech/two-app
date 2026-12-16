@@ -7,6 +7,7 @@ import FoundationNetworking
 // In-memory fixture backend. It has no reference to HTTPS, a shared cookie store or a real account.
 actor MockServer: Transport {
     private var offline: Bool
+    var chatFixture: MockConversation?
     private var solo = false
     private var paired: Bool
     private var signedIn = false
@@ -21,6 +22,10 @@ actor MockServer: Transport {
     }
 
     private var tables: [String: [Fields]] = [:]
+    #if SWIFT_PACKAGE
+    func fixture(_ key:String,rows:[Fields]) { tables[key] = rows }
+    func archiveChat() { chatFixture?.archived = true }
+    #endif
     private var images: [String: MediaFile] = [:]
     private var demoImage: Data?
     private var profile: Fields = ["id":"me", "displayName":"Анна", "city":"Казань",
@@ -37,7 +42,8 @@ actor MockServer: Transport {
     private let event = "0b4b12b1-e0f3-490c-ac72-739198c24a34"
 
     init(offline: Bool = false, paired: Bool = true, image: Data? = nil, slowHome: Bool = false,
-         postcards: [Data] = [], populated: Bool = false, owner: Bool = true) {
+         postcards: [Data] = [], populated: Bool = false, owner: Bool = true, chat: Bool = false, longChat: Bool = false) {
+        if chat { chatFixture = MockConversation(long:longChat) }
         self.slowHome = slowHome
         self.offline = offline
         self.paired = paired
@@ -128,6 +134,15 @@ actor MockServer: Transport {
                              "visibility":"partner", "isMine":.flag(false), "status":"want"]]
         tables["preferences"] = [["id":"choice", "categoryKey":"other", "categoryLabel":"Люблю", "answer":"Полевые цветы",
                                    "visibility":"partner", "isMine":.flag(false)]]
+        if chat {
+            let id = MockConversation.listID
+            tables[Resource.shopping.rawValue,default:[]].append(["id":.s(id),"name":"Для дома"])
+            for index in 0..<3 {
+                tables["entries",default:[]].append(["id":.s(UUID().uuidString.lowercased()),"title":.s(["Хлеб","Молоко","Яблоки"][index]),
+                    "kind":"collection","collectionCategory":"shopping","shoppingListId":.s(id),"shoppingListName":"Для дома",
+                    "details":.object(["shoppingListId":.s(id),"currency":"RUB","purchased":.flag(false)])])
+            }
+        }
         tables["notifications"] = [["id":"news","kind":"event","title":"Сегодня вечером","body":"Ужин на набережной",
                                      "calendar_event_id":.s(event), "target_date":.s(Dates.day(Date()))]]
     }
@@ -157,7 +172,7 @@ actor MockServer: Transport {
                                .object(["user_id":"partner", "display_name":"Миша", "role":owner ? "member" : "owner"])]
         if !paired && r.rawValue.hasPrefix("couples/") && r != .mine { return try answer([:], 403) }
         switch r {
-        case .me: return try answer(["user":.object(["id":"me","email":"anna@example.invalid","display_name":"Анна"])])
+        case .me: return try answer(["messagingEnabled":.flag(chatFixture != nil),"messengerPush":.flag(chatFixture != nil),"user":.object(["id":"me","email":"anna@example.invalid","display_name":"Анна"])])
         case .mine: return try answer(["couple":paired ? .object(couple) : .null, "members":.list(paired ? Array(people.prefix(solo ? 1 : 2)) : [])])
         case .profile: return try answer(["profile":.object(profile)])
         case .invite: return try answer(["active":.flag(invited)])
@@ -337,6 +352,11 @@ actor MockServer: Transport {
             if let file = images[params["itemId"] ?? url.lastPathComponent] { return Reply(status: 200, data: file.bytes, type: file.type) }
             if let demoImage { return Reply(status: 200, data: demoImage, type: "image/jpeg") }
             return try answer([:], 404)
+        }
+        if path.hasPrefix("/api/messaging/") {
+            guard signedIn && paired && !isolatedGuest && !solo, let chatFixture,
+                  request.value(forHTTPHeaderField:"X-Two-Account") == "me" else { return try answer([:],403) }
+            return try chatFixture.answer(request,params:params,fields:body,tables:&tables)
         }
         guard let r = Resource(rawValue: String(path.dropFirst(5))) else { return try answer([:], 404) }
         if r == .check { return try answer(["accountExists":.flag(body["email"] == "anna@example.invalid")]) }

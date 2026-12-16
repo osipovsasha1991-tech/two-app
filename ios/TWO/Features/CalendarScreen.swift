@@ -6,6 +6,7 @@ private struct CalendarPage {
 }
 
 struct CalendarScreen: View {
+    var focus: (id:String, date:String, anchor:String?)?
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
     @State private var editing: Event?
@@ -15,6 +16,43 @@ struct CalendarScreen: View {
     @State private var showEditor = false
 
     var body: some View {
+        Group {
+            if let focus, let date = Dates.parse(focus.date) {
+                Loaded(fetch: {
+                    try await store.repository.get(.events,query:[
+                        "from":Dates.instant(date.addingTimeInterval(-1)),
+                        "to":Dates.instant(date.addingTimeInterval(1))],as:EventList.self)
+                }) { result in
+                    Page {
+                        if let event = result.events.first(where:{
+                            $0.id == focus.id && $0.visibility == "partner" &&
+                            (focus.anchor == nil || $0.anchor == focus.anchor)
+                        }) { eventCard(event) }
+                        else { Text("Объект больше недоступен") }
+                    }
+                }
+            } else { calendar }
+        }
+        .navigationTitle("Планы").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
+                .accessibilityIdentifier("event.new").disabled(store.offline)
+        }
+        .onChange(of: nav.newEvent, initial: true) { _, value in
+            if value { nav.newEvent = false; editing = nil; showEditor = true }
+        }
+        .sheet(isPresented: $showEditor) { EventEditor(event: nil, day: nav.date) }
+        .sheet(item: $editing) { EventEditor(event: $0, day: $0.start ?? nav.date) }
+        .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
+        .sheet(item: $exporting) { EventSheet(event: $0) }
+        .sheet(item: $clearing) { event in
+            deletionSheet(event)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var calendar: some View {
         @Bindable var router = nav
         Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: {
             do { return CalendarPage(data:try await store.repository.events(month:nav.date), unavailable:false) }
@@ -58,23 +96,6 @@ struct CalendarScreen: View {
                 }
             }
         }
-        .navigationTitle("Планы").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
-                .accessibilityIdentifier("event.new").disabled(store.offline)
-        }
-        .onChange(of: nav.newEvent, initial: true) { _, value in
-            if value { nav.newEvent = false; editing = nil; showEditor = true }
-        }
-        .sheet(isPresented: $showEditor) { EventEditor(event: nil, day: nav.date) }
-        .sheet(item: $editing) { EventEditor(event: $0, day: nav.date) }
-        .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
-        .sheet(item: $exporting) { EventSheet(event: $0) }
-        .sheet(item: $clearing) { event in
-            deletionSheet(event)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
     }
 
     private func deletionSheet(_ event: Event) -> some View {
@@ -117,6 +138,10 @@ struct CalendarScreen: View {
                 PrivacyBadge(personal: event.visibility == "private")
             }
             Text(event.title).editorial()
+            if event.automatic != true && event.visibility == "partner" {
+                let recurring = event.recurrence.map { $0.frequency != "none" } ?? false
+                ChatShare(CardRef(.event,event.id,anchor:recurring ? event.anchor : nil))
+            }
             if let rule = event.recurrence, rule.frequency != "none" {
                 Text(rule.label).font(.subheadline)
                 Label(event.hasOccurrenceOverride == true ? "Изменённый повтор" : "Повторяется", systemImage: "repeat")

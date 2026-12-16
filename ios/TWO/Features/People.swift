@@ -376,7 +376,7 @@ struct Wishes: View {
                         Toggle("Сначала новые",isOn:$filters.newest)
                     }.card()
                 }
-                let items = filters.apply(allowed, mine:mine).filter { focused == nil || $0.id == focused }
+                let items = focused.map { id in response.0.items.filter { $0.id == id && $0.visibility == "partner" } } ?? filters.apply(allowed, mine:mine)
                 if focused != nil || filters != WishFilter() {
                     if items.isEmpty { Text(focused == nil ? "Ничего не найдено" : "Желание недоступно или удалено") }
                     Button("Показать весь список") { filters = WishFilter(); focused = nil }.buttonStyle(SoftButton())
@@ -398,6 +398,7 @@ struct Wishes: View {
 
     private func wish(_ item: Wish, planned: Bool) -> some View {
         VStack(alignment: .leading,spacing: 12) {
+            if item.visibility == "partner" { ChatShare(CardRef(.wish,item.id)) }
             if let path = item.imageUrl { Picture(path:path).frame(height: 190).clipShape(RoundedRectangle(cornerRadius: 16)) }
             Row(icon: item.visibility == "private" ? "lock" : "gift", title: item.title, detail: item.description ?? "")
             Text([item.category == "other" ? "Разное" : item.category, item.priority == 1 ? "Очень хочу" : item.priority == 2 ? "Хочу" : "Было бы приятно"].joined(separator:" · ")).font(.subheadline).foregroundStyle(Ink.detail)

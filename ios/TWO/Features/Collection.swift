@@ -156,7 +156,7 @@ struct EntryLookup: View {
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.entries,query:["kind":"collection"],as:EntryList.self) }) { result in
             if let module = result.entries.first(where: { $0.id == id })?.module {
-                Entries(module:module)
+                Entries(module:module,focus:id)
             } else {
                 ContentUnavailableView("Запись недоступна",systemImage:"doc.text.magnifyingglass",
                     description:Text(result.entries.count >= 200 ? "Запись может быть за пределами последних 200." : "Проверьте доступ и актуальность ссылки."))
@@ -168,6 +168,7 @@ struct EntryLookup: View {
 
 struct Entries: View {
     let module: Module
+    var focus: String?
     var shoppingList: NamedList?
     var refresh = 0
     @Environment(Store.self) private var store
@@ -190,10 +191,14 @@ struct Entries: View {
             if let shoppingList { return try await store.repository.products(shoppingList) }
             var query = ["kind": module.kind]
             if module.kind == "collection" { query["category"] = module.category }
-            return try await store.repository.get(.entries, query: query, as: EntryList.self)
+            let items = try await store.repository.get(.entries, query: query, as: EntryList.self)
+            if let focus, module == .goal, !items.entries.contains(where:{ $0.id == focus }) {
+                return try await store.repository.get(.entries,query:["kind":"collection","category":"goal"],as:EntryList.self)
+            }
+            return items
         }) { response in
             let matched = response.entries.filter {
-                $0.matches(search, favoritesOnly: favorites)
+                (focus == nil || $0.id == focus) && $0.matches(search, favoritesOnly: favorites)
                 && (listID.isEmpty || $0.taskListId == listID || $0.shoppingListId == listID)
             }
             let filtered = filter.apply(matched, today: Dates.day(Date()))
@@ -214,6 +219,7 @@ struct Entries: View {
                         }.accessibilityIdentifier("lists.manage")
                     }
                     if let shoppingList {
+                        ChatShare(CardRef(.shopping,shoppingList.id))
                         if response.entries.contains(where:{ $0.finished }) {
                             DeleteButton(title:"Очистить купленное") {
                                 try await store.change(.entries,.patch,["action":"clear-shopping-completed","shoppingListId":.s(shoppingList.id)])
@@ -225,7 +231,8 @@ struct Entries: View {
                     controls(response.entries)
                     summary(filtered)
                     if filtered.isEmpty {
-                        if filter.active || favorites || !search.isEmpty || !listID.isEmpty {
+                        if focus != nil { Text("Запись недоступна или находится за пределами выборки.") }
+                        else if filter.active || favorites || !search.isEmpty || !listID.isEmpty {
                             EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { reset() }
                         } else {
                             EmptyPanel(icon: module.symbol, title: module.invitation.0, message: module.invitation.1,
@@ -409,6 +416,7 @@ struct Entries: View {
                                details["dueDate"]?.text, details["method"]?.text, details["quantity"]?.text,
                                details["unit"]?.text, details["price"]?.text, cost]
         return VStack(alignment: .leading, spacing: 12) {
+            if let kind = CardKind.entry(item.module ?? module) { ChatShare(CardRef(kind,item.id)) }
             if let shoppingList {
                 HStack(spacing:8) {
                     Button {

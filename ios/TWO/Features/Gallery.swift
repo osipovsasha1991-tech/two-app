@@ -126,6 +126,7 @@ struct Gallery: View {
             else if let error { RetryView(message: error) { await reload() } }
             else {
                 if byMonth { DatePicker("Месяц снимков", selection: $month, displayedComponents: .date) }
+                if let album, album.visibility == "shared" { ChatShare(CardRef(.album,album.id)) }
                 if missing { Issue(message: "Снимок недоступен или удалён.") }
                 if requested != nil && cursor != nil && !loading {
                     Text("Снимка нет на загруженных страницах. Продолжите поиск кнопкой «Показать ещё».").font(.subheadline)
@@ -517,6 +518,7 @@ struct PhotoViewer: View {
                 if let photo {
                     Text(photo.caption).font(.headline).padding(.horizontal)
                     PrivacyBadge(personal: photo.visibility == "private")
+                    if photo.visibility == "shared" { ChatShare(CardRef(.photo,photo.id)) }
                     Text(Dates.label(photo.takenAt ?? photo.createdAt)).font(.subheadline)
                     if let problem { Text(problem) }
                     HStack(spacing: 16) {

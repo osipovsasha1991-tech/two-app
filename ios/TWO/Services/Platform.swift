@@ -15,7 +15,7 @@ enum Platform {
         }
         let backend = MockServer(offline: args.contains("--offline"), paired: !args.contains("--setup"), image: artwork(0, large: large),
                                  slowHome: args.contains("--slow-home"), postcards: cards,
-                                 populated: args.contains("--rich"))
+                                 populated: args.contains("--rich"), chat:args.contains("--chat"), longChat:args.contains("--long-chat"))
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
         #else

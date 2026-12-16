@@ -105,7 +105,12 @@ struct SpaceTabs: View {
         case .module(.shopping): ShoppingLists()
         case .shoppingList(let id): ShoppingLists(selected:id)
         case .expense(let id): Finance(tripID:nil,focus:id)
-        case .chats: ContentUnavailableView("Чаты недоступны",systemImage:"bubble.left")
+        case .chats(let id,let hint):
+            if let api = store.chat { Messenger(api:api,requested:id,hint:hint) }
+            else { ContentUnavailableView("Чаты недоступны",systemImage:"bubble.left") }
+        case .sharedEvent(let id,let date,let anchor): CalendarScreen(focus:(id,date,anchor))
+        case .sharedPhoto(let id): SharedPhoto(id:id)
+        case .sharedEntry(let module,let id): Entries(module:module,focus:id)
         case .inbox: Inbox()
         case .settings: SettingsScreen()
         case .privacy: PrivacyPage()

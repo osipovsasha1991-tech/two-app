@@ -46,6 +46,9 @@ struct Home: View {
                 Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.forest)
                     .accessibilityAddTraits(.isHeader)
             }
+            ToolbarItem(placement: .topBarLeading) {
+                if let api = store.chat { ChatEntry(api:api) }
+            }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
                     Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)

@@ -103,6 +103,7 @@ enum Module: String, CaseIterable, Identifiable, Codable {
 }
 
 enum Destination: Hashable, Codable {
+    case sharedEntry(Module,String), sharedPhoto(String), sharedEvent(String,String,String?)
     case shoppingList(String), expense(String), chats(String?,String?)
     case inbox, settings, privacy, preferences, wishes, wish(String), lookup(String), dates, pair, gallery(String), module(Module), trip(String), finance(String?)
 }
