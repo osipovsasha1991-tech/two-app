@@ -1,9 +1,9 @@
 import nodemailer from "nodemailer";
-import { assertStagingSmtpConfig } from "@/lib/staging-config-core.mjs";
+import { assertStagingSmtpConfig, isStagingEnvironment } from "@/lib/staging-config-core.mjs";
 import { createMailSender } from "@/lib/staging-mail-core.mjs";
 import { assertLocalIntegrationAppConfig } from "@/lib/local-integration-config-core.mjs";
 
-const staging = process.env.TWO_DEPLOYMENT_ENV === "staging";
+const staging = isStagingEnvironment(process.env);
 const localIntegration = process.env.TWO_DEPLOYMENT_ENV === "local-integration";
 if (localIntegration) assertLocalIntegrationAppConfig(process.env);
 const host = staging ? process.env.STAGING_SMTP_HOST : process.env.SMTP_HOST;

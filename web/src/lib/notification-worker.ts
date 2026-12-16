@@ -181,6 +181,7 @@ function localPushOptions() {
 }
 
 async function dispatchPush(subscription: PushSubscriptionRecord, payload: string, deliveryKey: string, vapidDetails: { subject: string; publicKey: string; privateKey: string }) {
+  if (process.env.TWO_DEPLOYMENT_ENV === "staging") throw new Error("Push transport disabled in staging.");
   if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") {
     const immediate=deliveryKey.startsWith("chat:")||deliveryKey.startsWith("test:");
     try {

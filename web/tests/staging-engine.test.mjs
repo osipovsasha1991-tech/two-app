@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import * as pushCore from "../src/lib/notification-push-core.mjs";
 import {
   assertAllowedStagingObjectKey,
   assertStagingApplicationConfig,
@@ -44,7 +46,7 @@ function appConfig() {
     STAGING_S3_BUCKET: "two-test-integration",
     STAGING_S3_ACCESS_KEY_ID: "test-key",
     STAGING_S3_SECRET_ACCESS_KEY: "test-secret",
-    STAGING_SMTP_HOST: "sandbox.smtp.example.invalid",
+    STAGING_SMTP_HOST: "sandbox.smtp.mailtrap.io",
     STAGING_SMTP_PORT: "465",
     STAGING_SMTP_USER: "two-stage@example.invalid",
     STAGING_SMTP_PASSWORD: "test-smtp-secret",
@@ -99,11 +101,21 @@ test("staging app fails closed on production origin, generic production S3/SMTP 
   assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_S3_BUCKET_SCOPE_CONFIRM: "I_CONFIRMED_NO_READ_WRITE_ON_OTHER_BUCKETS" }), /one-time staging operator/iu);
 });
 
-test("staging Web Push configuration is optional but must be complete when enabled", () => {
+test("staging cannot fall back to generic services with missing marker, CA mode or credentials", () => {
+  const env = appConfig();
+  for (const key of ["TWO_DEPLOYMENT_ENV", "STAGING_DB_SSL", "STAGING_S3_ACCESS_KEY_ID", "STAGING_S3_SECRET_ACCESS_KEY",
+    "STAGING_SMTP_HOST", "STAGING_SMTP_PASSWORD", "STAGING_SMTP_ALLOWED_RECIPIENTS"]) {
+    assert.throws(() => assertStagingApplicationConfig({ ...env, [key]: undefined }));
+  }
+  assert.throws(() => assertStagingApplicationConfig({ ...env, TWO_DEPLOYMENT_ENV: "production" }), /marker/u);
+  assert.equal(assertStagingApplicationConfig({ TWO_DEPLOYMENT_ENV: "local-integration" }), true);
+});
+
+test("staging rejects Web Push and blocks both worker modes and transport even with full configuration", async () => {
   const env = appConfig();
   assert.equal(assertStagingApplicationConfig(env), true);
   const partial = { ...env, WEB_PUSH_VAPID_PUBLIC_KEY: Buffer.alloc(65, 1).toString("base64url") };
-  assert.throws(() => assertStagingApplicationConfig(partial), /Web Push staging configuration must include all/u);
+  assert.throws(() => assertStagingApplicationConfig(partial), /Web Push must remain disabled/u);
   const complete = {
     ...env,
     WEB_PUSH_VAPID_PUBLIC_KEY: Buffer.alloc(65, 1).toString("base64url"),
@@ -112,8 +124,39 @@ test("staging Web Push configuration is optional but must be complete when enabl
     NOTIFICATION_WORKER_SECRET: "a-worker-secret-with-at-least-thirty-two-bytes",
     NOTIFICATION_SUBSCRIPTION_SECRET: Buffer.alloc(32, 3).toString("base64url"),
   };
-  assert.equal(assertStagingApplicationConfig(complete), true);
-  assert.throws(() => assertStagingApplicationConfig({ ...complete, WEB_PUSH_CONTACT: undefined }), /all VAPID/u);
+  assert.throws(() => assertStagingApplicationConfig(complete), /Web Push must remain disabled/u);
+  assert.throws(() => assertStagingApplicationConfig({ ...env, TWO_MESSENGER_PUSH_ENABLED: "1" }), /Web Push/u);
+  assert.equal(pushCore.isValidVapidConfig(complete), false);
+  assert.equal(pushCore.isValidVapidConfig({ ...complete, TWO_DEPLOYMENT_ENV: "local-integration" }), true);
+
+  const ts = (await import("typescript")).default;
+  const source = await readFile(new URL("../src/lib/notification-worker.ts", import.meta.url), "utf8");
+  const js = ts.transpileModule(source + "\nexport { dispatchPush };", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const worker = {};
+  let sends = 0, claims = 0;
+  const modules = {
+    "web-push": { async sendNotification() { sends++; return { statusCode: 201 }; } },
+    "@/lib/notification-push-core.mjs": pushCore,
+    "@/lib/messaging/push": { messengerPushEnabled: () => true },
+    "@/lib/db": { db: { connect() { claims++; throw Error("Unexpected claim"); } } },
+  };
+  runInNewContext(js, {
+    exports: worker, Buffer, process: { env: complete }, require: (id) => modules[id] ?? {},
+  });
+  for (const fast of [true, false]) {
+    await assert.rejects(worker.runNotificationWorker(new Date(), fast), /not configured/u);
+  }
+  const subscription = { endpoint: "https://push.example.invalid" };
+  for (const key of ["chat:1", "test:1", "reminder:1"]) {
+    await assert.rejects(worker.dispatchPush(subscription, "test", key, {}), /disabled in staging/u);
+  }
+  assert.equal(claims, 0);
+  assert.equal(sends, 0);
+  complete.TWO_DEPLOYMENT_ENV = "test";
+  await worker.dispatchPush(subscription, "test", "reminder:1", {});
+  assert.equal(sends, 1);
 });
 
 test("staging SMTP allowlist normalizes addresses and prevents delivery to outsiders", async () => {
@@ -127,23 +170,21 @@ test("staging SMTP allowlist normalizes addresses and prevents delivery to outsi
   assert.throws(() => parseStagingEmailAllowlist("[]"), /non-empty/u);
 });
 
-test("staging SMTP wildcard permits valid recipients only with Mailtrap Sandbox", async () => {
-  const env = { ...appConfig(), STAGING_SMTP_HOST: "sandbox.smtp.mailtrap.io", STAGING_SMTP_ALLOWED_RECIPIENTS: '["*"]' };
-  assert.equal(assertStagingApplicationConfig(env), true);
-  const recipients = parseStagingEmailAllowlist(env.STAGING_SMTP_ALLOWED_RECIPIENTS);
-  assert.equal(recipients.has("*"), true);
-  assert.equal(isStagingRecipientAllowed("Any.User+stage@example.com", recipients), true);
-  assert.equal(isStagingRecipientAllowed("not-an-email", recipients), false);
-
-  const sent = [];
-  const send = createMailSender({ sender: "stage@example.invalid", staging: true, recipients, transporter: { async sendMail(mail) { sent.push(mail); } } });
-  await send({ to: "any.user@example.com", subject: "test", html: "hello" });
-  await assert.rejects(send({ to: "not-an-email", subject: "test", html: "hello" }), /not allowlisted/u);
-  assert.equal(sent.length, 1);
-
-  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_HOST: "smtp.example.com" }), /only with sandbox\.smtp\.mailtrap\.io/u);
-  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_SANDBOX: undefined }), /sandbox configuration/u);
-  assert.throws(() => parseStagingEmailAllowlist('["*","tester@example.invalid"]'), /only allowlist entry/u);
+test("Mailtrap staging rejects wildcards, non-test domains and extra recipients before transport", async () => {
+  const env = appConfig();
+  assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_HOST: "smtp.example.com" }), /sandbox configuration/u);
+  for (const list of [["*"], ["*", "tester@example.invalid"], ["tester@external.ru"], ["a,b@example.com"],
+    ["a@example.invalid", "a@example.invalid"], ["Test@example.invalid"], ["a@example.invalid.evil.org"]]) {
+    assert.throws(() => assertStagingApplicationConfig({ ...env, STAGING_SMTP_ALLOWED_RECIPIENTS: JSON.stringify(list) }));
+  }
+  const recipients = new Set(["*", "tester@external.ru"]);
+  assert.equal(isStagingRecipientAllowed("tester@example.invalid", recipients), false);
+  let sends = 0;
+  const send = createMailSender({ sender: "stage@example.invalid", staging: true, recipients, transporter: { async sendMail() { sends++; } } });
+  for (const to of ["tester@external.ru", "tester@example.invalid", "a,b@example.com"]) {
+    await assert.rejects(send({ to, subject: "test", html: "hello" }), /not allowlisted/u);
+  }
+  assert.equal(sends, 0);
 });
 
 test("staging access gate accepts only exact Basic credentials and protects crawler metadata", () => {

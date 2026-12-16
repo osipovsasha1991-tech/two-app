@@ -2,7 +2,8 @@ import type { PoolClient } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 
 export function messengerPushEnabled() {
-  return process.env.TWO_MESSAGING_ENABLED === "1" && process.env.TWO_MESSENGER_PUSH_ENABLED === "1";
+  return process.env.TWO_DEPLOYMENT_ENV !== "staging" &&
+    process.env.TWO_MESSAGING_ENABLED === "1" && process.env.TWO_MESSENGER_PUSH_ENABLED === "1";
 }
 
 export function chatHint(id:string) {

@@ -8,7 +8,7 @@ import { wrapTransactionClient } from "@/lib/db-client-core.mjs";
 import { assertStagingApplicationConfig } from "@/lib/staging-config-core.mjs";
 import { assertLocalIntegrationAppConfig, LOCAL_INTEGRATION_PG_CA_FILE } from "@/lib/local-integration-config-core.mjs";
 
-if (process.env.TWO_DEPLOYMENT_ENV === "staging") assertStagingApplicationConfig(process.env);
+assertStagingApplicationConfig(process.env);
 const localIntegration = process.env.TWO_DEPLOYMENT_ENV === "local-integration";
 if (localIntegration) assertLocalIntegrationAppConfig(process.env);
 

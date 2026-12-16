@@ -94,12 +94,15 @@ test("both flags required, default off never touches queue, recipient resolved i
    await enqueueChatPush(client,"msg");
    if(!enabled)assert.equal(calls.length,0);
   }
+  process.env.TWO_DEPLOYMENT_ENV="staging";
+  assert.equal(messengerPushEnabled(),false);
+  await enqueueChatPush(client,"msg");
   assert.equal(calls.length,4);
   assert.deepEqual(calls[2][1],["other","chat:msg","message"]);
   assert.match(calls[2][0],/ON CONFLICT DO NOTHING/);
   assert.match(calls[3][0],/notification_worker','0'/);
  } finally {
-  for(const key of ["TWO_MESSAGING_ENABLED","TWO_MESSENGER_PUSH_ENABLED"]){
+  for(const key of ["TWO_MESSAGING_ENABLED","TWO_MESSENGER_PUSH_ENABLED","TWO_DEPLOYMENT_ENV"]){
    if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];
   }
  }

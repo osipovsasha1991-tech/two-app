@@ -119,6 +119,7 @@ export function decryptPushSubscription({ ciphertext, iv, tag }, secretValue, op
 }
 
 export function isValidVapidConfig(env) {
+  if (env?.TWO_DEPLOYMENT_ENV === "staging") return false;
   const publicKey = fromBase64Url(env?.WEB_PUSH_VAPID_PUBLIC_KEY);
   const privateKey = fromBase64Url(env?.WEB_PUSH_VAPID_PRIVATE_KEY);
   const contact = env?.WEB_PUSH_CONTACT;

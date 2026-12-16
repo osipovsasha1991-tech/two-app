@@ -10,7 +10,7 @@ import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import sharp from "sharp";
 import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
-import { assertAllowedStagingObjectKey, assertStagingS3Config } from "@/lib/staging-config-core.mjs";
+import { assertAllowedStagingObjectKey, assertStagingS3Config, isStagingEnvironment } from "@/lib/staging-config-core.mjs";
 import { assertLocalIntegrationAppConfig, LOCAL_INTEGRATION_S3 } from "@/lib/local-integration-config-core.mjs";
 
 export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
@@ -31,7 +31,7 @@ export interface ObjectStorageAdapter {
 }
 
 export function getObjectStorageConfig(env: NodeJS.ProcessEnv = process.env) {
-  const staging = env.TWO_DEPLOYMENT_ENV === "staging";
+  const staging = isStagingEnvironment(env);
   const localIntegration = env.TWO_DEPLOYMENT_ENV === "local-integration";
   if (localIntegration) assertLocalIntegrationAppConfig(env);
   const stageConfig = staging ? assertStagingS3Config(env) : null;
