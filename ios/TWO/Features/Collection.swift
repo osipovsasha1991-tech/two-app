@@ -168,6 +168,8 @@ struct EntryLookup: View {
 
 struct Entries: View {
     let module: Module
+    var shoppingList: NamedList?
+    var refresh = 0
     @Environment(Store.self) private var store
     @Environment(Navigator.self) private var nav
     @State private var search = ""
@@ -184,7 +186,8 @@ struct Entries: View {
     private var resource: Resource { module == .shopping ? .shopping : .tasks }
 
     var body: some View {
-        Loaded(fetch: {
+        Loaded(refreshToken:refresh,fetch: {
+            if let shoppingList { return try await store.repository.products(shoppingList) }
             var query = ["kind": module.kind]
             if module.kind == "collection" { query["category"] = module.category }
             return try await store.repository.get(.entries, query: query, as: EntryList.self)
@@ -199,7 +202,7 @@ struct Entries: View {
                     if [.place, .recipe].contains(module) && !response.entries.isEmpty {
                         Toggle("Только избранное", isOn: $favorites).tint(Ink.forest)
                     }
-                    if [.shopping, .task].contains(module) {
+                    if module == .task {
                         Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { names in
                             Picker("Список", selection: $listID) {
                                 Text("Все списки").tag("")
@@ -209,14 +212,16 @@ struct Entries: View {
                         Button { lists = true } label: {
                             Label("Управление списками", systemImage: "list.bullet").minimumTapTarget()
                         }.accessibilityIdentifier("lists.manage")
-                        if module == .shopping && !listID.isEmpty {
-                            DeleteButton(title: "Очистить купленное") {
-                                try await store.change(.entries, .patch, ["action":"clear-shopping-completed", "shoppingListId":.s(listID)])
+                    }
+                    if let shoppingList {
+                        if response.entries.contains(where:{ $0.finished }) {
+                            DeleteButton(title:"Очистить купленное") {
+                                try await store.change(.entries,.patch,["action":"clear-shopping-completed","shoppingListId":.s(shoppingList.id)])
                             }
                         }
                     }
                     if module == .habit { DatePicker("Отметки", selection: $date, in: ...Date(), displayedComponents: .date) }
-                    if response.entries.count >= 200 { Text("Показаны данные по первым 200 записям.").font(.footnote) }
+                    if shoppingList == nil && response.entries.count >= 200 { Text("Показаны данные по первым 200 записям.").font(.footnote) }
                     controls(response.entries)
                     summary(filtered)
                     if filtered.isEmpty {
@@ -249,10 +254,16 @@ struct Entries: View {
                 }
             }
         }
-        .navigationTitle(module.title).searchable(text: $search, prompt: "Поиск")
+        .navigationTitle(shoppingList?.name ?? module.title).searchable(text: $search, prompt: "Поиск")
         .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.offline).accessibilityIdentifier("entry.new") }
-        .sheet(isPresented: $adding) { EntryEditor(module: module, entry: nil, selected: listID) }
-        .sheet(item: $editing) { EntryEditor(module: module, entry: $0) }
+        .sheet(isPresented:$adding) {
+            if let shoppingList { ProductEditor(list:shoppingList,item:nil) }
+            else { EntryEditor(module:module,entry:nil,selected:listID) }
+        }
+        .sheet(item:$editing) { item in
+            if let shoppingList { ProductEditor(list:shoppingList,item:item) }
+            else { EntryEditor(module:module,entry:item) }
+        }
         .sheet(item: $schedule) { ScheduleEntry(item: $0) }
         .sheet(item: $illustrate) { PhotoUploader(album: nil, entryID: $0.id) }
         .sheet(item: $transfer) { Transfer(item: $0) }
@@ -364,16 +375,7 @@ struct Entries: View {
     }
 
     @ViewBuilder private func metadata(_ item: Entry) -> some View {
-        if module == .shopping {
-            Button(item.finished ? "Вернуть в список" : "Куплено", systemImage: item.finished ? "arrow.uturn.left" : "checkmark") {
-                var fields = item.details ?? [:]
-                fields["purchased"] = .flag(!item.finished)
-                let payload: Fields = ["id":.s(item.id),"title":.s(item.title),"kind":"collection","collectionCategory":"shopping",
-                    "description":.s(item.description ?? ""),"url":.s(item.url ?? ""),"startsAt":.optional(item.startsAt),
-                    "details":.object(fields),"completed":.flag(!item.finished)]
-                Task { await store.perform { try await store.change(.entries,.patch,payload) } }
-            }.buttonStyle(SoftButton()).disabled(store.offline).accessibilityIdentifier("shopping.toggle." + item.id)
-        }
+
         if module == .task || module == .legacyGoal {
             Text(person(item.field("assignee","both")) + " · " + item.priority + " приоритет").font(.subheadline)
             if item.late(Dates.day(Date())) { Label("Срок прошёл", systemImage:"clock.badge.exclamationmark") }
@@ -407,9 +409,31 @@ struct Entries: View {
                                details["dueDate"]?.text, details["method"]?.text, details["quantity"]?.text,
                                details["unit"]?.text, details["price"]?.text, cost]
         return VStack(alignment: .leading, spacing: 12) {
-            Button { editing = item } label: {
-                Row(icon: !item.finished ? module.symbol : "checkmark.circle.fill", title: item.title,
-                    detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            if let shoppingList {
+                HStack(spacing:8) {
+                    Button {
+                        Task { await store.perform {
+                            try await store.change(.entries,.patch,ProductDraft(item).payload(list:shoppingList,toggle:true))
+                        } }
+                    } label: {
+                        Image(systemName:item.finished ? "arrow.uturn.left.circle.fill" : "circle")
+                            .font(.title2).foregroundStyle(Ink.leaf).frame(width:44,height:44)
+                    }.accessibilityLabel(item.finished ? "Вернуть" : "Куплено").accessibilityValue(item.title)
+                        .disabled(store.offline || store.busy).accessibilityIdentifier("shopping.toggle." + item.id)
+                    Button { editing = item } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(item.title).font(.headline).strikethrough(item.finished)
+                            Text([ProductDraft.quantity(item),item.field("price").isEmpty ? "" : item.field("price") + " " + item.field("currency","RUB"),
+                                  Dates.label(item.field("purchaseDate")),item.field("store")].filter { !$0.isEmpty }.joined(separator:" · "))
+                                .font(.subheadline).foregroundStyle(Ink.detail)
+                        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                    }.accessibilityIdentifier("product.edit." + item.id)
+                }
+            } else {
+                Button { editing = item } label: {
+                    Row(icon: !item.finished ? module.symbol : "checkmark.circle.fill", title: item.title,
+                        detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                }
             }
             metadata(item)
             if module == .note, details["pinned"] == .flag(true) {
@@ -483,7 +507,7 @@ struct Entries: View {
                 }
                 Menu("Действия") {
                     Button("Изменить") { editing = item }
-                    if module.kind == "collection" && filter.order.isEmpty && filter.group.isEmpty {
+                    if module != .shopping && module.kind == "collection" && filter.order.isEmpty && filter.group.isEmpty {
                         Button("Выше") { patch(item, "move", ["direction": "up"]) }
                         Button("Ниже") { patch(item, "move", ["direction": "down"]) }
                     }
@@ -625,13 +649,13 @@ struct NamedPicker: View {
     }
 }
 
-private struct ListManager: View {
+struct ListManager: View {
     let resource: Resource
     @Environment(Store.self) private var store
     @State private var id = ""
     @State private var name = ""
     var body: some View {
-        Editor(title: "Списки", valid: !name.isEmpty, save: {
+        Editor(title: "Списки", valid: !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && name.utf16.count <= 100, save: {
             try await store.change(resource, id.isEmpty ? .post : .patch, ["id":.optional(id), "name":.s(name)])
         }) {
             TextField(id.isEmpty ? "Новый список" : "Новое название", text: $name).accessibilityIdentifier("lists.name")
@@ -639,6 +663,7 @@ private struct ListManager: View {
                 ForEach(data.lists) { list in
                     Button(list.name, systemImage: "pencil") { id = list.id; name = list.name }
                     DeleteButton(title: "Удалить список «\(list.name)»") {
+                        guard (list.itemCount ?? 0) == 0 else { throw Failure.input("Сначала переместите или удалите товары.") }
                         try await store.remove(resource, id: list.id)
                         id = ""; name = ""
                     }
@@ -735,12 +760,7 @@ struct EntryEditor: View {
             d.text("prepMinutes","Минуты").keyboardType(.numberPad)
             d.check("favorite","Любимый рецепт")
             d.choice("status","Статус",[("want","Попробуем"),("made","Готовили")])
-        case .shopping:
-            d.text("quantity","Количество")
-            d.text("unit","Единица")
-            d.text("price","Цена за позицию").keyboardType(.decimalPad)
-            d.text("currency","Валюта","RUB")
-            d.text("productCategory","Раздел","Продукты")
+        case .shopping: EmptyView()
         case .place:
             d.text("placeCategory","Тип места","Другое")
             d.text("address","Адрес")

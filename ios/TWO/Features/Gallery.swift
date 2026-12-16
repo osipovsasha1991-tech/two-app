@@ -279,6 +279,18 @@ struct Gallery: View {
             var seen = Set(more ? photos.map(\.id) : [])
             let photosBefore = photos.count
             var next = more ? photos : []
+            if !more, let id = requested, UUID(uuidString:id) != nil,
+               !page.photos.contains(where:{ $0.id == id }) {
+                do {
+                    let direct = try await store.repository.photo(id:id)
+                    guard version == request, !Task.isCancelled else { return }
+                    if albumID.map({ direct.albumIds?.contains($0) == true }) ?? true {
+                        next.append(direct); seen.insert(id)
+                    }
+                } catch Failure.missing {
+                    // Older hosts can ignore photoId. Continue with the opaque cursor.
+                }
+            }
             var traversed = Set<String>()
             while true {
                 try Task.checkCancellation()

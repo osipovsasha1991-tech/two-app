@@ -1,5 +1,10 @@
 import SwiftUI
 
+private struct CalendarPage {
+    var data: ReadResult<EventList>?
+    var unavailable: Bool
+}
+
 struct CalendarScreen: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
@@ -11,15 +16,25 @@ struct CalendarScreen: View {
 
     var body: some View {
         @Bindable var router = nav
-        Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: { try await store.repository.events(month: nav.date) }) { result in
-            let month = MonthIndex(day: nav.date, items: result.value.events)
+        Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: {
+            do { return CalendarPage(data:try await store.repository.events(month:nav.date), unavailable:false) }
+            catch Failure.offline { return CalendarPage(data:nil, unavailable:true) }
+        }) { result in
+            let month = MonthIndex(day: nav.date, items: result.data?.value.events ?? [])
             ScrollViewReader { reader in
                 Page {
-                    CachedLabel(saved: result.saved)
+                    CachedLabel(saved: result.data?.saved)
                     MonthPicker(day: $router.date, month: month)
                     Text(Dates.label(Dates.day(nav.date))).editorial(.title3)
                     let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
-                    if events.isEmpty {
+                    if let mark = CivilDay.mark(Dates.day(nav.date)) {
+                        Label(mark.label,systemImage:mark.kind == .working ? "briefcase" : "calendar")
+                            .foregroundStyle(mark.kind == .working ? Ink.forest : Ink.danger)
+                            .accessibilityIdentifier("calendar.civil")
+                    }
+                    if result.unavailable {
+                        Button("События недоступны · Повторить") { Task { await store.restore() } }.buttonStyle(SoftButton())
+                    } else if events.isEmpty {
                         EmptyPanel(icon: "calendar", title: "Свободный день",
                                    message: "Выберите другую дату или запланируйте время вдвоём.",
                                    button: store.offline ? nil : "Добавить событие") { showEditor = true }
@@ -30,7 +45,7 @@ struct CalendarScreen: View {
                         .accessibilityIdentifier("calendar.end")
                 }
                 .onChange(of: nav.eventID, initial: true) { _, value in
-                    guard let value else { return }
+                    guard let value, !result.unavailable else { return }
                     let day = Dates.calendar().startOfDay(for: nav.date)
                     guard let event = month.events[day]?.first(where: { $0.id == value }) ?? month.ordered.first(where: { $0.id == value }) else {
                         nav.eventID = nil
@@ -225,11 +240,20 @@ private struct MonthPicker: View {
         let selected = c.isDate(day, inSameDayAs: date)
         let today = c.isDateInToday(date)
         let count = month.events[date]?.count ?? 0
+        let mark = CivilDay.mark(Dates.day(date))
+        let color = mark?.kind == .working ? Ink.forest : mark == nil ? Ink.text : Ink.danger
         return Button { day = date } label: {
             Text(String(c.component(.day, from: date))).font(.body.weight(selected || today ? .semibold : .regular))
-                .foregroundStyle(selected ? .white : Ink.text)
+                .foregroundStyle(selected ? .white : color)
                 .frame(width: 40, height: 40)
                 .background(selected ? Ink.forest : Color.clear, in: Circle())
+                .overlay {
+                    if mark?.kind == .transfer {
+                        Circle().strokeBorder(selected ? .white : Ink.danger,style:StrokeStyle(lineWidth:1.5,dash:[3,3]))
+                    } else if mark?.kind == .working {
+                        Circle().strokeBorder(Ink.forest,lineWidth:1.5)
+                    }
+                }
                 .overlay(Circle().strokeBorder(today ? Ink.accent : .clear, lineWidth: 2))
                 .overlay(alignment: .bottom) {
                     if count > 0 { Circle().fill(selected ? .white : Ink.forest).frame(width: 5, height: 5).padding(.bottom, 4) }
@@ -237,7 +261,8 @@ private struct MonthPicker: View {
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(Text(date, format: .dateTime.day().month(.wide).year()))
-        .accessibilityValue((today ? "Сегодня. " : "") + "Событий · \(count)")
+        .accessibilityIdentifier("calendar.day." + Dates.day(date))
+        .accessibilityValue((today ? "Сегодня. " : "") + (mark.map { $0.label + ". " } ?? "") + "Событий · \(count)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

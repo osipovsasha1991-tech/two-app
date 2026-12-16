@@ -25,7 +25,7 @@ struct Home: View {
                     }
                     Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                 }
-                hero(result.value)
+                TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
                 if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
                     NavigationLink(value: Destination.gallery("")) {
                         Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
@@ -33,6 +33,7 @@ struct Home: View {
                 }
                 quickActions
                 agenda(result.value)
+                if !store.offline { ShoppingLists(home:true) }
                 extras(result.value)
                 if result.value.errors?.isEmpty == false {
                     Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
@@ -67,12 +68,12 @@ struct Home: View {
 
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 62
 
-    private func hero(_ data: Summary) -> some View {
+    private func hero(_ data: Summary,now: Date) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Spacer(minLength: 78)
             Text(data.daysFromRelationshipStart == true ? "ВАША ИСТОРИЯ" : "ОБЩИЙ МИР")
                 .font(.caption.weight(.medium)).tracking(1.8).foregroundStyle(Ink.champagne)
-            if let count = data.daysTogether {
+            if let count = data.count(at:now) {
                 Text(String(count)).font(.system(size: counterSize, weight: .medium, design: .serif))
                     .minimumScaleFactor(0.65).lineLimit(1)
                     .foregroundStyle(Ink.champagne).monospacedDigit()
@@ -103,10 +104,7 @@ struct Home: View {
         }.clipShape(RoundedRectangle(cornerRadius: 28))
     }
 
-    static func days(_ n: Int) -> String {
-        if (11...14).contains(n % 100) { return "дней" }
-        switch n % 10 { case 1: return "день"; case 2...4: return "дня"; default: return "дней" }
-    }
+    static func days(_ n: Int) -> String { CivilDay.noun(n) }
 
     private var quickActions: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96))], spacing: 12) {
@@ -133,7 +131,8 @@ struct Home: View {
                 ForEach(Array(events.prefix(4).enumerated()), id: \.offset) { _, event in
                     Button {
                         nav.go(SpaceRoute(tab: .calendar, eventDate: event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, eventID: event.id))
-                    } label: { Row(icon: "calendar", title: event.title, detail: Dates.label(event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, time: event.allDay != true)) }
+                    } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:Date())).card().contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
                 }
             } else if data.nextEvents != nil { Text("Время для новых планов").editorial() }
             if let trip = data.nextTrip, let id = trip.tripId {

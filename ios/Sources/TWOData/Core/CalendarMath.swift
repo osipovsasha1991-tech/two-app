@@ -128,3 +128,62 @@ struct MonthIndex {
         events = result
     }
 }
+
+enum CivilDay {
+    enum Kind: String { case holiday, transfer, working }
+    struct Mark: Equatable { let kind: Kind; let label: String }
+    static let holidays = [
+        "01-01":"Новогодние каникулы","01-02":"Новогодние каникулы","01-03":"Новогодние каникулы",
+        "01-04":"Новогодние каникулы","01-05":"Новогодние каникулы","01-06":"Новогодние каникулы",
+        "01-07":"Рождество Христово","01-08":"Новогодние каникулы","02-23":"День защитника Отечества",
+        "03-08":"Международный женский день","05-01":"Праздник Весны и Труда","05-09":"День Победы",
+        "06-12":"День России","11-04":"День народного единства"
+    ]
+    static let transfers = ["2026-01-09":"03.01","2026-03-09":"08.03","2026-05-11":"09.05","2026-12-31":"04.01",
+        "2027-02-22":"20.02","2027-05-03":"01.05","2027-05-10":"09.05","2027-06-14":"12.06",
+        "2027-11-05":"02.01","2027-12-31":"03.01"]
+    static func mark(_ key: String) -> Mark? {
+        guard key.count == 10, key.hasPrefix("2026-") || key.hasPrefix("2027-") else { return nil }
+        if let name = holidays[String(key.suffix(5))] { return Mark(kind:.holiday,label:name) }
+        if let from = transfers[key] { return Mark(kind:.transfer,label:"Перенесённый выходной с " + from) }
+        if key == "2027-02-20" { return Mark(kind:.working,label:"Рабочая суббота · выходной перенесён на 22.02") }
+        return nil
+    }
+    static func noun(_ n: Int) -> String {
+        if (11...14).contains(n % 100) { return "дней" }
+        switch n % 10 { case 1:return "день"; case 2...4:return "дня"; default:return "дней" }
+    }
+    static func number(_ n: Int, from key: String, zone: TimeZone = .current) -> Date? {
+        guard n > 0, let day = Dates.parse(key,zone:zone) else { return nil }
+        return Dates.calendar(zone).date(byAdding:.day,value:n-1,to:day)
+    }
+    static func relative(_ date: Date, now: Date, zone: TimeZone = .current) -> String? {
+        let c = Dates.calendar(zone)
+        switch c.dateComponents([.day],from:c.startOfDay(for:now),to:c.startOfDay(for:date)).day {
+        case 0: return "Сегодня"
+        case 1: return "Завтра"
+        default: return nil
+        }
+    }
+}
+
+extension Summary {
+    func count(at now: Date) -> Int? {
+        guard daysFromRelationshipStart == true, let start = Dates.parse(relationshipStartDate) else {
+            if daysFromRelationshipStart == false, let created = Dates.parse(couple?.created_at) {
+                return Dates.days(from:created,through:now)
+            }
+            return daysTogether
+        }
+        return Dates.days(from:start,through:now)
+    }
+}
+
+extension Summary.Moment {
+    func label(at now: Date) -> String {
+        let key = allDay == true ? String(startsAt.prefix(10)) : startsAt
+        let date = Dates.label(key, time:allDay != true)
+        let relative = Dates.parse(key).flatMap { CivilDay.relative($0,now:now) }
+        return [date,relative].compactMap { $0 }.joined(separator:" · ")
+    }
+}

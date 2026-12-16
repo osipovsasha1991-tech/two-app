@@ -46,7 +46,7 @@ struct Login: Encodable { let email, password: String }
 struct Registration: Encodable { let email, password, displayName, next: String }
 struct Acknowledged: Decodable { let success: Bool?; let message: String? }
 struct AccountCheck: Decodable { let accountExists: Bool }
-struct SessionReply: Codable { let user: User }
+struct SessionReply: Codable { let user: User; var messagingEnabled, messengerPush: Bool? }
 struct User: Codable, Identifiable {
     let id, email: String
     let display_name, avatar_url: String?
@@ -85,6 +85,7 @@ struct Summary: Codable {
         let id, title, startsAt: String
         let tripId, category, calendarEventId: String?
         let daysUntil: Int?
+        var relativeDate: String?
         let allDay: Bool?
     }
     struct TaskItem: Codable, Identifiable { let id, title: String; let dueDate, category, assignee, currency: String?; let priority, price: Value? }
@@ -233,7 +234,62 @@ struct RecipeIngredient: Identifiable {
 }
 
 struct NamedLists: Decodable { let lists: [NamedList] }
-struct NamedList: Decodable, Identifiable { let id, name: String }
+struct NamedList: Decodable, Identifiable {
+    let id, name: String
+    var itemCount, purchasedCount: Int?
+}
+extension NamedLists {
+    // The server sorts by lower(name), created_at using its database collation.
+    var onHome: [NamedList] { Array(lists.prefix(4)) }
+}
+
+struct ProductDraft {
+    var title, quantity, price, purchaseDate, store: String
+    let original: Entry?
+    init(_ item: Entry?) {
+        original = item
+        title = item?.title ?? ""
+        quantity = Self.quantity(item)
+        price = item?.field("price") ?? ""
+        purchaseDate = item?.field("purchaseDate") ?? ""
+        store = item?.field("store") ?? ""
+    }
+
+    static func quantity(_ item: Entry?) -> String {
+        [item?.field("quantity"),item?.field("unit")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" ")
+    }
+
+    func payload(list: NamedList, toggle: Bool = false) throws -> Fields {
+        let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        let amount = quantity.trimmingCharacters(in:.whitespacesAndNewlines)
+        let shop = store.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf16.count <= 160, shop.utf16.count <= 120,
+              amount == Self.quantity(original) || amount.utf16.count <= 40,
+              purchaseDate.isEmpty || Dates.parse(purchaseDate) != nil else {
+            throw Failure.input("Проверьте название, количество, дату и магазин.")
+        }
+        let done = (original?.finished == true) != toggle
+        var details = original?.details ?? [:]
+        if details["currency"] == nil { details["currency"] = "RUB" }
+        details["shoppingListId"] = .s(list.id)
+        details["listName"] = .s(list.name)
+        details["purchased"] = .flag(done)
+        if !toggle {
+            if amount != Self.quantity(original) {
+                details["quantity"] = .s(amount)
+                details["unit"] = ""
+            }
+            details["price"] = .optional(price.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:"."))
+            details["purchaseDate"] = .s(purchaseDate)
+            details["store"] = .s(shop)
+        }
+        var body: Fields = ["title":.s(name),"kind":"collection","collectionCategory":"shopping",
+            "description":.s(original?.description ?? ""),"url":.s(original?.url ?? ""),
+            "startsAt":.optional(original?.startsAt),"completed":.flag(done),"details":.object(details)]
+        if let original { body["id"] = .s(original.id) }
+        return body
+    }
+}
 struct PhotoPage: Decodable { let photos: [Photo]; let nextCursor: String? }
 struct Photo: Decodable, Identifiable {
     let id, url, visibility: String

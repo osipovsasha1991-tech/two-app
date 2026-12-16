@@ -103,6 +103,7 @@ enum Module: String, CaseIterable, Identifiable, Codable {
 }
 
 enum Destination: Hashable, Codable {
+    case shoppingList(String), expense(String), chats(String?,String?)
     case inbox, settings, privacy, preferences, wishes, wish(String), lookup(String), dates, pair, gallery(String), module(Module), trip(String), finance(String?)
 }
 
@@ -160,13 +161,20 @@ enum Incoming: Equatable {
             if c.path == "/auth/reset-password" { return .reset(key) }
             return nil
         }
+        if values["tab"] == "chats" {
+            let id = values["conversation"], hint = values["push"]
+            guard Set(values.keys).isSubset(of:["tab","conversation","push"]), id == nil || hint == nil,
+                  id.map({ UUID(uuidString:$0) != nil }) ?? true,
+                  hint.map({ $0.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil }) ?? true else { return nil }
+            return .space(SpaceRoute(destination:.chats(id,hint)))
+        }
         guard let tab = SectionID(rawValue: values["tab"] ?? "home") else { return nil }
         let keys: [SectionID: Set<String>] = [
             .calendar: ["event", "eventDate", "createEvent"], .memories: ["album", "photo", "albumTab"],
-            .collection: ["module", "trip", "entry"], .profile: ["settings","section","wish"]
+            .collection: ["module", "trip", "entry","shopping","expense"], .profile: ["settings","section","wish"]
         ]
         guard Set(values.keys).subtracting(["tab"]).isSubset(of: keys[tab] ?? []) else { return nil }
-        for name in ["album", "photo", "event", "entry", "trip","wish"] {
+        for name in ["album", "photo", "event", "entry", "trip","wish","shopping","expense"] {
             if let value = values[name], UUID(uuidString: value) == nil { return nil }
         }
         for name in ["settings", "createEvent"] where values[name] != nil && values[name] != "1" { return nil }
@@ -176,6 +184,14 @@ enum Incoming: Equatable {
         if let id = values["module"] {
             guard let module = Module(rawValue: id) else { return nil }
             route.destination = .module(module)
+        }
+        if let list = values["shopping"] {
+            guard values.count == 3, route.destination == .module(.shopping) else { return nil }
+            route.destination = .shoppingList(list)
+        }
+        if let expense = values["expense"] {
+            guard values.count == 3, route.destination == .module(.finance) else { return nil }
+            route.destination = .expense(expense)
         }
         if let trip = values["trip"] { route.destination = .trip(trip) }
         if let album = values["album"] { route.destination = .gallery(album) }

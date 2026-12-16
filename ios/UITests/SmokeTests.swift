@@ -493,6 +493,7 @@ final class SmokeTests: XCTestCase {
         capture("home-summary")
         app.tabBars.buttons["Коллекция"].tap()
         tap(app,"module.shopping")
+        tap(app,"shopping.list.market")
         let total = element(app,"shopping.total")
         XCTAssertTrue(total.waitForExistence(timeout:8))
         XCTAssertTrue(total.label.contains("EUR") && total.label.contains("RUB"))
@@ -501,6 +502,9 @@ final class SmokeTests: XCTestCase {
         let changed = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'Куплено 2 из 3'")).firstMatch
         XCTAssertTrue(changed.waitForExistence(timeout:8))
         capture("shopping-purchased")
+        tap(app,"shopping.toggle.pear")
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'Куплено 1 из 3'")).firstMatch.waitForExistence(timeout:8))
+        back(app)
         back(app)
         tap(app,"module.task")
         let overdue = element(app,"tasks.late")

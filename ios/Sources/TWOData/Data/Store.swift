@@ -171,7 +171,14 @@ final class Store {
             } catch {
                 guard epoch == current else { throw CancellationError() }
                 await handle(error)
+                guard epoch == current else { throw CancellationError() }
                 revision += 1
+                if let fresh = try? await repository.photo(id:id), let albums = fresh.albumIds {
+                    if albums.contains(to) && !albums.contains(from) { return }
+                    if albums.contains(to) && albums.contains(from) {
+                        throw Failure.input("Фото есть в обоих альбомах. Проверьте связь с прежним.")
+                    }
+                }
                 throw Failure.input("Фото добавлено в новый альбом. Проверьте, осталась ли связь с прежним.")
             }
         }

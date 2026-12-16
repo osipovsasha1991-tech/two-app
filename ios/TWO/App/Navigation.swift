@@ -102,6 +102,10 @@ struct SpaceTabs: View {
 
     @ViewBuilder private func destination(_ destination: Destination) -> some View {
         switch destination {
+        case .module(.shopping): ShoppingLists()
+        case .shoppingList(let id): ShoppingLists(selected:id)
+        case .expense(let id): Finance(tripID:nil,focus:id)
+        case .chats: ContentUnavailableView("Чаты недоступны",systemImage:"bubble.left")
         case .inbox: Inbox()
         case .settings: SettingsScreen()
         case .privacy: PrivacyPage()

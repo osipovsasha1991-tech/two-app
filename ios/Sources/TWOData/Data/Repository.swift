@@ -3,10 +3,13 @@ import Foundation
 struct Workspace: Codable {
     let user: User
     let membership: Membership
-    var scope: Scope { Scope(user: user.id, pair: membership.couple?.id) }
+    var messagingEnabled, messengerPush: Bool?
+    var scope: Scope {
+        Scope(user:user.id,pair:membership.couple?.id, participants:membership.members.map { $0.id }.sorted())
+    }
 }
 
-struct Scope: Codable, Equatable { let user: String; let pair: String? }
+struct Scope: Codable, Equatable { let user: String; let pair: String?; var participants: [String]? }
 
 struct ReadResult<T> {
     let value: T
@@ -54,7 +57,7 @@ actor Repository {
         do {
             let auth: SessionReply = try await client.get(.me)
             let membership: Membership = try await client.get(.mine)
-            let next = Workspace(user: auth.user, membership: membership)
+            let next = Workspace(user: auth.user, membership: membership, messagingEnabled:auth.messagingEnabled, messengerPush:auth.messengerPush)
             guard try await client.session() == session, version == revision else { throw CancellationError() }
             if let previous = workspace, previous.scope != next.scope {
                 workspace = nil
@@ -99,6 +102,32 @@ actor Repository {
             }
             return data
         }
+    }
+
+    func products(_ list: NamedList) async throws -> EntryList {
+        var items = [Entry](), seen = Set<String>()
+        let start = revision
+        while true {
+            try Task.checkCancellation()
+            let page: EntryList = try await get(.entries,query:["kind":"collection","category":"shopping",
+                "shoppingListId":list.id,"offset":String(items.count)])
+            guard revision == start else { throw CancellationError() }
+            guard page.entries.count <= 200, page.entries.allSatisfy({
+                $0.shoppingListId == list.id && $0.collectionCategory == "shopping" && seen.insert($0.id).inserted
+            }) else { throw Failure.conflict }
+            items += page.entries
+            if page.entries.count < 200 { break }
+        }
+        return EntryList(entries:items.filter { !$0.finished } + items.filter(\.finished),habitCompletions:nil)
+    }
+
+    func photo(id: String) async throws -> Photo {
+        guard UUID(uuidString:id) != nil else { throw Failure.invalid }
+        let result: PhotoPage = try await get(.photos, query:["photoId":id])
+        guard let item = result.photos.first(where: { $0.id == id && ($0.isMine || $0.visibility == "shared") }) else {
+            throw Failure.missing
+        }
+        return item
     }
 
     func home() async throws -> ReadResult<Summary> {

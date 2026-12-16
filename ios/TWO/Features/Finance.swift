@@ -21,7 +21,13 @@ private struct PaymentSelection: Identifiable {
 struct Finance: View {
     @Environment(Store.self) private var store
     let tripID: String?
+    var focus: String?
     @State private var period = "month"
+    init(tripID:String?,focus:String? = nil) {
+        self.tripID = tripID
+        self.focus = focus
+        _period = State(initialValue:focus == nil ? "month" : "all")
+    }
     @State private var filter = ""
     @State private var participant = ""
     @State private var currency = ""
@@ -42,6 +48,12 @@ struct Finance: View {
                 (currency.isEmpty || currency == $0.currency)
             }
             Page {
+                if let focus {
+                    if let payment = book.expenses.first(where:{ $0.id == focus }) {
+                        Kicker("Выбранный расход")
+                        row(payment,.expense,book)
+                    } else { Issue(message:"Расход недоступен или за пределами выбранного периода и последних 200 записей.") }
+                }
                 Picker("Период", selection: $period) {
                     Text("Месяц").tag("month")
                     Text("Год").tag("year")
@@ -77,28 +89,30 @@ struct Finance: View {
                 } else {
                     Issue(message: "Не удалось рассчитать итог. Проверьте суммы в истории.")
                 }
-                if !book.balances.isEmpty {
+                if tripID != nil { Text("Итоги поездки учитывают только её расходы. Общий баланс и взаиморасчёты доступны в финансах пары.").font(.footnote) }
+                if tripID == nil && !book.balances.isEmpty {
                     Kicker("Баланс за период")
                     Text(tripID == nil ? "Без фильтров отчёта" : "Включает все взаиморасчёты пары за период").font(.footnote)
                 }
-                ForEach(book.balances.indices, id: \.self) { i in
+                ForEach((tripID == nil ? book.balances : []).indices, id: \.self) { i in
                     let b = book.balances[i]
                     Row(icon: "equal.circle", title: name(b.userId, book), detail: ExpenseBreakdown.display(b.amount, currency: b.currency)).card()
                 }
                 if !book.budgets.isEmpty { Kicker("Бюджеты") }
+                if book.budgets.count >= 100 { Text("Показано до 100 бюджетов.").font(.footnote) }
                 ForEach(book.budgets) { row($0, .budget, book) }
                 if !rows.isEmpty {
                     Text("История").editorial()
                     ForEach(rows) { row($0, .expense, book) }
                 }
-                if !book.settlements.isEmpty {
+                if tripID == nil && !book.settlements.isEmpty {
                     Kicker("Взаиморасчёты")
                     ForEach(book.settlements.indices, id: \.self) { i in
                         let s = book.settlements[i]
                         VStack {
                             Row(icon: "arrow.right", title: name(s.fromUserId, book) + " → " + name(s.toUserId, book),
                                 detail: ExpenseBreakdown.display(s.amount, currency: s.currency) + " · " + Dates.label(s.settledOn))
-                            if let id = s.id {
+                            if let id = s.id, UUID(uuidString:id) != nil {
                                 DeleteButton(title: "Удалить расчёт") {
                                     try await store.remove(.finance, id: id, extra: ["kind":"settlement"])
                                 }

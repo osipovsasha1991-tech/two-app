@@ -59,6 +59,18 @@ struct People: View {
                     Divider()
                     link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
                 }.card()
+                Loaded(fetch:{ try await store.repository.home() }) { result in
+                    TimelineView(.everyMinute) { tick in
+                        if let days = result.value.count(at:tick.date) {
+                            VStack(alignment:.leading,spacing:6) {
+                                Text("\(days) \(CivilDay.noun(days))" + (result.value.daysFromRelationshipStart == true ? " вместе" : " в TWO")).editorial(.title2)
+                                if result.value.daysFromRelationshipStart == true, let since = result.value.daysInTwo {
+                                    Text("\(since) \(CivilDay.noun(since)) в TWO").font(.footnote)
+                                }
+                            }.card()
+                        }
+                    }
+                }
                 link(.settings, "gearshape", "Настройки").card().accessibilityIdentifier("profile.settings")
             }
         }.navigationTitle("Мы")
@@ -546,6 +558,10 @@ struct SettingsScreen: View {
                 NavigationLink("Уведомления", value: Destination.inbox)
             }
             Section("На этом iPhone") {
+                let info = Bundle.main.infoDictionary
+                let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+                let build = info?["CFBundleVersion"] as? String ?? "—"
+                LabeledContent("Версия приложения",value:"\(version) (\(build))").accessibilityIdentifier("settings.version")
                 if store.environment != .mock {
                     Button(store.biometric ? "Отключить биометрию" : "Включить Face ID или Touch ID") {
                         Task { await store.perform { try await store.toggleProtection() } }

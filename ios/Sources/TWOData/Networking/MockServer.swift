@@ -186,11 +186,13 @@ actor MockServer: Transport {
         case .entries:
             let rows = tables["entries", default: []].filter { row in
                 row["kind"]?.text == params["kind"] &&
-                (params["category"] == nil || params["category"] == row["collectionCategory"]?.text)
+                (params["category"] == nil || params["category"] == row["collectionCategory"]?.text) &&
+                (params["shoppingListId"] == nil || params["shoppingListId"] == row["shoppingListId"]?.text)
             }
-            return try answer(["entries":.list(rows.map(Value.object)), "habitCompletions":list("habitCompletions")])
+            return try answer(["entries":.list(rows.dropFirst(max(0,Int(params["offset"] ?? "") ?? 0)).prefix(200).map(Value.object)), "habitCompletions":list("habitCompletions")])
         case .photos:
             let photos = tables["photos", default: []].filter { row in
+                if let photo = params["photoId"], row["id"]?.text != photo { return false }
                 if let albumID = params["albumId"], row["albumIds"]?.items.contains(.s(albumID)) != true { return false }
                 if let scope = params["scope"], row["visibility"]?.text != scope { return false }
                 if params["favorite"] == "1" && row["isFavorite"] != .flag(true) { return false }
@@ -221,7 +223,16 @@ actor MockServer: Transport {
             let rows = tables["events",default:[]].compactMap(MockSeries.init).flatMap { $0.expand(from,to,photos:photos) }
             return try answer(["events":.list(rows.map(Value.object))])
         case .dates: return try answer(["dates":list("dates"),"children":list("children")])
-        case .shopping, .tasks: return try answer(["lists":list(r.rawValue)])
+        case .shopping:
+            let lists = tables[r.rawValue,default:[]].map { row -> Value in
+                var row = row
+                let items = tables["entries",default:[]].filter { $0["shoppingListId"] == row["id"] }
+                row["itemCount"] = .number(Double(items.count))
+                row["purchasedCount"] = .number(Double(items.filter { !($0["completedAt"]?.text ?? "").isEmpty || $0["details"]?.fields["purchased"] == .flag(true) }.count))
+                return .object(row)
+            }.sorted { ($0.fields["name"]?.text ?? "") < ($1.fields["name"]?.text ?? "") }
+            return try answer(["lists":.list(lists)])
+        case .tasks: return try answer(["lists":list(r.rawValue)])
         case .preferences: return try answer(["preferences":list("preferences")])
         case .wishes: return try answer(["items":list("items")])
         case .surprises: return try answer(["plannedItemIds":.list(planned.map(Value.s))])
@@ -440,7 +451,13 @@ actor MockServer: Transport {
                 body["eventDate"] = body["date"]; body["birthday"] = body["date"]; body["display_name"] = body["name"]
             }
             if action == "archive" || action == "restore" { body["status"] = action == "archive" ? "archived" : "planned" }
-            if r == .entries, let flag = body["completed"] { body["completedAt"] = flag == .flag(true) ? .s(Dates.instant(Date())) : .null }
+            if r == .shopping && method == "DELETE", tables["entries"]?.contains(where: { $0["shoppingListId"]?.text == id }) == true {
+                return try answer([:],409)
+            }
+            if r == .entries, let flag = body["completed"] {
+                let old = tables[table]?.first(where:{ $0["id"]?.text == id })?["completedAt"]?.text
+                body["completedAt"] = flag == .flag(true) ? .s((old?.isEmpty == false ? old : nil) ?? Dates.instant(Date())) : .null
+            }
             if r == .wishes && body["status"] == nil { body["status"] = "want" }
             body["id"] = .s(id)
             var rows = tables[table, default: []]
