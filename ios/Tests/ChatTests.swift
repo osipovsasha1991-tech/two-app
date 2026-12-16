@@ -331,4 +331,41 @@ final class ChatTests:XCTestCase {
             XCTAssertEqual(result.count,min(40,n))
         }
     }
+
+    @MainActor func testDevicePolicyMessageFlagsAndDeferredChat() async throws {
+        XCTAssertTrue(NoticePermission.undecided.banner(dismissed:false))
+        XCTAssertFalse(NoticePermission.disabled.mayRequest)
+        XCTAssertTrue(NoticePermission.disabled.banner(dismissed:false))
+        XCTAssertFalse(NoticePermission.disabled.banner(dismissed:true))
+        XCTAssertFalse(NoticePermission.unknown.mayTest)
+        XCTAssertTrue(NoticePermission.quiet.mayTest)
+        XCTAssertFalse(NoticePermission.allowed.banner(dismissed:false))
+        let lab = PairLab()
+        let api = try await client(lab)
+        let store = Store(repository:api.repo)
+        let target = try XCTUnwrap(Incoming.push("/space?tab=chats",environment:.mock))
+        store.receive(target)
+        XCTAssertNil(store.nextRoute())
+        await store.restore()
+        let key = UUID()
+        store.editors.insert(key)
+        XCTAssertNil(store.nextRoute())
+        store.editors.remove(key)
+        XCTAssertEqual(store.nextRoute()?.destination,.chats(nil,nil))
+        XCTAssertNil(store.nextRoute())
+        let value = MessagePrefs(enabled:false,sounds:true)
+        try await store.change(.notices,.post,value.payload)
+        let result:InboxReply = try await api.repo.get(.notices)
+        XCTAssertEqual(result.messages,value)
+        store.draft.text = "Черновик"
+        try store.draft.add(ChatAttachment(name:"Идея.txt",data:Data([1])))
+        await store.background()
+        await store.restore()
+        XCTAssertEqual(store.draft.files.count,1)
+        store.receive(target)
+        await store.forget()
+        XCTAssertNil(store.chat)
+        XCTAssertTrue(store.draft.files.isEmpty && store.draft.text.isEmpty)
+        XCTAssertNil(store.pendingSpace)
+    }
 }

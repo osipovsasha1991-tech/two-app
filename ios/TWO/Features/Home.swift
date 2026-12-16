@@ -31,6 +31,7 @@ struct Home: View {
                         Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
                     }.buttonStyle(SoftButton())
                 }
+                NotificationDevice(banner:true)
                 quickActions
                 agenda(result.value)
                 if !store.offline { ShoppingLists(home:true) }

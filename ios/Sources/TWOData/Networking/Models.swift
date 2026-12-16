@@ -432,7 +432,31 @@ enum Questionnaire {
 }
 
 struct Surprises: Decodable { let plannedItemIds: [String] }
-struct InboxReply: Decodable { let notifications: [Notice]; let unreadCount: Int; let settings: NoticeSettings }
+struct MessagePrefs:Codable,Equatable {
+    var enabled, sounds:Bool
+    var payload:Fields { ["action":"messages","enabled":.flag(enabled),"sounds":.flag(sounds)] }
+}
+enum NoticePermission:String {
+    case unknown, undecided, disabled, allowed, quiet
+    var label:String {
+        switch self {
+        case .unknown: return "Проверяем"
+        case .undecided: return "Ещё не запрошено"
+        case .disabled: return "Запрещено"
+        case .allowed: return "Разрешено"
+        case .quiet: return "Тихая доставка"
+        }
+    }
+    var mayRequest:Bool { self == .undecided }
+    var mayTest:Bool { self == .allowed || self == .quiet }
+    func banner(dismissed:Bool) -> Bool { !dismissed && (mayRequest || self == .disabled) }
+}
+struct InboxReply: Decodable {
+    let notifications: [Notice]
+    let unreadCount: Int
+    let settings: NoticeSettings
+    var messages:MessagePrefs?
+}
 struct Notice: Decodable, Identifiable {
     let id, kind, title, body: String
     let calendar_event_id, entry_id, target_date, read_at, created_at: String?

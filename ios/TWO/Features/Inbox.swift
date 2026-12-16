@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct Inbox: View {
     @Environment(Store.self) private var store
@@ -45,7 +46,7 @@ struct Inbox: View {
                 }
             }
             .toolbar { Button("Настроить",systemImage:"slider.horizontal.3") { settings = true }.accessibilityIdentifier("inbox.settings") }
-            .sheet(isPresented:$settings) { NotificationEditor(value:response.settings) }
+            .sheet(isPresented:$settings) { NotificationEditor(value:response.settings,original:store.workspace?.messengerPush == true ? response.messages : nil) }
         }.navigationTitle("Уведомления")
     }
 
@@ -65,16 +66,31 @@ struct Inbox: View {
 private struct NotificationEditor: View {
     @Environment(Store.self) private var store
     @State var value: NoticeSettings
+    let original:MessagePrefs?
+    @State private var messages:MessagePrefs
+    init(value:NoticeSettings,original:MessagePrefs?) {
+        _value = State(initialValue:value)
+        self.original = original
+        _messages = State(initialValue:original ?? MessagePrefs(enabled:false,sounds:false))
+    }
     var body: some View {
         Editor(title:"Уведомления",valid:value.validHours,save:{
             let settings = Value.object(value.payload)
             try await store.change(.notices,.post,["action":"settings","settings":settings])
+            if let original, original != messages {
+                do { try await store.change(.notices,.post,messages.payload) }
+                catch { throw Failure.input("Общие настройки сохранены. Настройки чата не подтверждены. Обновите уведомления.") }
+            }
         }) {
             Toggle("События",isOn:$value.eventsEnabled)
             Toggle("Дни рождения",isOn:$value.birthdaysEnabled)
             Toggle("Годовщины",isOn:$value.anniversariesEnabled)
             Toggle("Поездки",isOn:$value.travelEnabled)
             Toggle("Задачи",isOn:$value.tasksEnabled)
+            if original != nil {
+                Toggle("Новые сообщения",isOn:$messages.enabled).accessibilityIdentifier("inbox.messages")
+                Toggle("Звуки в приложении",isOn:$messages.sounds).accessibilityIdentifier("inbox.sounds")
+            }
             Picker("Часовой пояс",selection:$value.timeZone) {
                 ForEach(TimeZone.knownTimeZoneIdentifiers, id:\.self) { Text($0).tag($0) }
             }
@@ -87,7 +103,113 @@ private struct NotificationEditor: View {
                 TextField("До ЧЧ:ММ", text:Binding(get:{ value.quietHoursEnd ?? "" },set:{ value.quietHoursEnd = $0 }))
             }
             if !value.validHours { Issue(message:"Укажите разное время начала и конца в формате ЧЧ:ММ.") }
-            Text("Настройки относятся к уведомлениям TWO. Доставка через Apple Push пока недоступна.").font(.caption)
+            NotificationDevice(banner:false)
         }
+    }
+}
+
+// Web stores a device-wide dismissal independent of account, release and session.
+// No user identifier, message or subscription is persisted here.
+struct NotificationDevice: View {
+    let banner:Bool
+    @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("two.notificationHint.dismissed") private var dismissed = false
+    @State private var permission = NoticePermission.unknown
+    @State private var operation = false
+    @State private var feedback = ""
+    @State private var registered = false
+    @State private var mockDismissed = false
+
+    var body: some View {
+        Group {
+            if banner {
+                if permission.banner(dismissed:store.environment == .mock ? mockDismissed : dismissed) {
+                    HStack {
+                        enable
+                        Spacer()
+                        Button {
+                            if store.environment == .mock { mockDismissed = true } else { dismissed = true }
+                        } label: { Image(systemName:"xmark").minimumTapTarget() }
+                            .accessibilityLabel("Скрыть подсказку об уведомлениях")
+                            .accessibilityIdentifier("push.dismiss")
+                    }.card()
+                }
+            } else {
+                Section("На этом iPhone") {
+                    LabeledContent("Разрешение iOS",value:permission.label).accessibilityIdentifier("push.permission")
+                    LabeledContent("Регистрация APNs",value:registered ? "Зарегистрировано в iOS" : "Не подтверждена")
+                    Text("Привязка к TWO пока недоступна. Настройки категорий не подтверждают доставку на телефон.")
+                        .font(.footnote).foregroundStyle(Ink.detail)
+                    if permission.mayRequest || permission == .disabled { enable }
+                    Button("Восстановить уведомления") {
+                        Task {
+                            await inspect()
+                            feedback = "Статус iOS обновлён. Для привязки устройства нужен сервис APNs на сервере TWO."
+                        }
+                    }.accessibilityIdentifier("push.restore")
+                    if permission.mayTest {
+                        Button("Проверить локальное уведомление") { Task { await test() } }
+                            .disabled(operation || store.environment == .mock)
+                    }
+                }
+            }
+            if !feedback.isEmpty { Text(feedback).font(.footnote) }
+        }.task(id:phase) { if phase == .active { await inspect() } }
+    }
+
+    private var enable:some View {
+        Button {
+            Task {
+                guard !operation, store.environment != .mock else { return }
+                if permission == .disabled {
+                    if let url = URL(string:UIApplication.openNotificationSettingsURLString) { await UIApplication.shared.open(url) }
+                } else if permission.mayRequest {
+                    operation = true
+                    defer { operation = false }
+                    do {
+                        _ = try await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge])
+                        await inspect()
+                        if permission.mayTest { feedback = "Разрешение получено. Привязка к TWO пока недоступна." }
+                    } catch { feedback = "Не удалось запросить разрешение." }
+                }
+            }
+        } label: {
+            Label(permission == .disabled ? "Настройки уведомлений iOS" : "Включить уведомления",systemImage:"bell")
+                .minimumTapTarget()
+        }.accessibilityIdentifier("push.enable").disabled(operation || store.environment == .mock)
+    }
+
+    private func inspect() async {
+        if store.environment == .mock {
+            #if TWO_MOCK
+            if ProcessInfo.processInfo.arguments.contains("--denied") { permission = .disabled }
+            #endif
+            return
+        }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized: permission = .allowed
+        case .denied: permission = .disabled
+        case .provisional,.ephemeral: permission = .quiet
+        case .notDetermined: permission = .undecided
+        @unknown default: permission = .unknown
+        }
+        registered = UIApplication.shared.isRegisteredForRemoteNotifications
+    }
+
+    private func test() async {
+        guard store.environment != .mock, !operation, permission.mayTest else { return }
+        operation = true
+        defer { operation = false }
+        let content = UNMutableNotificationContent()
+        content.title = "TWO"
+        content.body = "Проверка уведомлений на этом iPhone"
+        let request = UNNotificationRequest(identifier:"two.local.check",content:content,
+                                           trigger:UNTimeIntervalNotificationTrigger(timeInterval:5,repeats:false))
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            feedback = "Локальная проверка запланирована. Сверните TWO на пять секунд. Доставка через сервер не проверяется."
+        } catch { feedback = "Не удалось запланировать локальную проверку." }
     }
 }

@@ -31,6 +31,7 @@ actor MockServer: Transport {
     private var profile: Fields = ["id":"me", "displayName":"Анна", "city":"Казань",
                                    "birthday":"1998-06-18", "birthdayVisibility":"partner", "gender":"woman"]
     private var couple: Fields = ["id":"pair", "name":"Наш дом", "role":"owner", "created_at":"2024-06-14"]
+    private var messagePrefs = MessagePrefs(enabled:true,sounds:false)
     private var settings: Fields = ["eventsEnabled":.flag(true), "birthdaysEnabled":.flag(true),
         "anniversariesEnabled":.flag(true), "travelEnabled":.flag(false), "tasksEnabled":.flag(true),
         "timeZone":.s(TimeZone.current.identifier)]
@@ -138,7 +139,7 @@ actor MockServer: Transport {
             let id = MockConversation.listID
             tables[Resource.shopping.rawValue,default:[]].append(["id":.s(id),"name":"Для дома"])
             for index in 0..<3 {
-                tables["entries",default:[]].append(["id":.s(UUID().uuidString.lowercased()),"title":.s(["Хлеб","Молоко","Яблоки"][index]),
+                tables["entries",default:[]].append(["id":.s("d61ea473-00fe-43a8-88e7-25402d35000\(index)"),"title":.s(["Хлеб","Молоко","Яблоки"][index]),
                     "kind":"collection","collectionCategory":"shopping","shoppingListId":.s(id),"shoppingListName":"Для дома",
                     "details":.object(["shoppingListId":.s(id),"currency":"RUB","purchased":.flag(false)])])
             }
@@ -147,6 +148,7 @@ actor MockServer: Transport {
                                      "calendar_event_id":.s(event), "target_date":.s(Dates.day(Date()))]]
     }
 
+    func withdrawList() { tables[Resource.shopping.rawValue]?.removeAll { $0["id"]?.text == MockConversation.listID } }
     func setOffline(_ value: Bool) { offline = value }
     func cancel() {}
     func revokeMembership() { paired = false }
@@ -267,7 +269,8 @@ actor MockServer: Transport {
                                "balances":.list([]),"categories":.list(["food","other"])])
         case .notices:
             let count = tables["notifications", default: []].filter { $0["read_at"] == nil }.count
-            return try answer(["notifications":list("notifications"),"settings":.object(settings),"unreadCount":.number(Double(count))])
+            let prefs:Value = chatFixture == nil ? .null : .object(["enabled":.flag(messagePrefs.enabled),"sounds":.flag(messagePrefs.sounds)])
+            return try answer(["notifications":list("notifications"),"settings":.object(settings),"messages":prefs,"unreadCount":.number(Double(count))])
         case .deletion: return try answer(["available":.flag(false)])
         default: return try answer([:], 404)
         }
@@ -414,6 +417,12 @@ actor MockServer: Transport {
             invited = method == "POST"
             if invited { return try answer(["code":"ПРИМЕР","link":"https://mock.two.invalid/setup","expiresInDays":.number(1)]) }
         case .notices:
+            if action == "messages" {
+                guard chatFixture != nil,case .flag(let enabled) = body["enabled"],case .flag(let sounds) = body["sounds"]
+                else { return try answer([:],400) }
+                messagePrefs = MessagePrefs(enabled:enabled,sounds:sounds)
+                return try answer(["ok":.flag(true)])
+            }
             if action == "settings" {
                 guard let payload = body["settings"], let value = try? JSONDecoder().decode(NoticeSettings.self,from:JSONEncoder().encode(payload)),
                       value.payload == payload.fields, value.validHours, TimeZone(identifier:value.timeZone) != nil

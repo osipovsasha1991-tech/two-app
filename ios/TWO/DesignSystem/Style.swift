@@ -227,6 +227,8 @@ struct Row: View {
 }
 
 struct Editor<Content: View>: View {
+    @Environment(Store.self) private var store
+    @State private var editorID = UUID()
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
     @State private var problem: String?
@@ -275,6 +277,8 @@ struct Editor<Content: View>: View {
                 }
             }
         }.interactiveDismissDisabled(saving).preferredColorScheme(.light)
+            .onAppear { store.editors.insert(editorID) }
+            .onDisappear { store.editors.remove(editorID) }
     }
 
     private func close() {

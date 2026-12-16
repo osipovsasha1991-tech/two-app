@@ -151,6 +151,7 @@ struct Root: View {
         .onChange(of: store.sessionID) { _, _ in nav.reset() }
         .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
         .onChange(of: store.access) { _, _ in navigate() }
+        .onChange(of: store.editors.isEmpty && !store.busy && !store.offline) { _,ready in if ready { navigate() } }
         .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked },
                                     set: { if !$0 { store.pendingLink = nil } })) {
             if let link = store.pendingLink { AccountLink(link: link) }
@@ -162,7 +163,7 @@ struct Root: View {
 
     private func navigate() {
         guard store.access == .ready else { return }
-        if let route = store.pendingSpace { nav.go(route); store.pendingSpace = nil }
+        if let route = store.nextRoute() { nav.go(route) }
         if store.pendingInvite != nil {
             store.pendingInvite = nil
             store.notice = "Вы уже состоите в паре. Чтобы войти в другую, сначала покиньте текущее пространство."

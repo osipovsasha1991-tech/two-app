@@ -39,7 +39,7 @@ struct Messenger: View {
     @State private var issue:String?
     @State private var loading = false
     @State private var attempted = false
-    @State private var draft = ChatDraft()
+    private var draft:ChatDraft { store.draft }
 
     var body: some View {
         Group {
@@ -164,6 +164,7 @@ private struct ChatRoom: View {
         .paper().navigationTitle(history.page?.partner ?? "Чат пары")
         .toolbar { ToolbarItem(placement:.primaryAction) { menu } }
         .onAppear { onScreen = true }
+        .onChange(of:store.offline) { _,offline in if !offline && watching { Task { await refresh() } } }
         .onDisappear { onScreen = false; stop(); cards = [:] }
         .onChange(of:phase) { _,value in if value == .background { stop(); cards = [:] } }
         .task(id:watching) {
@@ -214,6 +215,13 @@ private struct ChatRoom: View {
 
     private var menu:some View {
         Menu {
+            #if TWO_MOCK
+            if ProcessInfo.processInfo.arguments.contains("--withdraw"),let server = store.client.transport as? MockServer {
+                Button("Отозвать список") {
+                    Task { await server.withdrawList(); await refresh() }
+                }
+            }
+            #endif
             Button("Все чаты",systemImage:"bubble.left.and.bubble.right") { close() }
             Button("Поиск",systemImage:"magnifyingglass") { searching = true }
             if !history.pins.isEmpty {

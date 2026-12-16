@@ -55,7 +55,17 @@ final class Store {
     }
     private(set) var noticeRevision = 0
     var successes = 0
-    var sessionID = UUID()
+    private var activeScope:Scope?
+    var draft = ChatDraft()
+    var editors = Set<UUID>()
+    var sessionID = UUID() {
+        didSet { draft.reset(); draft = ChatDraft(); editors.removeAll(); activeScope = nil }
+    }
+    func nextRoute() -> SpaceRoute? {
+        guard access == .ready, editors.isEmpty, !busy, !offline, let route = pendingSpace else { return nil }
+        pendingSpace = nil
+        return route
+    }
     private var erasing = false
     private var restoration: UUID?
     private var epoch = UUID()
@@ -76,13 +86,15 @@ final class Store {
             biometric = protected
             let data = try await repository.attach()
             guard current == epoch else { return }
-            if let previous = workspace, previous.scope != data.value.scope {
+            if let activeScope, activeScope != data.value.scope {
                 epoch = UUID()
                 pendingSpace = nil
                 pendingInvite = nil
                 sessionID = UUID()
                 clearDevice()
             }
+            activeScope = data.value.scope
+            if data.value.messagingEnabled != true { draft.reset() }
             workspace = data.value
             offline = data.saved != nil
             access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
@@ -285,6 +297,7 @@ final class Store {
     }
 
     func forgetPreviousWorkspace() async {
+        pendingSpace = nil
         epoch = UUID()
         workspace = nil
         access = .starting
