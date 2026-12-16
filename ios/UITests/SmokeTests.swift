@@ -177,6 +177,8 @@ final class SmokeTests: XCTestCase {
         back(app)
         XCTAssertTrue(element(app,"profile.edit").waitForExistence(timeout: 6))
         tap(app,"profile.settings")
+        XCTAssertTrue(element(app,"settings.version").waitForExistence(timeout: 6))
+        if !element(app,"settings.logout").exists { app.swipeUp() }
         XCTAssertTrue(element(app,"settings.logout").waitForExistence(timeout: 6))
         capture("settings")
         tap(app,"settings.logout")

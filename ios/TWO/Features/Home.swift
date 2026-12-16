@@ -9,11 +9,11 @@ struct Home: View {
     @State private var milestone: Milestone?
 
     var body: some View {
+        Loaded(fetch: { try await store.repository.home() }) { result in
             // The summary is bounded. Keep its dynamic sections mounted while scrolling
             // so that a changing list height cannot repeatedly restart a lazy child's load.
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
-                Page(spacing: 20) {
                     CachedLabel(saved: result.saved)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
