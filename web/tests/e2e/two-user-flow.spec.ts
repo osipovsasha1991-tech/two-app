@@ -324,6 +324,8 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await create("В поездку");
     const legacy={shoppingListId:id,price:8.75,currency:"EUR",quantity:"2",unit:"кг",productCategory:"Фрукты"};
     await api(b,"POST",entries,{kind:"collection",collectionCategory:"shopping",title:"Яблоки",details:legacy},201);
+    const lists = (await api(a,"GET",listApi)).data.lists as JsonRecord[];
+    expect(lists).toContainEqual(expect.objectContaining({id,itemCount:1,purchasedCount:0}));
     const get=async(ctx:BrowserContext)=>(await api(ctx,"GET",entries+"?kind=collection&category=shopping&shoppingListId="+id)).data.entries as JsonRecord[];
     expect(await get(outsider)).toEqual([]);
     const base=appOrigin+"/space?tab=collection&module=shopping";
@@ -457,7 +459,20 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     expect(second.email.endsWith("@example.invalid")).toBe(true);
     await api(partner, "POST", "/api/couples/join", { token: inviteToken }, 200);
     const sharedCouple = await api(partner, "GET", "/api/couples/mine", undefined, 200);
-    expect(Boolean(sharedCouple.data.couple ?? sharedCouple.data.id ?? sharedCouple.data.members)).toBe(true);
+    // Check the shared Web routes against the Swift Decodable fields at 702e60b.
+    expect(sharedCouple.data.couple).toMatchObject({ id: coupleId, name: expect.any(String), role: expect.any(String) });
+    const pair = sharedCouple.data.members as JsonRecord[];
+    expect(pair).toHaveLength(2);
+    for (const member of pair) expect(member).toMatchObject({ user_id: expect.any(String), role: expect.any(String) });
+    for (const [path, key] of [
+      ["couples/shopping-lists", "lists"], ["couples/task-lists", "lists"],
+      ["couples/entries?kind=collection", "entries"], ["profile/preferences", "preferences"],
+    ]) {
+      const reply = await api(partner, "GET", "/api/" + path);
+      expect(Array.isArray(reply.data[key])).toBe(true);
+    }
+    const profile = await api(partner, "GET", "/api/profile");
+    expect(profile.data.profile).toMatchObject({ id: expect.any(String), displayName: expect.any(String) });
 
     const relationshipStart = "2023-12-13";
     await api(owner, "PATCH", "/api/profile", { displayName: "TWO E2E One", birthday: "1992-11-01", birthdayVisibility: "partner" }, 200);
@@ -534,7 +549,21 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     expect(String(savedTrip?.startsOn).slice(0, 10)).toBe("2026-12-30");
     expect(String(savedTrip?.endsOn).slice(0, 10)).toBe("2027-01-04");
     expect((tripState.data.tasks as JsonRecord[]).some((item) => item.id === asRecord(task.data.task).id)).toBe(true);
-    await api(owner, "GET", "/api/couples/finance", undefined, 200);
+    const settlement = { kind: "settlement", fromUserId: pair[0].user_id, toUserId: pair[1].user_id, amount: "12.34", currency: "RUB", note: "Local transfer" };
+    const left = await api(owner, "POST", "/api/couples/finance", settlement, 201);
+    const right = await api(partner, "POST", "/api/couples/finance", settlement, 201);
+    expect(left.data.id).not.toBe(right.data.id);
+    const ledger = await api(partner, "GET", "/api/couples/finance?period=all");
+    for (const id of [left.data.id, right.data.id]) {
+      expect(ledger.data.settlements).toContainEqual(expect.objectContaining({
+        id, fromUserId: pair[0].user_id, toUserId: pair[1].user_id, currency: "RUB", settledOn: expect.any(String), note: settlement.note,
+      }));
+    }
+    const remove = "/api/couples/finance?kind=settlement&id=" + left.data.id;
+    await api(owner, "DELETE", remove);
+    await api(owner, "DELETE", remove, undefined, 404);
+    const remaining = await api(partner, "GET", "/api/couples/finance?period=all");
+    expect((remaining.data.settlements as JsonRecord[]).map(row => row.id)).toEqual([right.data.id]);
 
     const album = await api(owner, "POST", "/api/couples/albums", {
       title: "TWO E2E shared album", description: "Synthetic local album", startsOn: null, endsOn: null, visibility: "shared",
@@ -552,9 +581,20 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const ownerPhotos = await api(owner, "GET", "/api/couples/photos", undefined, 200);
     expect((ownerPhotos.data.photos as JsonRecord[]).some((item) => item.id === sharedPhotoId && item.visibility === "shared")).toBe(true);
     expect((ownerPhotos.data.photos as JsonRecord[]).some((item) => item.id === privatePhotoId && item.visibility === "private")).toBe(true);
+    for (const photo of ownerPhotos.data.photos as JsonRecord[]) {
+      expect(photo).toMatchObject({ id: expect.any(String), url: expect.stringMatching(/^\/api\//u),
+        isMine: true, isFavorite: expect.any(Boolean), visibility: expect.any(String) });
+      expect(photo).not.toHaveProperty("cursorTime");
+    }
     const partnerPhotos = await api(partner, "GET", "/api/couples/photos", undefined, 200);
     expect((partnerPhotos.data.photos as JsonRecord[]).some((item) => item.id === sharedPhotoId)).toBe(true);
     expect((partnerPhotos.data.photos as JsonRecord[]).some((item) => item.id === privatePhotoId)).toBe(false);
+    const lookup = (context: BrowserContext, id: string) => api(context, "GET", "/api/couples/photos?photoId=" + id);
+    expect((await lookup(partner, sharedPhotoId)).data.photos).toEqual([
+      expect.objectContaining({ id: sharedPhotoId, isMine: false, calendarLinks: expect.any(Array) }),
+    ]);
+    expect((await lookup(partner, privatePhotoId)).data.photos).toEqual([]);
+    await api(partner, "GET", "/api/couples/photos?photoId=invalid", undefined, 400);
     const cardsBase="/api/messaging/conversations";
     const photoChat=String(asRecord((await api(owner,"POST",cardsBase+"/couple",{})).data.data).id);
     const photoRoute=cardsBase+"/"+photoChat;
@@ -634,6 +674,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     expect((isolatedPhotos.data.photos as JsonRecord[]).length).toBe(0);
     const isolatedTrips = await api(otherUser, "GET", "/api/couples/trips", undefined, 200);
     expect((isolatedTrips.data.trips as JsonRecord[]).length).toBe(0);
+    expect((await lookup(otherUser, sharedPhotoId)).data.photos).toEqual([]);
     const isolatedPhoto = await otherUser.request.get(`${appOrigin}/api/couples/photos/${sharedPhotoId}`);
     expect(isolatedPhoto.status(), "different pair must not fetch another pair's image").toBe(404);
     expect(third.email.endsWith("@example.invalid")).toBe(true);
@@ -936,6 +977,35 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByRole("tab", { name: "Мы" }).click();
     await expect(page.getByText("В паре уже два участника — приглашение недоступно.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Создать новое приглашение" })).toHaveCount(0);
+
+    const anchor = new Date(Date.now() + 150 * 86400000).toISOString();
+    const moved = new Date(Date.now() + 3600000).toISOString();
+    const series = { scope: "couple", title: "Future series", startsAt: anchor, allDay: false,
+      category: "other", timeZone: "UTC", recurrence: { frequency: "daily", interval: 1 }, reminders: [] };
+    const created = await api(owner, "POST", "/api/calendar/events", series, 201);
+    const seriesId = asRecord(created.data.event).id;
+    await api(owner, "PATCH", "/api/calendar/events", { ...series, id: seriesId, editScope: "one",
+      splitAt: anchor, startsAt: moved, title: "Moved occurrence" });
+    const partnerHome = await api(partner, "GET", "/api/home/summary");
+    expect((partnerHome.data.nextEvents as JsonRecord[]).filter(event => event.id === seriesId))
+      .toEqual([expect.objectContaining({ title: "Moved occurrence", startsAt: moved, seriesOccurrenceStart: anchor })]);
+
+    for (const collectionCategory of ["shopping", "task"]) {
+      const list = await api(partner, "POST", "/api/couples/" + collectionCategory + "-lists", { name: "Shared list" }, 201);
+      expect(list.data.list).toMatchObject({ id: expect.any(String), name: "Shared list" });
+      const entry = { kind: "collection", title: "Shared " + collectionCategory, collectionCategory };
+      const saved = await api(partner, "POST", "/api/couples/entries", entry, 201);
+      const refreshed = await api(owner, "GET", "/api/couples/entries?kind=collection&category=" + collectionCategory);
+      expect(refreshed.data.entries).toContainEqual(expect.objectContaining({ ...entry, id: asRecord(saved.data.entry).id }));
+    }
+    const uploaded = await uploadPhoto(partner, {
+      albumId: String(asRecord(album.data.album).id), confirmShare: true, bytes: png, name: "partner.png",
+    });
+    await api(owner, "GET", "/api/couples/photos/" + uploaded);
+    await api(partner, "DELETE", "/api/couples/photos?id=" + uploaded);
+    await api(owner, "GET", "/api/couples/photos/" + uploaded, undefined, 404);
+    await api(owner, "DELETE", "/api/couples/photos?id=" + sharedPhotoId);
+    await api(partner, "GET", "/api/couples/photos/" + sharedPhotoId, undefined, 404);
   } finally {
     await otherUser.close();
     await partner.close();

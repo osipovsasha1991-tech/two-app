@@ -93,6 +93,9 @@ async function joinUsingInvite(pool, userId, inviteHash) {
     const count = await client.query("SELECT count(*)::int AS count FROM couple_members WHERE couple_id = $1", [coupleId]);
     if (count.rows[0].count >= 2) { await client.query("ROLLBACK"); return false; }
     await client.query("INSERT INTO couple_members (couple_id, user_id, role) VALUES ($1, $2, 'member')", [coupleId, userId]);
+    // A concurrent session must see the membership lock even when UPDATE RLS hid the couple row.
+    const other = await pool.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text,340)) AS acquired", [coupleId]);
+    assert.equal(other.rows[0].acquired, false);
     await client.query("UPDATE couple_invites SET redeemed_by = $1, redeemed_at = NOW() WHERE id = $2", [userId, inviteId]);
     await client.query("COMMIT");
     return true;
@@ -157,7 +160,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const priorRelease = migrations.slice(0, previousReleaseIndex + 1);
         const priorOutcomes = await runMigrationQueueOnClient(client, priorRelease);
         assert.deepEqual(priorOutcomes.map((item) => item.status), priorRelease.map(() => "applied"), "The previous release schema must build from the test baseline.");
-        const probe = phase => inspect(client, versions, phase, target.database, process.env.TWO_TEST_DB_USER, ()=>{});
+        const pushRelease = migrations.slice(0, previousReleaseIndex + 2);
+        const probe = phase => inspect(client, pushRelease.map(item => item.version), phase, target.database, process.env.TWO_TEST_DB_USER, ()=>{});
         await probe("before");
         const legacy=randomUUID();
         await client.query("BEGIN");
@@ -172,8 +176,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const enqueue=(kind,id)=>client.query("INSERT INTO notification_delivery_outbox(user_id,subscription_id,delivery_key,kind,scheduled_at) VALUES($1,$2,$3,$3,now())",[legacy,id,kind]);
         await enqueue("birthday",existing);
         await client.query("COMMIT");
-        const upgradeOutcomes = await runMigrationQueueOnClient(client, migrations);
-        assert.deepEqual(upgradeOutcomes.map((item) => item.version), versions, "Upgrade must process every migration in filename order.");
+        const upgradeOutcomes = await runMigrationQueueOnClient(client, pushRelease);
+        assert.deepEqual(upgradeOutcomes.map((item) => item.version), pushRelease.map(item => item.version), "Upgrade must process every migration in filename order.");
         assert.ok(upgradeOutcomes.slice(0, previousReleaseIndex + 1).every((item) => item.status === "skipped"), "Already registered previous-release versions must be skipped.");
         assert.ok(upgradeOutcomes.slice(previousReleaseIndex + 1).every((item) => item.status === "applied"), "Only changes after the previous release should be applied.");
         await probe("after");
@@ -196,6 +200,10 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         await assert.rejects(probe("rollback"),/legacy worker compatibility/);
         await client.query("DELETE FROM users WHERE id=$1",[legacy]);
         await probe("rollback");
+        const currentUpgrade = await runMigrationQueueOnClient(client, migrations);
+        assert.deepEqual(currentUpgrade.map(item => item.version), versions);
+        assert.deepEqual(currentUpgrade.filter(item => item.status === "applied").map(item => item.version),
+          versions.slice(pushRelease.length));
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -295,6 +303,28 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await setup.query("INSERT INTO couple_entries (couple_id, kind, title, created_by) VALUES ($1, 'memory', 'Private A', $2)", [firstCoupleId, fixtureUsers[0]]);
       albumFixtures.first = (await setup.query("INSERT INTO couple_albums (couple_id, title, created_by) VALUES ($1, 'Album A', $2) RETURNING id", [firstCoupleId, fixtureUsers[0]])).rows[0].id;
       await setup.query("INSERT INTO couple_photos (couple_id, album_id, object_key, content_type, byte_size, created_by) VALUES ($1, $2, $3, 'image/png', 8, $4)", [firstCoupleId, albumFixtures.first, `couples/${firstCoupleId}/${randomUUID()}`, fixtureUsers[0]]);
+      // Exercise the actual route SQL under runtime RLS without creating S3 objects.
+      await setup.query("SAVEPOINT album_pages");
+      const source = await readFile(new URL("../../src/app/api/couples/photos/route.ts", import.meta.url), "utf8");
+      const sql = source.match(/SELECT to_char\(COALESCE\(p\.taken_at[\s\S]*?LIMIT \$10::integer/u)?.[0];
+      assert.ok(sql);
+      const synthetic = await setup.query(`INSERT INTO couple_photos (couple_id,object_key,content_type,byte_size,visibility,owner_user_id,created_by,taken_at)
+        SELECT $1,'couples/'||$1::uuid||'/'||gen_random_uuid(),'image/png',8,'shared',$2,$2,
+          '2026-01-01 12:00:00.123456+00'::timestamptz + (i % 3) * interval '1 microsecond'
+        FROM generate_series(1,105) i RETURNING id`, [firstCoupleId, fixtureUsers[0]]);
+      await setup.query(`INSERT INTO couple_album_photos(couple_id,album_id,photo_id,sort_order)
+      SELECT $1,$2,id,(row_number() OVER (ORDER BY id)/19)::int FROM unnest($3::uuid[]) AS photos(id)`,
+      [firstCoupleId, albumFixtures.first, synthetic.rows.map(row => row.id)]);
+      for (const album of [albumFixtures.first, null]) {
+        const page = async (limit, last) => (await setup.query(sql, [firstCoupleId, album, null, null, false,
+          null, "", last?.cursorTime ?? null, last?.id ?? null, limit, fixtureUsers[0], false, last?.albumSortOrder ?? null, null])).rows;
+        const full = await page(200);
+        assert.ok(full.length >= 105);
+        const pages = [];
+        for (let i = 0; i < 3; i++) pages.push(...await page(48, pages.at(-1)));
+        assert.deepEqual(pages.map(row => row.id), full.map(row => row.id));
+      }
+      await setup.query("ROLLBACK TO SAVEPOINT album_pages");
       memoriesFixtures.privateAlbum = (await setup.query(`INSERT INTO couple_albums (couple_id,title,visibility,owner_user_id,created_by)
         VALUES ($1,'Personal A','private',$2,$2) RETURNING id`, [firstCoupleId, fixtureUsers[0]])).rows[0].id;
       memoriesFixtures.privatePhoto = randomUUID();
@@ -334,6 +364,39 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     ]);
     assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
     const partnerIndex = joined[0] ? 1 : 2;
+    const shopping = await runtimePool.connect();
+    try {
+      await shopping.query("BEGIN");
+      const partner = fixtureUsers[partnerIndex];
+      await setContext(shopping, partner, firstCoupleId);
+      const list = await shopping.query("INSERT INTO couple_shopping_lists(couple_id, name, created_by) VALUES ($1,'Pagination',$2) RETURNING id", [firstCoupleId, partner]);
+      const listId = list.rows[0].id;
+      await shopping.query(`INSERT INTO couple_entries(couple_id,kind,title,collection_category,shopping_list_id,created_by,sort_order)
+        SELECT $1,'collection','Product '||i,'shopping',$2,$3,i FROM generate_series(1,201) i`, [firstCoupleId, listId, partner]);
+      const route = await readFile(new URL("../../src/app/api/couples/entries/route.ts", import.meta.url), "utf8");
+      const sql = route.match(/SELECT entry\.id, entry\.kind[\s\S]*?LIMIT 200 OFFSET \$5::bigint/u)?.[0];
+      assert.ok(sql);
+      const page = offset => shopping.query(sql, [firstCoupleId, "collection", "shopping", listId, offset]);
+      assert.equal((await page(0)).rowCount, 200);
+      await setContext(shopping, fixtureUsers[0], firstCoupleId, { owner: true });
+      assert.deepEqual((await page(200)).rows.map(item => item.title), ["Product 201"]);
+      await setContext(shopping, fixtureUsers[3], coupleIds[1], { owner: true });
+      assert.equal((await page(200)).rowCount, 0);
+    } finally {
+      try { await shopping.query("ROLLBACK"); } finally { shopping.release(); }
+    }
+    const finance = await runtimePool.connect();
+    try {
+      await finance.query("BEGIN");
+      await setContext(finance, fixtureUsers[partnerIndex], firstCoupleId);
+      const transfer = (recipient) => finance.query(`INSERT INTO couple_finance_settlements
+        (couple_id,from_user_id,to_user_id,amount,currency,settled_on,created_by)
+        VALUES ($1,$2,$3,10,'RUB',CURRENT_DATE,$2)`, [firstCoupleId, fixtureUsers[partnerIndex], recipient]);
+      assert.equal((await transfer(fixtureUsers[0])).rowCount, 1);
+      await assert.rejects(transfer(fixtureUsers[3]), { code: "23514", constraint: "couple_finance_settlement_member_scope" });
+    } finally {
+      try { await finance.query("ROLLBACK"); } finally { finance.release(); }
+    }
     const chatId=randomUUID();
     const chat=await runtimePool.connect();
     try {

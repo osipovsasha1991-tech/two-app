@@ -19,6 +19,10 @@ function check(ok, stage) {
 export async function releaseFiles() {
   const dir = new URL("../database/migrations/", import.meta.url);
   const files = (await readdir(dir)).filter(f => f.endsWith(".sql")).sort();
+  return validateReleaseFiles(dir, files);
+}
+
+export async function validateReleaseFiles(dir, files) {
   check(files.length === 30, "queue");
   for (const [i, file] of files.slice(26,29).entries()) {
     const sql = await readFile(new URL(file, dir), "utf8");

@@ -1,3 +1,4 @@
+import { lockedMemberIds } from "@/lib/couple-membership";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -69,7 +70,7 @@ export async function GET(request: Request) {
     if (!coupleId) return NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403, headers: noStore });
     if (!(await consumeRateLimit(`couple-photos:read:user:${user.id}`, 120, 3600))) return jsonTooManyRequests();
     const rawCursor = new URL(request.url).searchParams.get("cursor");
-    let beforeAt: Date | null = null;
+    let beforeAt: string | null = null;
     let beforeId: string | null = null;
     let beforeAlbumOrder: number | null = null;
     if (rawCursor) {
@@ -81,10 +82,10 @@ export async function GET(request: Request) {
       const timestamp = isAlbumCursor ? parts[2] : isTimelineCursor ? parts[1] : isLegacyCursor ? parts[0] : "";
       const id = isAlbumCursor ? parts[3] : isTimelineCursor ? parts[2] : isLegacyCursor ? parts[1] : "";
       const parsed = new Date(timestamp);
-      if ((!isAlbumCursor && !isTimelineCursor && !isLegacyCursor) || (isAlbumCursor && !Number.isInteger(order)) || !Number.isFinite(parsed.getTime()) || parsed.toISOString() !== timestamp || !isUuid(id)) {
+      if ((!isAlbumCursor && !isTimelineCursor && !isLegacyCursor) || (isAlbumCursor && !Number.isInteger(order)) || !Number.isFinite(parsed.getTime()) || parsed.toISOString() !== timestamp.replace(/(\.\d{3})\d{3}Z$/u, "$1Z") || !isUuid(id)) {
         return NextResponse.json({ error: "Не удалось продолжить загрузку фотографий." }, { status: 400, headers: noStore });
       }
-      beforeAt = parsed;
+      beforeAt = timestamp;
       beforeId = id;
       beforeAlbumOrder = order;
     }
@@ -105,7 +106,8 @@ export async function GET(request: Request) {
     }
     const monthStart = month ? `${month}-01` : null;
     const result = await db.query(
-      `SELECT p.id, p.entry_id AS "entryId", p.album_id AS "albumId", p.sort_order AS "sortOrder",
+      `SELECT to_char(COALESCE(p.taken_at,p.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime",
+              p.id, p.entry_id AS "entryId", p.album_id AS "albumId", p.sort_order AS "sortOrder",
               p.calendar_event_id AS "calendarEventId", p.is_favorite AS "isFavorite", p.visibility,
               (p.owner_user_id=$11::uuid) AS "isMine", p.content_type AS "contentType", p.byte_size AS "byteSize", p.caption, p.taken_at AS "takenAt", p.created_at AS "createdAt",
               p.thumbnail_key AS "thumbnailKey", selected_link.sort_order AS "albumSortOrder",
@@ -128,19 +130,22 @@ export async function GET(request: Request) {
          AND ($7::text = '' OR p.caption ILIKE '%'||$7||'%' OR EXISTS (SELECT 1 FROM couple_album_photos search_link JOIN couple_albums search_album ON search_album.couple_id=search_link.couple_id AND search_album.id=search_link.album_id WHERE search_link.couple_id=p.couple_id AND search_link.photo_id=p.id AND (search_album.title ILIKE '%'||$7||'%' OR search_album.description ILIKE '%'||$7||'%')))
           AND ($8::timestamptz IS NULL OR
             ($2::uuid IS NULL AND (COALESCE(p.taken_at,p.created_at),p.id)<($8::timestamptz,$9::uuid)) OR
-            ($2::uuid IS NOT NULL AND (selected_link.sort_order<$13::integer OR (selected_link.sort_order=$13::integer AND (COALESCE(p.taken_at,p.created_at),p.id)<($8::timestamptz,$9::uuid)))))
+            ($2::uuid IS NOT NULL AND (selected_link.sort_order>$13::integer OR (selected_link.sort_order=$13::integer AND (COALESCE(p.taken_at,p.created_at),p.id)<($8::timestamptz,$9::uuid)))))
         GROUP BY p.id,selected_link.sort_order
         ORDER BY CASE WHEN $2::uuid IS NOT NULL THEN selected_link.sort_order END ASC NULLS LAST, COALESCE(p.taken_at,p.created_at) DESC,p.id DESC LIMIT $10::integer`,
       [coupleId, albumId, scope, tripId, favoriteOnly, monthStart, query, beforeAt, beforeId, PHOTO_PAGE_SIZE + 1, user.id, tripOnly, beforeAlbumOrder, photoId]);
     const hasMore = result.rows.length > PHOTO_PAGE_SIZE;
     const pageRows = hasMore ? result.rows.slice(0, PHOTO_PAGE_SIZE) : result.rows;
-    const photos = await Promise.all(pageRows.map(async (photo) => ({
-      ...photo,
-      url: `/api/couples/photos/${photo.id}`,
-      thumbnailUrl: photo.thumbnailKey ? `/api/couples/photos/${photo.id}?variant=thumbnail` : `/api/couples/photos/${photo.id}`,
-    })));
+    const photos = pageRows.map(({ cursorTime, ...photo }) => {
+      void cursorTime;
+      return {
+        ...photo,
+        url: `/api/couples/photos/${photo.id}`,
+        thumbnailUrl: photo.thumbnailKey ? `/api/couples/photos/${photo.id}?variant=thumbnail` : `/api/couples/photos/${photo.id}`,
+      };
+    });
     const last = pageRows.at(-1);
-    const sortAt = last ? new Date(last.takenAt || last.createdAt).toISOString() : null;
+    const sortAt = last?.cursorTime;
     const nextCursor = hasMore && last && sortAt ? albumId
       ? `a|${Number(last.albumSortOrder ?? last.sortOrder)}|${sortAt}|${last.id}`
       : `t|${sortAt}|${last.id}` : null;
@@ -191,8 +196,8 @@ export async function POST(request: Request) {
         failureStage = "verify_upload_context";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-        const membership = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
-        if (!membership.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
+        const memberIds = await lockedMemberIds(client, coupleId);
+        if (!memberIds.includes(user.id)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         let albumVisibility: "shared" | "private" | null = null;
         let albumOwnerId: string | null = null;
         if (albumId) {
@@ -316,9 +321,9 @@ export async function POST(request: Request) {
         };
         failureStage = "read_pending_object";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
-        const member = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1 FOR UPDATE", [user.id]);
-        if (member.rows[0]?.couple_id !== coupleId) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
+        const memberIds = await lockedMemberIds(client, coupleId);
+        if (!memberIds.includes(user.id)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         const upload = await client.query(`SELECT pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at
           FROM couple_photo_uploads WHERE id=$1 AND user_id=$2 AND couple_id=$3 FOR UPDATE`, [input.id,user.id,coupleId]);
         if (!upload.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Загрузка не найдена или уже завершена." }, { status: 404, headers: noStore }); }
@@ -410,8 +415,8 @@ export async function PATCH(request: Request) {
           return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore });
         }
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-        const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
-        if (!stillMember.rowCount) {
+        const memberIds = await lockedMemberIds(client, coupleId);
+        if (!memberIds.includes(user.id)) {
           await client.query("ROLLBACK");
           return NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403, headers: noStore });
         }
@@ -564,8 +569,8 @@ export async function DELETE(request: Request) {
       await client.query("BEGIN");
       await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [user.id]);
       await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
-      const member = await client.query("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE", [user.id, coupleId]);
-      if (!member.rowCount) {
+      const memberIds = await lockedMemberIds(client, coupleId);
+      if (!memberIds.includes(user.id)) {
         await client.query("ROLLBACK");
         return NextResponse.json({ error: "Фотография не найдена." }, { status: 404, headers: noStore });
       }

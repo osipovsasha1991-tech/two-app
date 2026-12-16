@@ -12,27 +12,37 @@ export const STAGING_PREFLIGHT_REQUIRED_ENV = [
 
 export function compareMigrationLedger(localVersions, registeredVersions) {
   const local = sortMigrationFiles(localVersions);
+  if (!local.length || new Set(local.map(name => name.slice(0, 10))).size !== local.length) {
+    throw new Error("The reviewed migration queue is empty or has a number collision.");
+  }
+  sortMigrationFiles(registeredVersions); // Validate syntax without reordering the received ledger.
   const registered = [...registeredVersions];
-  const localSet = new Set(local);
-  const unknown = registered.filter((version) => !localSet.has(version));
-  const registeredSet = new Set(registered);
-  const pending = local.filter((version) => !registeredSet.has(version));
-  return { local, registered, pending, unknown, consistent: unknown.length === 0 && pending.length === 0 };
+  const unknown = registered.filter(name => !local.includes(name));
+  const duplicates = new Set(registered).size !== registered.length;
+  const conflicts = registered.filter(name => local.some(file => file.slice(0, 10) === name.slice(0, 10) && file !== name));
+  const mismatch = registered.findIndex((name, index) => name !== local[index]);
+  const prefix = mismatch < 0 && registered.length > 0;
+  return {
+    local, registered, unknown, duplicates, conflicts, mismatch, prefix,
+    pending: prefix ? local.slice(registered.length) : null,
+    consistent: prefix && registered.length === local.length,
+  };
+}
+
+export function compareLedgerExport(local, data) {
+  if (data?.target_ok !== true || data.read_only !== true || !Array.isArray(data.versions) ||
+      data.registered !== data.versions.length || data.registered > 500 || data.duplicates !== false) {
+    throw new Error("Incomplete or unverified read-only ledger.");
+  }
+  return compareMigrationLedger(local, data.versions);
 }
 
 export function classifyStagingDatabaseState({ hasPublicObjects, hasJournal, hasBaselineMarker }) {
+  if (![hasPublicObjects, hasJournal, hasBaselineMarker].every(flag => typeof flag === "boolean")) return { kind: "indeterminate", canInitialize: false };
   if (!hasPublicObjects && !hasJournal && !hasBaselineMarker) return { kind: "empty", canInitialize: true };
   if (hasPublicObjects && !hasJournal && hasBaselineMarker) return { kind: "baseline-only", canInitialize: false };
   if (hasPublicObjects && hasJournal && hasBaselineMarker) return { kind: "initialized", canInitialize: false };
   return { kind: "inconsistent", canInitialize: false };
-}
-
-export function normalizeStagingDatabaseStateRow(row) {
-  return {
-    hasPublicObjects: Boolean(row?.has_public_objects),
-    hasJournal: Boolean(row?.has_journal),
-    hasBaselineMarker: Boolean(row?.has_baseline_marker),
-  };
 }
 
 export function buildStagingPreflight(env, { caFileExists, migrationFiles, staticSafety = {} }) {
@@ -55,6 +65,7 @@ export function buildStagingPreflight(env, { caFileExists, migrationFiles, stati
   add("PostgreSQL TLS CA", caFileExists ? "PASS" : "FAIL", caFileExists ? "CA-файл найден в разрешённом каталоге certs/." : "CA-файл отсутствует или находится вне certs/.");
   try {
     const versions = sortMigrationFiles(migrationFiles);
+    if (new Set(versions.map(name => name.slice(0, 10))).size !== versions.length) throw new Error("Duplicate migration number.");
     add("Локальная очередь миграций", versions.length ? "PASS" : "FAIL", versions.length ? `Найдено SQL-миграций: ${versions.length}; порядок имён корректен.` : "Каталог миграций пуст.");
   } catch {
     add("Локальная очередь миграций", "FAIL", "Имена файлов миграций имеют недопустимый формат.");
@@ -78,7 +89,7 @@ export function appendDatabasePreflight(checks, { connection, ledger }) {
   checks.push({ name: "RLS и member-limit trigger", status: "PASS", detail: "FORCE RLS, политики, триггер и свойства ролей проверены read-only." });
   const details = ledger.consistent
     ? `Ledger соответствует очереди (${ledger.registered.length} версий).`
-    : `Расхождение ledger: ожидают применения ${ledger.pending.join(", ") || "нет"}; неизвестны ${ledger.unknown.join(", ") || "нет"}.`;
+    : ledger.prefix ? `Ожидают применения ${ledger.pending.join(", ")}.` : "Не подтверждён непрерывный префикс очереди.";
   checks.push({ name: "Migration ledger", status: ledger.consistent ? "PASS" : "FAIL", detail: details });
   return checks;
 }
@@ -93,9 +104,9 @@ export function appendEmptyDatabasePreflight(checks, { connection }) {
 
 export function appendBaselineOnlyPreflight(checks, { connection }) {
   checks.push({ name: "Staging PostgreSQL identity", status: "PASS", detail: `Подключение подтверждено; база ${connection.database}; роль runtime проверена.` });
-  checks.push({ name: "Состояние схемы", status: "BLOCKED", detail: "Baseline marker есть, migration journal отсутствует; требуется отдельно проверить и безопасно продолжить migration queue." });
+  checks.push({ name: "Состояние схемы", status: "BLOCKED", detail: "Baseline marker есть, migration journal отсутствует; требуется расследование. Запуск init или очереди запрещён." });
   checks.push({ name: "Migration ledger", status: "BLOCKED", detail: "Журнал ещё не создан; версии миграций не зарегистрированы." });
-  checks.push({ name: "RLS и member-limit trigger", status: "PASS", detail: "Baseline-объекты проверены read-only." });
+  checks.push({ name: "RLS и member-limit trigger", status: "BLOCKED", detail: "Проверка полной схемы остановлена." });
   return checks;
 }
 

@@ -1,3 +1,4 @@
+import { lockedMemberIds } from "@/lib/couple-membership";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -26,8 +27,8 @@ async function beginMembershipTransaction(userId: string) {
       return { response: NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403 }) };
     }
     await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-    const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [userId, coupleId]);
-    if (!stillMember.rowCount) {
+    const memberIds = await lockedMemberIds(client, coupleId);
+    if (!memberIds.includes(userId)) {
       await client.query("ROLLBACK"); client.release();
       return { response: NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403 }) };
     }

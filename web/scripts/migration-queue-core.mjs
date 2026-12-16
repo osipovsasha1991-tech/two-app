@@ -1,4 +1,4 @@
-const CREATE_MIGRATION_JOURNAL_SQL = `CREATE TABLE IF NOT EXISTS schema_migrations (
+export const CREATE_MIGRATION_JOURNAL_SQL = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )`;
@@ -13,7 +13,7 @@ export function sortMigrationFiles(fileNames) {
 }
 
 /** Apply or skip a preloaded, ordered queue. Callers must hold the shared advisory lock. */
-export async function runMigrationQueueOnClient(client, migrations, { onStep } = {}) {
+export async function runMigrationQueueOnClient(client, migrations, { onStep, requireJournal = false } = {}) {
   const outcomes = [];
 
   for (const { version, sql } of migrations) {
@@ -47,7 +47,7 @@ export async function runMigrationQueueOnClient(client, migrations, { onStep } =
     try {
       await execute("begin", "BEGIN");
       failedStage = "create_migration_journal";
-      await execute(failedStage, CREATE_MIGRATION_JOURNAL_SQL);
+      if (!requireJournal) await execute(failedStage, CREATE_MIGRATION_JOURNAL_SQL);
 
       failedStage = "check_migration_version";
       const alreadyApplied = await execute(failedStage,

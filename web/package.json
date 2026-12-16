@@ -26,6 +26,8 @@
     "db:staging:diagnose": "node scripts/staging-db.mjs diagnose",
     "db:staging:permissions": "node scripts/staging-db.mjs permissions",
     "db:staging:state": "node scripts/staging-db.mjs state",
+    "db:staging:ledger": "node scripts/staging-db.mjs ledger",
+    "staging:compare-ledger": "node scripts/staging-compare-ledger.mjs",
     "db:staging:init": "node scripts/staging-db.mjs init",
     "db:staging:migrate": "node scripts/staging-db.mjs migrate",
     "db:staging:schema": "node scripts/staging-db.mjs schema",

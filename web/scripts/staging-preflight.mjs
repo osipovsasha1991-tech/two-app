@@ -6,13 +6,12 @@ import {
   appendEmptyDatabasePreflight,
   appendBaselineOnlyPreflight,
   buildStagingPreflight,
-  classifyStagingDatabaseState,
   compareMigrationLedger,
   renderStagingPreflight,
   stagingPreflightExitCode,
 } from "./staging-preflight-core.mjs";
 import { assertStagingTarget } from "../src/lib/staging-config-core.mjs";
-import { checkStagingRls, checkStagingSchema } from "./staging-db-core.mjs";
+import { checkStagingDatabaseState, checkStagingPermissions, checkStagingRls, checkStagingSchema } from "./staging-db-core.mjs";
 
 if (process.argv.length > 2) throw new Error("staging:preflight accepts no arguments.");
 
@@ -70,46 +69,31 @@ if (env.TWO_STAGING_PREFLIGHT_DB_READONLY === "1" && configCanConnect) {
       statement_timeout: 8000,
     });
     client = await pool.connect();
-    await client.query("BEGIN READ ONLY");
-    const identity = await client.query("SELECT current_database() AS database, current_user AS role, 1 AS one");
-    if (identity.rows[0]?.database !== target.database || identity.rows[0]?.role !== env.STAGING_DB_RUNTIME_ROLE || identity.rows[0]?.one !== 1) {
-      throw new Error("Staging database identity did not match the reviewed configuration.");
-    }
-    const stateResult = await client.query(`
-      SELECT
-        EXISTS (
-          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','S','f')
-        ) AS has_public_objects,
-        EXISTS (
-          SELECT 1 FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'schema_migrations' AND table_type = 'BASE TABLE'
-        ) AS has_journal,
-        EXISTS (
-          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = 'two_staging_meta' AND c.relname = 'baseline_install' AND c.relkind IN ('r','p')
-        ) AS has_baseline_marker
-    `);
-    const state = classifyStagingDatabaseState(stateResult.rows[0]);
-    if (state.kind === "inconsistent") throw new Error("Staging schema objects, journal, and baseline marker are inconsistent.");
-
-    if (state.kind === "empty") {
-      await checkStagingPermissions(client, target, env.STAGING_DB_RUNTIME_ROLE, env.STAGING_DB_MIGRATOR_ROLE);
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const runtime = env.STAGING_DB_RUNTIME_ROLE;
+    const migrator = env.STAGING_DB_MIGRATOR_ROLE;
+    const state = await checkStagingDatabaseState(client, target, runtime, migrationFiles, migrator);
+    checks = checks.filter(({ name }) => name !== "Состояние PostgreSQL, ledger и RLS");
+    if (state.schemaState === "empty") {
+      await checkStagingPermissions(client, target, runtime, migrator);
+      appendEmptyDatabasePreflight(checks, { connection: state });
+    } else if (state.schemaState === "baseline-only") {
+      appendBaselineOnlyPreflight(checks, { connection: state });
+    } else if (!state.migrationLedgerConsistent) {
+      const denied = state.migrationLedgerStatus === "access-denied";
+      checks.push({
+        name: "Migration ledger", status: denied ? "BLOCKED" : "FAIL",
+        detail: denied
+          ? "public.schema_migrations существует. Чтение runtime запрещено. Версии неизвестны, init запрещён."
+          : `Состояние журнала — ${state.migrationLedgerStatus}. Нужна отдельная сверка. Init запрещён.`,
+      });
+      checks.push({ name: "Проверка полной схемы и RLS", status: "BLOCKED", detail: "Соответствие очереди не подтверждено." });
     } else {
-      await checkStagingSchema(client, target, env.STAGING_DB_RUNTIME_ROLE, env.STAGING_DB_MIGRATOR_ROLE);
-      await checkStagingRls(client, target, env.STAGING_DB_RUNTIME_ROLE, env.STAGING_DB_MIGRATOR_ROLE);
-    }
-
-    let ledger;
-    if (state.kind === "initialized") {
-      const registered = await client.query("SELECT version FROM schema_migrations ORDER BY version");
-      ledger = compareMigrationLedger(migrationFiles, registered.rows.map(({ version }) => version));
+      await checkStagingSchema(client, target, runtime, migrator);
+      await checkStagingRls(client, target, runtime, migrator);
+      appendDatabasePreflight(checks, { connection: state, ledger: compareMigrationLedger(migrationFiles, state.registeredMigrationVersions) });
     }
     await client.query("ROLLBACK");
-    checks = checks.filter(({ name }) => !["Состояние PostgreSQL, ledger и RLS"].includes(name));
-    if (state.kind === "empty") appendEmptyDatabasePreflight(checks, { connection: { database: target.database } });
-    else if (state.kind === "baseline-only") appendBaselineOnlyPreflight(checks, { connection: { database: target.database } });
-    else appendDatabasePreflight(checks, { connection: { database: target.database }, ledger });
   } catch {
     if (client) {
       try { await client.query("ROLLBACK"); }

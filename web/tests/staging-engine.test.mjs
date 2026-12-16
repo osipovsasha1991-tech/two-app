@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import {
   assertAllowedStagingObjectKey,
@@ -13,7 +13,9 @@ import {
   parseStagingEmailAllowlist,
 } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
-import { applyStagingMigrationQueue, checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase, stagingBaselineDigest, STAGING_BASELINE_SQL_FILE } from "../scripts/staging-db-core.mjs";
+import { STAGING_BASELINE_SHA256 } from "../scripts/staging-ledger.mjs";
+import { compareLedgerExport } from "../scripts/staging-preflight-core.mjs";
+import { verifyStagingCandidate, applyStagingMigrationQueue, checkStagingDatabaseState, checkStagingPermissions, formatStagingDatabaseDiagnostic, initializeStagingDatabase, stagingBaselineDigest, STAGING_BASELINE_SQL_FILE } from "../scripts/staging-db-core.mjs";
 import { appendBaselineOnlyPreflight, appendDatabasePreflight, appendEmptyDatabasePreflight, buildStagingPreflight, classifyStagingDatabaseState, compareMigrationLedger, renderStagingPreflight, stagingPreflightExitCode } from "../scripts/staging-preflight-core.mjs";
 
 const stageHost = "stage-db.example.invalid";
@@ -242,59 +244,102 @@ test("runtime role cannot bypass or own tables and migration role owns the schem
   await assert.rejects(checkStagingPermissions(nonOwnerMigrator, target, "two_stage_runtime", "two_stage_migrator"), /migration role must own every table/u);
 });
 
-test("staging database state check confirms exact runtime identity and classifies an empty schema using SELECTs only", async () => {
-  const statements = [];
-  const client = { async query(sql) {
-    statements.push(sql);
-    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
-    if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [{ version: "2026120701_invites_rate_limits.sql" }, { version: "2026120801_couple_entries.sql" }] };
-    return { rows: [{ has_public_objects: false, has_journal: false, has_baseline_marker: false }] };
-  } };
-  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime", [
-    "2026120701_invites_rate_limits.sql", "2026120801_couple_entries.sql", "2026120901_profile_calendar_wishlist.sql",
-  ]);
-  assert.equal(state.schemaState, "empty");
-  assert.equal(state.canInitialize, true);
-  assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
-});
+const ledgerRole = "two_stage_migrator";
+const ledgerRuntime = "two_stage_runtime";
+const ledgerTarget = { database: "two_stage" };
+const ledgerQueue = ["2026120701_first.sql", "2026120801_second.sql", "2026120901_third.sql"];
+const table = { kind: "r", owned: true, readable: true, filtered: false };
 
-test("read-only staging state reports registered, pending, and unknown migration versions", async () => {
-  const statements = [];
-  const client = { async query(sql) {
-    statements.push(sql);
-    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
-    if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [
-      { version: "2026120701_invites_rate_limits.sql" },
-      { version: "2026120801_couple_entries.sql" },
-      { version: "2026120802_couple_photos.sql" },
-      { version: "2026120803_storage_deletion_outbox.sql" },
-      { version: "2026120804_couple_rls.sql" },
-      { version: "2026999999_unexpected.sql" },
-    ] };
-    return { rows: [{ has_public_objects: true, has_journal: true, has_baseline_marker: true }] };
-  } };
-  const local = [
-    "2026120701_invites_rate_limits.sql", "2026120801_couple_entries.sql", "2026120802_couple_photos.sql",
-    "2026120803_storage_deletion_outbox.sql", "2026120804_couple_rls.sql", "2026120901_profile_calendar_wishlist.sql",
+function ledgerQuery(sql, { role = ledgerRole, journal = table, marker = table, objects = true,
+  digest = STAGING_BASELINE_SHA256, versions = ledgerQueue, total = versions.length, login = role, readOnly = "on" } = {}) {
+  assert.match(sql, /^\s*SELECT\b/iu);
+  if (sql.includes("transaction_read_only")) return { rows: [{ ...ledgerTarget, role, login, one: 1, read_only: readOnly }] };
+  if (sql.includes("AS has_public_objects")) {
+    assert.match(sql, /pg_catalog\.pg_class/u);
+    assert.doesNotMatch(sql, /information_schema/u);
+    return { rows: [{ has_public_objects: objects, has_aux_schema: !!marker, objects: { public: journal, two_staging_meta: marker } }] };
+  }
+  if (sql.includes("FROM two_staging_meta.baseline_install")) return { rowCount: 1, rows: [{ id: 1, schema_sha256: digest }] };
+  assert.match(sql, /FROM public\.schema_migrations ORDER BY version/u);
+  return { rowCount: versions.length, rows: versions.map(version => ({ version, total })) };
+}
+
+test("state distinguishes an empty database from missing, hidden, inconsistent and unreadable ledgers", async () => {
+  const cases = [
+    [{ objects: false, journal: null, marker: null }, "empty"],
+    [{ objects: false, journal: null }, "journal-missing"],
+    [{ journal: null }, "journal-missing"],
+    [{ marker: null }, "inconsistent"],
+    [{ journal: { ...table, kind: "v" } }, "wrong-object-type"],
+    [{ marker: { ...table, owned: false } }, "owner-mismatch"],
+    [{ journal: { ...table, owned: false } }, "owner-mismatch"],
+    [{ journal: { ...table, filtered: true } }, "possibly-filtered"],
+    [{ journal: { ...table, readable: false }, role: ledgerRuntime }, "access-denied"],
+    [{ marker: { ...table, readable: false } }, "marker-unreadable"],
+    [{ digest: "a".repeat(64) }, "invalid-marker"],
+    [{ total: 4 }, "incomplete"],
+    [{ versions: [] }, "incomplete"],
+    [{ versions: ["invalid"] }, "inspection-error"],
+    [{ versions: [ledgerQueue[0], "2026999999_unexpected.sql"] }, "divergent"],
+    [{ versions: [ledgerQueue[0], ledgerQueue[2]] }, "divergent"],
+    [{ versions: [ledgerQueue[0]] }, "pending"],
+    [{}, "current"],
   ];
-  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime", local);
-  assert.deepEqual(state.pendingMigrationVersions, ["2026120901_profile_calendar_wishlist.sql"]);
-  assert.deepEqual(state.unknownMigrationVersions, ["2026999999_unexpected.sql"]);
-  assert.equal(state.migrationLedgerConsistent, false);
-  assert.ok(statements.every((sql) => /^\s*SELECT\b/iu.test(sql)));
+  for (const [options, expected] of cases) {
+    const statements = [];
+    const client = { query(sql) { statements.push(sql); return ledgerQuery(sql, options); } };
+    const state = await checkStagingDatabaseState(client, ledgerTarget, options.role ?? ledgerRole, ledgerQueue, ledgerRole);
+    assert.equal(state.migrationLedgerStatus, expected);
+    assert.equal(state.canInitialize, expected === "empty");
+    if (expected === "access-denied") {
+      assert.equal(state.migrationJournalExists, true);
+      assert.equal(state.versionsKnown, false);
+      assert.equal(statements.length, 2);
+    }
+    if (expected === "journal-missing") assert.equal(state.schemaState, options.objects === false ? "inconsistent" : "baseline-only");
+    if (expected === "pending") assert.deepEqual(state.pendingMigrationVersions, ledgerQueue.slice(1));
+    if (expected === "current") assert.equal(state.migrationLedgerConsistent, true);
+    if (!["current", "pending"].includes(expected)) assert.equal("pendingMigrationVersions" in state, false);
+  }
+  for (const options of [{ role: ledgerRuntime }, { login: ledgerRuntime }, { readOnly: "off" }]) {
+    const client = { query: sql => ledgerQuery(sql, options) };
+    await assert.rejects(checkStagingDatabaseState(client, ledgerTarget, ledgerRole, ledgerQueue, ledgerRole), /identity/);
+  }
+  for (const fragment of ["AS has_public_objects", "SELECT id, schema_sha256", "SELECT version,"]) {
+    const client = { query(sql) { if (sql.includes(fragment)) throw new Error("not for output"); return ledgerQuery(sql); } };
+    const state = await checkStagingDatabaseState(client, ledgerTarget, ledgerRole, ledgerQueue, ledgerRole);
+    assert.equal(state.migrationLedgerStatus, "inspection-error");
+    assert.equal(state.canInitialize, false);
+    assert.doesNotMatch(JSON.stringify(state), /not for output/u);
+  }
 });
 
-test("read-only state recognizes a committed baseline marker when the migration journal is absent", async () => {
-  const client = { async query(sql) {
-    if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_runtime", one: 1 }] };
-    return { rows: [{ has_public_objects: true, has_journal: false, has_baseline_marker: true }] };
-  } };
-  const state = await checkStagingDatabaseState(client, { host: stageHost, port: 5432, database: "two_stage" }, "two_stage_runtime");
-  assert.equal(state.publicSchemaHasObjects, true);
-  assert.equal(state.baselineMarkerExists, true);
-  assert.equal(state.migrationJournalExists, false);
-  assert.equal(state.schemaState, "baseline-only");
-  assert.equal(state.canInitialize, false);
+test("owner export is accepted only as a complete, unchanged and ordered prefix", () => {
+  const data = { versions: ledgerQueue.slice(0, 2), registered: 2, read_only: true, target_ok: true, duplicates: false };
+  assert.deepEqual(compareLedgerExport(ledgerQueue, data).pending, ledgerQueue.slice(2));
+  for (const invalid of [{ registered: 1 }, { read_only: false }, { target_ok: false }, { duplicates: true }]) {
+    assert.throws(() => compareLedgerExport(ledgerQueue, { ...data, ...invalid }));
+  }
+  const [a, b, c] = ledgerQueue;
+  for (const versions of [[a, c], [a, a], [b, a], [a, "2026120801_renamed.sql"], [a, "2031010101_unknown.sql"]]) {
+    assert.equal(compareLedgerExport(ledgerQueue, { ...data, versions }).pending, null);
+  }
+  assert.throws(() => compareMigrationLedger([a, a], [a]));
+  assert.throws(() => compareMigrationLedger([a, "2026120701_other.sql"], [a]));
+});
+
+test("5.2C pins baseline, ordered names and all candidate SQL bytes after LF normalization", async () => {
+  const file = path => readFile(new URL("../" + path, import.meta.url), "utf8");
+  const baseline = await file(STAGING_BASELINE_SQL_FILE);
+  const manifest = JSON.parse(await file("database/staging-5-2c.json"));
+  const names = (await readdir(new URL("../database/migrations", import.meta.url))).filter(name => name.endsWith(".sql")).sort();
+  const migrations = await Promise.all(names.map(async version => ({ version, sql: await file("database/migrations/" + version) })));
+  assert.deepEqual(verifyStagingCandidate(manifest, baseline, migrations), names);
+  assert.throws(() => verifyStagingCandidate(manifest, baseline + " ", migrations));
+  assert.throws(() => verifyStagingCandidate(manifest, baseline, migrations.slice(1)));
+  assert.throws(() => verifyStagingCandidate(manifest, baseline, [...migrations].reverse()));
+  migrations[16].sql += " ";
+  assert.throws(() => verifyStagingCandidate(manifest, baseline, migrations));
 });
 
 test("the immutable staging bootstrap matches the recorded d21d734 baseline across LF and CRLF", async () => {
@@ -326,8 +371,10 @@ function makeInitHarness({ failMigration = false, failAdminSql = null, failSql =
         if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ marker: state.marker ? "two_staging_meta.baseline_install" : null }] };
         if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.marker ? { rowCount: 1, rows: [{ schema_sha256: state.marker }] } : { rowCount: 0, rows: [] };
         if (sql.includes("AS owned_by_migrator")) return { rowCount: 1, rows: [{ owned_by_migrator: state.markerOwned, can_select: true, can_insert: true }] };
-        if (sql.includes("SELECT EXISTS") && sql.includes("pg_class")) return { rows: [{ has_objects: state.existingPublicObjects }] };
+        if (!sql.includes("AS journal_owned") && sql.includes("SELECT EXISTS") && sql.includes("pg_class")) return { rows: [{ has_objects: state.existingPublicObjects }] };
         if (sql === "SELECT 1 FROM schema_migrations WHERE version = $1") return { rowCount: state.applied.has(params[0]) ? 1 : 0, rows: [] };
+        if (sql.startsWith("CREATE TABLE IF NOT EXISTS schema_migrations")) state.journal = true;
+        if (sql.includes("AS journal_owned")) return { rows: [{ journal_owned: !!state.journal }] };
         if (sql === "BASELINE SQL") state.baselineRuns += 1;
         if (sql === "MIGRATION SQL" && state.failMigration) throw new Error("test migration failure");
         if (sql.startsWith("INSERT INTO two_staging_meta.baseline_install")) state.marker = params[0];
@@ -376,22 +423,18 @@ test("staging initializer uses one locked migrator client, resumes completed ver
   assert.ok(!populated.state.events.some((event) => event.sql === "CREATE EXTENSION IF NOT EXISTS pgcrypto"));
 });
 
-test("init resumes a known immutable baseline with no migration journal and applies migrations without rerunning the baseline", async () => {
+test("init refuses to recreate a missing journal on an existing baseline", async () => {
   const env = { ...stagingDbEnv(), STAGING_DB_ADMIN_USER: "stage_admin", STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime", STAGING_DB_MIGRATOR_PASSWORD: "migrator-secret", STAGING_DB_RUNTIME_PASSWORD: "runtime-secret" };
   const baselineSql = await readFile(new URL(`../${STAGING_BASELINE_SQL_FILE}`, import.meta.url), "utf8");
   const baselineHash = "7b9dc1ff4248c093ee8b02c9ab8434ed286fec92686466b66770c5002c12f486";
   const harness = makeInitHarness({ initialMarker: baselineHash, existingPublicObjects: true });
-  const result = await initializeStagingDatabase({
-    adminPool: harness.adminPool,
-    migrationPool: harness.migrationPool,
-    env,
-    schemaSql: baselineSql,
+  await assert.rejects(initializeStagingDatabase({
+    adminPool: harness.adminPool, migrationPool: harness.migrationPool, env, schemaSql: baselineSql,
     migrations: [{ version: "2026120701_invites_rate_limits.sql", sql: "MIGRATION SQL" }],
-  });
-  assert.equal(result.outcomes[0].status, "applied");
-  assert.equal(harness.state.marker, baselineHash);
+  }), /no verified migration journal/u);
   assert.equal(harness.state.baselineRuns, 0);
-  assert.equal(harness.state.applied.has("2026120701_invites_rate_limits.sql"), true);
+  assert.equal(harness.state.applied.size, 0);
+  assert.equal(harness.state.journal, undefined);
   assert.ok(!harness.state.events.some(({ sql }) => sql === baselineSql));
 });
 
@@ -549,10 +592,15 @@ function makeQueueHarness({ baselineMarker = true, migrationJournal = true, fail
       if (sql.includes("has_database_privilege($1, current_database()")) return { rows: [{ migrator_can_connect: true, migrator_can_use: true, migrator_can_create: true, runtime_can_connect: true, runtime_can_use: true, runtime_can_create: false, runtime_can_assume_migrator: false, migrator_owns_all_tables: true, runtime_owns_tables: false }] };
       if (sql.includes("FROM pg_roles WHERE")) return { rowCount: 1, rows: [{ rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false }] };
       if (sql.includes("FROM pg_auth_members")) return { rowCount: 0, rows: [] };
+      if (sql.includes("transaction_read_only") || sql.includes("AS has_public_objects") ||
+          sql.includes("SELECT id, schema_sha256") || sql.includes("SELECT version,")) {
+        return ledgerQuery(sql, {
+          journal: state.migrationJournal ? table : null, marker: state.baselineMarker ? table : null,
+          versions: [...state.applied].sort(), digest: state.digest,
+        });
+      }
+      if (sql.includes("AS verified")) return { rows: [{ verified: true }] };
       if (sql.includes("current_database()")) return { rows: [{ database: "two_stage", role: "two_stage_migrator" }] };
-      if (sql.includes("to_regclass('two_staging_meta.baseline_install')")) return { rows: [{ baseline_marker: state.baselineMarker ? "two_staging_meta.baseline_install" : null, migration_journal: state.migrationJournal ? "schema_migrations" : null }] };
-      if (sql.includes("SELECT schema_sha256 FROM two_staging_meta.baseline_install")) return state.baselineMarker ? { rowCount: 1, rows: [{ schema_sha256: "a".repeat(64) }] } : { rowCount: 0, rows: [] };
-      if (sql === "SELECT version FROM schema_migrations ORDER BY version") return { rows: [...state.applied].sort().map((version) => ({ version })) };
       if (sql === "SELECT 1 FROM schema_migrations WHERE version = $1") return { rowCount: state.applied.has(params[0]) ? 1 : 0, rows: [] };
       if (sql === "-- new staging migration" && params.length === 0 && failVersion) throw new Error("simulated migration error");
       if (sql.startsWith("INSERT INTO schema_migrations (version) VALUES ($1)")) state.applied.add(params[0]);
@@ -566,7 +614,7 @@ function makeQueueHarness({ baselineMarker = true, migrationJournal = true, fail
   };
 }
 
-test("queue-only staging migration resumes an initialized database despite an older baseline digest", async () => {
+test("queue-only staging migration resumes an initialized database only with the frozen digest and a complete prefix", async () => {
   const env = { ...stagingDbEnv(), STAGING_DB_MIGRATOR_ROLE: "two_stage_migrator", STAGING_DB_RUNTIME_ROLE: "two_stage_runtime" };
   const harness = makeQueueHarness();
   const versions = [
@@ -590,7 +638,13 @@ test("queue-only staging migration resumes an initialized database despite an ol
   assert.ok(harness.state.events.some(({ sql }) => sql.includes("pg_advisory_unlock")));
   assert.ok(!harness.state.events.some(({ sql }) => sql?.includes("CREATE SCHEMA IF NOT EXISTS two_staging_meta")));
   assert.ok(!harness.state.events.some(({ sql }) => sql === "-- already applied"));
-  assert.ok(harness.state.events.some(({ sql }) => sql.startsWith("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES")));
+  assert.ok(!harness.state.events.some(({ sql }) => /GRANT .*ALL TABLES|CREATE TABLE IF NOT EXISTS schema_migrations/u.test(sql)));
+  for (const breakState of [state => { state.digest = "a".repeat(64); }, state => state.applied.delete(versions[1])]) {
+    const broken = makeQueueHarness();
+    breakState(broken.state);
+    await assert.rejects(applyStagingMigrationQueue({ migrationPool: broken.pool, env, migrations }), /inconsistent/u);
+    assert.ok(!broken.state.events.some(({ sql }) => sql === "-- new staging migration"));
+  }
 });
 
 test("queue-only migration is exposed as a fixed staging command with no SQL or file arguments", async () => {
@@ -670,8 +724,9 @@ test("unified staging preflight reports missing variables, blocks unverified inf
 test("optional staging database preflight is read-only and cannot invoke migration helpers", async () => {
   const source = await readFile(new URL("../scripts/staging-preflight.mjs", import.meta.url), "utf8");
   assert.match(source, /default_transaction_read_only=on/u);
-  assert.match(source, /BEGIN READ ONLY/u);
-  assert.match(source, /SELECT version FROM schema_migrations/u);
+  assert.match(source, /BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY/u);
+  assert.match(source, /checkStagingDatabaseState/u);
+  assert.doesNotMatch(source, /information_schema\.tables/u);
   assert.doesNotMatch(source, /initializeStagingDatabase|runMigrationQueueOnClient|ALLOW_STAGING_DATABASE_OPERATION/u);
   assert.doesNotMatch(source, /client\.query\(["'`](?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b/iu);
 });

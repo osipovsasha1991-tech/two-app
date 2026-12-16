@@ -1,0 +1,43 @@
+{
+  "baseline": "7b9dc1ff4248c093ee8b02c9ab8434ed286fec92686466b66770c5002c12f486",
+  "prefixes": {
+    "26ead0fbeee199f85836968c3de89c8e8f25987c": 16,
+    "09b72dd7a4daa565d2795f1097b61a46d41d928f": 30,
+    "codex/two-ios-backend (local)": 31,
+    "5.2C": 32
+  },
+  "sha256": {
+    "2026120701_invites_rate_limits.sql": "af4e7527dc8ea555c4c7c1dcf6d778f4a328092f3e25044c55bb6e228e76ec89",
+    "2026120801_couple_entries.sql": "1d9a1c9b6d03eb6c70ebf433045c42ecf4fc60e48f1bc3235a906c0220d6fee7",
+    "2026120802_couple_photos.sql": "2f03e1029ab1b935b288135cc448878cdd835fc8d24ab0d0ade9fc4cc81028ab",
+    "2026120803_storage_deletion_outbox.sql": "998b4d73ea10419db6adaa2ba0d9ce441db5d217f458a06859db573a6b8bf0f0",
+    "2026120804_couple_rls.sql": "825737451871a0f28542bf817e15a7514811d931df67a74d71aca4f7a5073829",
+    "2026120901_profile_calendar_wishlist.sql": "cfe0579c0e1414ceeae95c5047972f41d80fc971ece4384c40f4680c9b0a0727",
+    "2026120902_calendar_event_occurrences.sql": "92fe71bd01597a4d71c48611fbf4bf2c62a0b5dc90d43e392080db0d54d656e3",
+    "2026120903_photo_calendar_links.sql": "48f6eb4b1de523632f857c4fe8bf4d8b69d397423ae16c1d9eb6b340def66735",
+    "2026120904_couple_albums.sql": "9d8fc7b1bd8e40754d274b70b9de1147070a79d582188f83b780610938d1c51e",
+    "2026120905_wishlist_images.sql": "acebe9b2e9409be8b8e8dfa1519c42937a6b65c684b7f8ff53353a3352cf59c2",
+    "2026120906_collection_workflows.sql": "d54da874b538f4e04268d04af79c63b85054c64cb5968aff6f709fa4e08f555c",
+    "2026120907_birthday_visibility.sql": "c5305ec879740a8daec895c724c9131832de04026d136729a640c58b72212c23",
+    "2026120908_calendar_time_zones.sql": "b670fb6fe41ca110c133eccb905cb3f8440aabf2bf6c13ab9f0849482da425f0",
+    "2026120909_collection_details.sql": "8e7d0803a45634f9f747661e6c3b661d1bc32801a2c32cd16db018337988f22a",
+    "2026120910_trip_album_links.sql": "cb2a93e171828f50a17870c07e561b7fbc54d43e8cc8bbe5999fa1823721ac81",
+    "2026120911_notifications.sql": "2aa1a4069db7826a2c694718bed4210e19eed01cb29b4ef02e775421bb0a537d",
+    "2026120912_calendar_occurrence_overrides.sql": "20a30dea8d2177271aa08faf9fa7abdc8e0873142431f09c28a6ea86090465c9",
+    "2026120913_couple_cover_photo.sql": "e908368efda5b99cce36178bdce3247793ecfb657b3d74977884f04025713b4d",
+    "2026120914_collection_modules.sql": "8dbd83fd462131cf7b14284a56b8a38f09f7c4323c261faf0ec40e87e10f33fe",
+    "2026120915_trips.sql": "0ec46b11a90ade22926dede57e0b63ecba5a3d418c2736bb882bbd1c6049fa90",
+    "2026120916_shared_finances.sql": "3fde6f61cfac1cfad41b93eeba197cb20d379782cd194fe31648ddf9337373fc",
+    "2026120917_memories_privacy_media.sql": "5e9173270e935f4bc9c6c38dd9d7f4b92d8e34f008f95e97277cb25c49a3c9a5",
+    "2026120918_notification_web_push.sql": "04253a1f2b4f64bd6d9978ee92e8a524168f54f824abea70c6fae186d27aaad7",
+    "2026120919_photo_album_legacy_write_compat.sql": "eb2b03e12979c4d1e355473223be736fa442810e3368dcf13abfb5eec54ed91b",
+    "2026121201_trip_booking_attachments.sql": "03829362f3d93f90ea699c3b295ac12791ec9546c3ff8ec175243e74158ddc4e",
+    "2026121202_outbox_conflict_visibility.sql": "737f75361cf87c8c7d6d724f5a2c15fba81bd4d4b6fd8a4c4bf593105fe15874",
+    "2026121301_messaging_membership.sql": "6de33bc1535dc34a3d8f8ccc10ed714be16f03959eefa1cfc1b5748b0d61a1db",
+    "2026121302_messaging_envelopes.sql": "6563acbd56e8860af5cde14d341430be5971b0767741881b0183ba828e6253dc",
+    "2026121303_rich_messaging.sql": "3f654f17dad25131da8d99e14b66c7b73d5ef5b5cd624ac0ac7a6e199e5d5476",
+    "2026121401_messenger_push.sql": "10b0e275f3be9a954867ed753837babe63388507af2f488dec9276cdc902cd51",
+    "2026121501_finance_member_scope.sql": "7031a9c4d809320076a9c7aa0a902ee99ff49d3e79f27c078b9a2925147a821c",
+    "2026121502_serialize_member_limit.sql": "04f9a38becd00bc6a52050a0655b79714d0687309ea241445526a089fd8d06c9"
+  }
+}

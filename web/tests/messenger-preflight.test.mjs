@@ -2,7 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { checkKeys, inspect, checkLedger, releaseFiles } from "../scripts/messenger-preflight.mjs";
+import { readdir } from "node:fs/promises";
+import { checkKeys, inspect, checkLedger, releaseFiles, validateReleaseFiles } from "../scripts/messenger-preflight.mjs";
+
+async function historicalRelease() {
+  const dir = new URL("../database/migrations/", import.meta.url);
+  const files = (await readdir(dir)).filter(name => name.endsWith(".sql")).sort();
+  return validateReleaseFiles(dir, files.slice(0, 30));
+}
+
+test("the historical 29 -> 30 release command refuses the extended migration queue", async () => {
+  await assert.rejects(releaseFiles(), /^Error: queue$/u);
+});
 
 test("Messenger release: current and historical AES keys must be distinct and canonical",()=>{
   const key=()=>randomBytes(32).toString("base64url");
@@ -14,7 +25,7 @@ test("Messenger release: current and historical AES keys must be distinct and ca
     assert.throws(()=>checkKeys({...env,TWO_MESSAGING_OLD_KEYS:JSON.stringify(value)}));
 });
 test("Messenger release: exact 29 -> 30, reject gaps, unexpected or partial versions",async()=>{
-  const files=await releaseFiles();
+  const files=await historicalRelease();
   const rows=files.map(version=>({version}));
   checkLedger(files,rows.slice(0,29),"before");
   checkLedger(files,rows,"after");
@@ -23,7 +34,7 @@ test("Messenger release: exact 29 -> 30, reject gaps, unexpected or partial vers
   }
 });
 test("Messenger release: read-only transaction rolls back on success, missing privileges or query failure",async()=>{
-  const files=await releaseFiles();
+  const files=await historicalRelease();
   for(const phase of ["before","after"]) for(const fail of ["","acl","sql"]) {
     const statements=[];
     const client={async query(sql) {
