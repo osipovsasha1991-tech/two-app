@@ -11,6 +11,7 @@ const route = await readFile(new URL("../src/app/api/notifications/route.ts", im
 const notificationData = await readFile(new URL("../src/lib/notification-data.ts", import.meta.url), "utf8");
 const worker = await readFile(new URL("../src/lib/notification-worker.ts", import.meta.url), "utf8");
 const ui = await readFile(new URL("../src/app/space/notification-center.tsx", import.meta.url), "utf8");
+const device = await readFile(new URL("../src/app/space/notification-device.tsx", import.meta.url), "utf8");
 
 test("notification settings accept only the complete fixed boolean contract", () => {
   assert.deepEqual(normalizeNotificationSettings({ eventsEnabled: true, birthdaysEnabled: false, anniversariesEnabled: true, travelEnabled: false, tasksEnabled: true, timeZone: "Europe/Moscow", quietHoursStart: "22:00", quietHoursEnd: "08:00" }), {
@@ -171,7 +172,12 @@ test("API keeps notification responses private and only updates rows through own
   assert.match(route, /EXISTS \(SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id\)/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id\)/u);
   assert.match(ui, /Системные уведомления/u);
-  assert.match(ui, /Notification\.requestPermission\(\)/u);
+  assert.match(ui, /useNotificationDevice\(\)/u);
+  assert.match(device, /Notification\.requestPermission\(\)/u);
+  assert.equal(device.match(/Notification\.requestPermission\(/gu)?.length, 1);
+  assert.match(device, /\(mode==="restore" \|\| mode==="enable"\) && env.permission==="default"/u);
+  assert.doesNotMatch(ui.replace(/<details[\s\S]*?<\/details>/gu, ""), /VAPID|Service Worker|Push-подписка|Восстановить подписку/u);
+  assert.match(ui, /Расширенная диагностика[\s\S]+Service Worker[\s\S]+VAPID/u);
   assert.match(ui, /formatTripDate\(item\.target_date, "short"\)/u);
   assert.match(ui, /closeButtonLabel="Закрыть уведомления"/u);
   assert.match(ui, /stickyHeader showCloseButton/u);

@@ -1,4 +1,36 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createECDH, createHash, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { getVapidHeaders } from "web-push";
+
+export function matchingVapidKeys(env) {
+  try {
+    const key=createECDH("prime256v1");
+    key.setPrivateKey(Buffer.from(env.WEB_PUSH_VAPID_PRIVATE_KEY,"base64url"));
+    return key.getPublicKey().equals(Buffer.from(env.WEB_PUSH_VAPID_PUBLIC_KEY,"base64url"));
+  } catch {return false;}
+}
+
+// Apple limits JWT refreshes. Reuse authorization only for this origin and signing identity.
+let appleAuth;
+export function providerAuth(endpoint, details, now=Date.now()){
+  const origin=new URL(endpoint).origin;
+  if(origin!=="https://web.push.apple.com")return {vapidDetails:details};
+  const identity=createHash("sha256").update(JSON.stringify(details)).digest("hex");
+  if(!appleAuth||appleAuth.identity!==identity||now>=appleAuth.refresh){
+    const headers=getVapidHeaders(origin,details.subject,details.publicKey,details.privateKey,"aes128gcm");
+    appleAuth={identity,headers,refresh:now+3600000};
+  }
+  return {headers:{...appleAuth.headers}};
+}
+
+export function pushFailure(error){
+  if(Number.isInteger(error?.statusCode)&&error.statusCode>=400&&error.statusCode<=599)return "HTTP_"+error.statusCode;
+  const code=error?.code??error?.cause?.code;
+  if(["ENOTFOUND","EAI_AGAIN"].includes(code))return "DNS";
+  if(["ETIMEDOUT","ESOCKETTIMEDOUT"].includes(code)||/timeout|timed out/i.test(error?.message??""))return "TIMEOUT";
+  if(/CERT|TLS|SSL/.test(String(code)))return "TLS";
+  if(["ENETUNREACH","ECONNRESET","ECONNREFUSED","EHOSTUNREACH"].includes(code))return "NETWORK";
+  return "SEND_FAILED";
+}
 import { deferDuringQuietHours, isValidTimeZone, localDateTimeToInstant } from "./notification-time-core.mjs";
 
 const MAX_SCHEDULE_DAYS = 366;
@@ -161,7 +193,7 @@ export function buildNotificationDeliveryCandidates({ events = [], automaticEven
       : [];
     for (const minutes of offsets) {
       const scheduledAt = new Date(start.getTime() - minutes * 60000);
-      const key = `calendar:${event.id}:${occurrence.toISOString()}:${minutes}`;
+      const key = calendarKey(event.id, occurrence.toISOString(), minutes);
       addSchedule(output, key, kind, scheduledAt, instant, settings);
     }
   }
@@ -171,7 +203,7 @@ export function buildNotificationDeliveryCandidates({ events = [], automaticEven
     if (!categoryEnabled(kind, settings)) continue;
     const date = String(event.startsAt ?? "").slice(0, 10);
     const scheduledAt = localDateTimeToInstant(date, "09:00", settings.timeZone);
-    if (scheduledAt) addSchedule(output, `automatic:${event.id}:${date}`, kind, scheduledAt, instant, settings);
+    if (scheduledAt) addSchedule(output, automaticKey(event.id, date), kind, scheduledAt, instant, settings);
   }
 
   for (const entry of entries) {
@@ -185,10 +217,39 @@ export function buildNotificationDeliveryCandidates({ events = [], automaticEven
     const reminderDaysBefore = isTask && [0, 1, 3, 7].includes(details.reminderDaysBefore) ? details.reminderDaysBefore : 0;
     const date = subtractDateOnlyDays(dueDate, reminderDaysBefore);
     const scheduledAt = date ? localDateTimeToInstant(date, "09:00", settings.timeZone) : null;
-    if (scheduledAt) addSchedule(output, `entry:${entry.id}:${kind}:${dueDate}:${reminderDaysBefore}`, kind, scheduledAt, instant, settings);
+    if (scheduledAt) addSchedule(output, entryKey(entry.id, kind, dueDate, reminderDaysBefore), kind, scheduledAt, instant, settings);
   }
 
   return [...output.values()].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt) || a.deliveryKey.localeCompare(b.deliveryKey)).slice(0, 4000);
+}
+
+const calendarKey = (id, occurrence, minutes) => `calendar:${id}:${occurrence}:${minutes}`;
+const automaticKey = (id, date) => `automatic:${id}:${date}`;
+const entryKey = (id, kind, date, days) => `entry:${id}:${kind}:${date}:${days}`;
+
+// Only resolve a neutral tag against records visible to the authenticated
+// recipient. No worker privileges, outbox lookup or event details in the push.
+export function resolveReminderTag(tag, { events, automaticEvents, entries }) {
+  if (!/^two-[a-f0-9]{24}$/.test(tag)) return null;
+  for (const event of events) {
+    if (event.automatic || !Array.isArray(event.reminders)) continue;
+    for (const offset of event.reminders) {
+      if (notificationDeliveryTag(calendarKey(event.id, event.occurrenceStart, offset)) === tag)
+        return { tab:"calendar", event:event.id, eventDate:event.occurrenceStart };
+    }
+  }
+  for (const event of automaticEvents) {
+    if (notificationDeliveryTag(automaticKey(event.id, event.startsAt.slice(0,10))) === tag)
+      return { tab:"calendar", event:event.id, eventDate:event.startsAt };
+  }
+  for (const entry of entries) {
+    const kind = entry.collection_category === "travel" ? "trip" : "task";
+    const date = kind === "trip" ? entry.details?.startsOn : entry.details?.dueDate;
+    const days = kind === "task" && [1,3,7].includes(entry.details?.reminderDaysBefore) ? entry.details.reminderDaysBefore : 0;
+    if (date && notificationDeliveryTag(entryKey(entry.id, kind, String(date).slice(0,10), days)) === tag)
+      return { tab:"collection", entry:entry.id };
+  }
+  return null;
 }
 
 export function notificationDeliveryTag(deliveryKey) {

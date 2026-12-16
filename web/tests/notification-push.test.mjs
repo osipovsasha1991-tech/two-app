@@ -9,6 +9,7 @@ import {
   isValidVapidConfig,
   buildNeutralPushPayload,
   notificationDeliveryTag,
+  resolveReminderTag,
   normalizePushSubscription,
   parseNotificationSubscriptionSecret,
   processNotificationDeliveries,
@@ -149,6 +150,18 @@ test("retry policy removes expired endpoints, dead-letters permanent responses, 
   assert.equal(retryPlan(403, 1, now).action, "dead-letter");
   assert.equal(retryPlan(503, 2, now).nextAttemptAt, "2026-12-10T12:01:00.000Z");
   assert.equal(retryPlan(null, 8, now).action, "dead-letter");
+});
+
+test("push click resolves only the visible reminder occurrence and never exposes it in the payload", () => {
+  const occurrenceStart="2027-01-03T08:00:00.000Z";
+  const sources={events:[{id:"event-1",occurrenceStart,reminders:[60]}],automaticEvents:[],entries:[]};
+  const [delivery]=buildNotificationDeliveryCandidates({...sources,settings:{timeZone:"UTC",eventsEnabled:true},now:new Date("2027-01-03T06:00:00Z")});
+  const payload=buildNeutralPushPayload(delivery.deliveryKey);
+  assert.doesNotMatch(payload,/event-1|2027-01/);
+  const {tag}=JSON.parse(payload);
+  assert.deepEqual(resolveReminderTag(tag,sources), {tab:"calendar",event:"event-1",eventDate:occurrenceStart});
+  assert.equal(resolveReminderTag(tag,{...sources,events:[]}),null);
+  assert.equal(resolveReminderTag(tag,{...sources,events:[{...sources.events[0],reminders:[]}]}),null);
 });
 
 test("delivery runner is fakeable, settles leases, and sends only a neutral payload", async () => {

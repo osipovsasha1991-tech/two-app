@@ -2,15 +2,19 @@ const CACHE_NAME = "two-public-static-v4";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.add(OFFLINE_URL)));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const response = await fetch(OFFLINE_URL, {cache:"no-store"});
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) throw Error("offline shell");
+    await cache.put(OFFLINE_URL, response);
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil((async () => {
-    const names = await caches.keys();
-    await Promise.all(names.filter((name) => name.startsWith("two-public-static-") && name !== CACHE_NAME).map((name) => caches.delete(name)));
-    await self.clients.claim();
-  })());
+  // Keep old, versioned Next assets for other windows. Never navigate a
+  // client on activation: it can still have drafts or unfinished uploads.
+  event.waitUntil(self.clients.claim());
 });
 
 self.addEventListener("message", (event) => {
@@ -40,15 +44,40 @@ self.addEventListener("push", (event) => {
       if(Number.isSafeInteger(n)&&n>=0)await self.navigator.setAppBadge?.(n);
     }catch{/* Foreground sync reconciles badges. */}
   })());
-  event.waitUntil(self.registration.showNotification("TWO", {
+  event.waitUntil((async()=>{
+    const options = {
     body: hint?"У вас новое сообщение в TWO":test?"Проверка уведомлений TWO":"В TWO есть новое напоминание.",
     icon: "/icon1",
     badge: "/icon1",
     ...(tag ? { tag } : {}),
     renotify: false,
-    data: hint?{hint}:{ path: "/space" },
-  }));
+    data: hint?{hint}:!test && tag?{reminder:tag}:{ path: "/space" },
+    };
+    try { await self.registration.showNotification("TWO", options); }
+    catch {
+      try { await self.registration.showNotification("TWO", {body:options.body,data:options.data}); }
+      catch {
+        console.error("[push] notification_display_failed");
+        throw new Error("notification_display_failed");
+      }
+    }
+  })());
 });
+
+function canNavigate(client) {
+  return new Promise(resolve => {
+    const channel = new MessageChannel();
+    const finish = ready => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(ready);
+    };
+    const timer = setTimeout(() => finish(false), 600);
+    channel.port1.onmessage = event => finish(event.data === true);
+    try { client.postMessage("TWO_NAVIGATION_CHECK", [channel.port2]); }
+    catch { finish(false); }
+  });
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
@@ -56,10 +85,14 @@ self.addEventListener("notificationclick", (event) => {
     const hint=event.notification.data?.hint;
     const url=new URL("/space", self.location.origin);
     if(typeof hint==="string" && /^[a-f0-9]{32}$/.test(hint))url.search="?tab=chats&push="+hint;
+    else if (/^two-[a-f0-9]{24}$/.test(event.notification.data?.reminder)) {
+      url.search="?tab=calendar&reminder="+event.notification.data.reminder;
+    }
     const target=url.href;
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const client of windows) {
       if (new URL(client.url).origin !== self.location.origin) continue;
+      if (!await canNavigate(client)) continue;
       const navigated = await client.navigate(target).catch(()=>null);
       if (navigated) return navigated.focus();
     }
@@ -75,7 +108,7 @@ self.addEventListener("fetch", (event) => {
   // Never cache API, navigation, RSC or personalized responses.
   if (url.pathname.startsWith("/api/") || request.mode === "navigate" || url.searchParams.has("_rsc") || request.headers.has("RSC")) {
     if (request.mode === "navigate") {
-      event.respondWith(fetch(request).catch(async () => (await caches.match(OFFLINE_URL)) || Response.error()));
+      event.respondWith(fetch(request).catch(async () => (await (await caches.open(CACHE_NAME)).match(OFFLINE_URL)) || Response.error()));
     }
     return;
   }
@@ -93,7 +126,7 @@ self.addEventListener("fetch", (event) => {
     try {
       const response = await fetch(request);
       const cacheControl = response.headers.get("Cache-Control") || "";
-      if (response.ok && response.type === "basic" && !/private|no-store/i.test(cacheControl)) await cache.put(request, response.clone());
+      if (response.ok && response.type === "basic" && !/private|no-store/i.test(cacheControl)) await cache.put(request, response.clone()).catch(()=>{});
       return response;
     } catch (error) {
       return (await cache.match(request)) || Promise.reject(error);

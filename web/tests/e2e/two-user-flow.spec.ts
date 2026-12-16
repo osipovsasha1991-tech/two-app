@@ -137,6 +137,284 @@ async function uploadPhoto(context: BrowserContext, options: {
   return upload.id;
 }
 
+// Simulate only platform APIs. Auth, registration, session checks and delivery use the local stack.
+test("notification recovery, permissions, device-only dismissal and PWA update", async ({page,browser},testInfo)=>{
+  test.setTimeout(120000);
+  const a=page.context();
+  const account=await registerAndVerify(a,"Тест уведомлений");
+  await api(a,"POST","/api/couples/create",{name:"Тест устройства"},201);
+  const mobile=testInfo.project.name!=="chromium-desktop";
+  const path="/api/notifications/push-subscription";
+  const device="http://push-sink:8765/push/"+randomUUID();
+  const home=appOrigin+"/space";
+  const hint=page.getByRole("complementary",{name:"Подсказка об уведомлениях"});
+  const panel=page.getByRole("region",{name:"Диагностика устройства"});
+  const restore=panel.getByRole("button",{name:"Восстановить уведомления"});
+  const verify=panel.getByRole("button",{name:"Отправить тестовое уведомление"});
+  const restored="Подключение уведомлений восстановлено. Отправьте тестовое уведомление, чтобы проверить доставку";
+  const status=async(ctx:BrowserContext,endpoint:string)=>(await api(ctx,"POST",path,{action:"status",endpoint})).data;
+  async function platform(tab:Page, endpoint:string){
+    await tab.addInitScript(({endpoint,mobile,keys})=>{
+      const stored=(key:string)=>localStorage.getItem("test:"+key);
+      const put=(key:string,value:string)=>localStorage.setItem("test:"+key,value);
+      const count=(key:string)=>put(key,String(Number(stored(key))+1));
+      const define=(obj:object,key:string,value:unknown)=>Object.defineProperty(obj,key,{configurable:true,value});
+      if(mobile){
+        define(navigator,"userAgent","Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+        define(navigator,"standalone",true);
+      }
+      define(window,"Notification",{
+        get permission(){return stored("permission")||"default";},
+        requestPermission(){
+          if(!navigator.userActivation?.isActive)throw Error("missing user gesture");
+          count("prompts");
+          put("permission","granted");
+          return Promise.resolve("granted");
+        }
+      });
+      define(window,"PushManager",class {});
+      const sub={
+        endpoint,
+        get options(){return {applicationServerKey:new Uint8Array(JSON.parse(stored("key")||"[]")).buffer};},
+        toJSON:()=>({endpoint,keys}),
+        async unsubscribe(){put("active","0");return true;}
+      };
+      const workers=new EventTarget();
+      const worker=Object.assign(new EventTarget(),{
+        active:{},update:async()=>{},
+        get waiting(){return stored("update")==="1"?{postMessage:(command:string)=>{
+          if(command!=="TWO_SKIP_WAITING")throw Error("unexpected command");
+          put("update","0");
+          workers.dispatchEvent(new Event("controllerchange"));
+        }}:null;},
+        pushManager:{
+          getSubscription:async()=>stored("active")==="1"?sub:null,
+          async subscribe(options:PushSubscriptionOptionsInit){
+            if(!options.userVisibleOnly||stored("permission")!=="granted"||stored("active")==="1")throw Error("unexpected subscription");
+            const bytes=Array.from(options.applicationServerKey as Uint8Array);
+            if(bytes.length!==65)throw Error("invalid key");
+            put("key",JSON.stringify(bytes));put("active","1");count("created");
+            return sub;
+          }
+        }
+      });
+      define(navigator,"serviceWorker",Object.assign(workers,{
+        register:async()=>worker, getRegistration:async()=>worker, ready:Promise.resolve(worker)
+      }));
+    },{endpoint,mobile,keys:{auth:randomBytes(16).toString("base64url"),p256dh:randomBytes(65).toString("base64url")}});
+  }
+  const metrics=()=>page.evaluate(()=>["prompts","created"].map(key=>Number(localStorage.getItem("test:"+key))));
+  const profile=async()=>{
+    await page.goto(home+"?tab=profile&settings=1");
+    await page.getByRole("button",{name:/^Уведомления/}).click();
+    await expect(panel).toBeVisible();
+  };
+  await platform(page,device);
+  await page.goto(home);
+  await expect(hint).toContainText(mobile?"На вашем iPhone не включены уведомления":"На вашем устройстве не включены уведомления");
+  expect(await metrics()).toEqual([0,0]);
+  const dismiss=hint.getByRole("button",{name:"Скрыть подсказку об уведомлениях"});
+  expect((await dismiss.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath("notification-home.png")});
+  await dismiss.click();
+  await expect(hint).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await page.evaluate(()=>localStorage.setItem("test:update","1"));
+  await page.reload();
+  await expect.poll(()=>page.evaluate(()=>localStorage.getItem("test:update"))).toBe("0");
+  await expect(page.getByRole("button",{name:"Обновить",exact:true})).toHaveCount(0);
+  await expect(page.getByText("Доступно обновление приложения.")).toHaveCount(0);
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await api(a,"POST","/api/auth/logout",{});
+  await api(a,"POST","/api/auth/login",account);
+  await page.goto(home);
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  expect(await metrics()).toEqual([0,0]);
+  const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  try {
+    await api(b,"POST","/api/auth/login",account);
+    const second=await b.newPage();
+    const other="http://push-sink:8765/push/"+randomUUID();
+    await platform(second,other);
+    await second.goto(home);
+    const secondHint=second.getByRole("complementary",{name:"Подсказка об уведомлениях"});
+    await secondHint.getByText("Включить уведомления").click();
+    await expect(secondHint).toHaveCount(0);
+    await expect.poll(async()=> (await status(b,other)).registered).toBe(true);
+    await expect.poll(()=>second.evaluate(()=>localStorage.getItem("test:prompts"))).toBe("1");
+    await second.evaluate(()=>{
+      localStorage.setItem("test:permission","denied");
+      window.dispatchEvent(new Event("focus"));
+    });
+    await secondHint.getByText("Включить уведомления").click();
+    await secondHint.getByRole("button",{name:"Настройки уведомлений в TWO"}).click();
+    const settings=second.getByRole("region",{name:"Диагностика устройства"});
+    await expect(settings).toContainText(mobile?"Разрешите уведомления для TWO в настройках iPhone":"Разрешите уведомления для TWO в настройках устройства");
+    await settings.getByRole("button",{name:"Восстановить уведомления"}).click();
+    expect(await second.evaluate(()=>localStorage.getItem("test:prompts"))).toBe("1");
+    await second.evaluate(()=>{
+      localStorage.setItem("test:permission","granted");
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(settings).toContainText("Устройство подключено");
+    await expect(second.locator("aside[aria-label='Подсказка об уведомлениях']")).toHaveCount(0);
+    await page.bringToFront();
+    await profile();
+    await panel.getByRole("button",{name:"Включить уведомления"}).click();
+    await expect(verify).toBeEnabled();
+    expect(await metrics()).toEqual([1,1]);
+    expect((await status(a,device)).registered).toBe(true);
+    expect((await status(b,device)).registered).toBe(false);
+    await api(a,"DELETE",path,{endpoint:device});
+    expect((await status(a,device)).registered).toBe(false);
+    await page.goto(home);
+    await expect.poll(async()=> (await status(a,device)).registered).toBe(true);
+    await expect(hint).toHaveCount(0);
+    await profile();
+    await expect(verify).toBeEnabled();
+    await page.route("**/api/notifications/push-subscription",route=>route.abort("failed"));
+    await restore.click();
+    await expect(panel.getByText("Не удалось восстановить уведомления. Попробуйте ещё раз",{exact:true})).toBeVisible();
+    await expect(verify).toBeDisabled();
+    await page.unroute("**/api/notifications/push-subscription");
+    await restore.click();
+    await expect(panel.getByText(restored,{exact:true})).toBeVisible();
+    await expect(verify).toBeEnabled();
+    expect(await metrics()).toEqual([1,1]);
+    expect((await status(b,other)).registered).toBe(true);
+    await panel.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await panel.screenshot({path:testInfo.outputPath("notification-recovery.png")});
+    await verify.click();
+    await expect(panel).toContainText("Служба уведомлений приняла запрос",{timeout:20000});
+    await panel.getByRole("button",{name:"Отключить",exact:true}).click();
+    await expect(panel).toContainText("Уведомления отключены на этом устройстве.");
+    await page.goto(home);
+    await expect(page.locator(".welcome")).toBeVisible();
+    await expect(hint).toHaveCount(0);
+    await profile();
+    await expect(panel).toContainText("Подключение не подтверждено");
+    expect(await metrics()).toEqual([1,1]);
+    expect((await status(a,device)).registered).toBe(false);
+    expect((await status(b,other)).registered).toBe(true);
+  } finally {await b.close();}
+});
+
+test("shopping redesign: lists, purchase, partner, live card and legacy fields",async({page,browser},testInfo)=>{
+  test.setTimeout(120000);
+  const a=page.context();
+  const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  const outsider=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  try{
+    await registerAndVerify(a,"Маша");
+    await registerAndVerify(b,"Миша");
+    await registerAndVerify(outsider,"Ирина");
+    const space=await api(a,"POST","/api/couples/create",{name:"Вместе"},201);
+    await api(b,"POST","/api/couples/join",{token:new URL(String(asRecord(space.data.invite).link)).pathname.split("/").at(-1)});
+    await api(outsider,"POST","/api/couples/create",{name:"Другая пара"},201);
+    const listApi="/api/couples/shopping-lists";
+    const entries="/api/couples/entries";
+    const create=async(name:string)=>asRecord((await api(b,"POST",listApi,{name},201)).data.list).id;
+    const id=await create("Продукты");
+    await create("Для дома");
+    await create("В поездку");
+    const legacy={shoppingListId:id,price:8.75,currency:"EUR",quantity:"2",unit:"кг",productCategory:"Фрукты"};
+    await api(b,"POST",entries,{kind:"collection",collectionCategory:"shopping",title:"Яблоки",details:legacy},201);
+    const get=async(ctx:BrowserContext)=>(await api(ctx,"GET",entries+"?kind=collection&category=shopping&shoppingListId="+id)).data.entries as JsonRecord[];
+    expect(await get(outsider)).toEqual([]);
+    const base=appOrigin+"/space?tab=collection&module=shopping";
+    const dialog=page.getByRole("dialog").last();
+    const click=async(name:string)=>page.getByRole("button",{name,exact:true}).click();
+    const snap=async(name:string)=>{
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      await page.screenshot({path:testInfo.outputPath("shopping-"+name+".png")});
+    };
+    const save=async()=>{
+      await dialog.getByRole("button",{name:"Сохранить"}).click();
+      await expect(dialog).toHaveCount(0);
+    };
+    await page.goto(base);
+    await click("+ Новый список");
+    await dialog.getByLabel("Название").fill("Дача");
+    await save();
+    await expect(page.getByRole("link",{name:/Дача/})).toBeVisible();
+    await snap("lists");
+    await page.getByRole("link",{name:/Дача/}).click();
+    await click("Переименовать список");
+    await dialog.getByLabel("Название").fill("На дачу");
+    await save();
+    await expect(page.getByRole("heading",{name:"На дачу"})).toBeVisible();
+    await page.goto(appOrigin+"/space");
+    const home=page.getByRole("link",{name:/Продукты/});
+    await home.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap("home");
+    await home.click();
+    await expect(page).toHaveURL(base+"&shopping="+id);
+    await click("Изменить товар");
+    await dialog.getByLabel("Название").fill("Яблоки зелёные");
+    await save();
+    expect((await get(b))[0].details).toMatchObject(legacy);
+    await click("+ Добавить товар");
+    await dialog.getByLabel("Название").fill("Молоко");
+    await dialog.getByLabel("Количество").fill("1,5 л");
+    await snap("form");
+    await dialog.getByText("Дополнительные параметры").click();
+    await snap("expanded");
+    await save();
+    const milk=page.locator("article").filter({hasText:"Молоко"});
+    await milk.getByLabel("Изменить товар").click();
+    await dialog.getByText("Дополнительные параметры").click();
+    await dialog.getByLabel(/Цена/).fill("124,50");
+    await dialog.getByLabel("Дата покупки").fill("2027-01-03");
+    await dialog.getByLabel("Магазин").fill("У дома");
+    await snap("options");
+    await save();
+    await expect(milk).toContainText("У дома");
+    const chats="/api/messaging/conversations";
+    const chat=String(asRecord((await api(b,"POST",chats+"/couple",{})).data.data).id);
+    const ref={type:"shopping",id,v:1};
+    await api(a,"POST",chats+"/"+chat+"/messages",{clientMessageId:randomUUID(),text:"",card:ref});
+    const partner=await b.newPage();
+    await partner.goto(appOrigin+"/space?tab=chats&conversation="+chat);
+    const history=partner.locator(".chat-history");
+    await expect(history).toContainText("Куплено 0 из 2",{timeout:15000});
+    await milk.getByLabel("Куплено").click();
+    await expect(milk.getByLabel("Вернуть в активные")).toBeVisible();
+    await expect(history).toContainText("Куплено 1 из 2",{timeout:20000});
+    await history.getByRole("link",{name:"Открыть",exact:true}).click();
+    await expect(partner).toHaveURL(base+"&shopping="+id);
+    await expect(partner.getByLabel("Вернуть в активные")).toBeVisible();
+    await page.reload();
+    await expect(milk.getByText(/Молоко/)).toHaveCSS("text-decoration-line","line-through");
+    const purchased=(await get(b)).find(i=>i.title==="Молоко")!;
+    expect(purchased.details).toMatchObject({store:"У дома",price:124.5,currency:"RUB",quantity:"1,5 л",purchaseDate:"2027-01-03",purchased:true});
+    expect(purchased.completedAt).toBeTruthy();
+    await snap("items");
+    await partner.getByLabel("Вернуть в активные").click();
+    await expect(milk.getByLabel("Куплено")).toBeVisible({timeout:22000});
+    await milk.getByLabel("Удалить товар").click();
+    await dialog.getByRole("button",{name:"Удалить",exact:true}).click();
+    await expect(milk).toHaveCount(0);
+    expect(await get(b)).toHaveLength(1);
+    const today=await page.evaluate(()=>new Intl.DateTimeFormat("sv-SE").format(new Date()));
+    const start=new Date(today+"T00:00:00Z");
+    start.setUTCDate(start.getUTCDate()-299);
+    await api(a,"POST","/api/couples/milestones",{kind:"relationship_start",title:"Вместе",date:start.toISOString().slice(0,10),showInCalendar:true,showOnHome:true},201);
+    await page.goto(appOrigin+"/space");
+    await expect(page.locator(".days-number")).toHaveText("300");
+    const next=page.locator(".next-event-card");
+    await expect(next).toContainText("300 дней вместе");
+    await expect(next).toContainText("Сегодня");
+    await expect(next).not.toContainText("↗");
+    await next.click({position:{x:12,y:12}});
+    await expect(page.locator(".calendar-event-card").filter({hasText:"300 дней вместе"})).toBeVisible();
+  }finally{await b.close();await outsider.close();}
+});
+
 test("two-user auth, pair data, media, travel, notifications, persistence and responsive home", async ({ page, browser }, testInfo) => {
   test.setTimeout(180_000);
   await page.addInitScript(() => {
@@ -369,7 +647,9 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
 
     await page.goto(`${appOrigin}/space`);
     await expect(page.locator("main.app-shell")).toBeVisible();
-    await expect(page.locator(".days-card h2", { hasText: "Дней вместе" })).toBeVisible();
+    const counterCaption = new Intl.PluralRules("ru").select(Number(summary.data.daysTogether));
+    const caption = (counterCaption==="one"?"день":counterCaption==="few"?"дня":"дней")+" вместе";
+    await expect(page.locator(".days-card h2")).toHaveText(caption);
     const featureGrid = page.locator(".home-feature-grid");
     const daysCard = featureGrid.locator(":scope > .days-card");
     const nextCard = featureGrid.locator(':scope > section[aria-label="Ближайшее событие"]');
@@ -393,7 +673,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.screenshot({ path: testInfo.outputPath(`two-user-flow-${testInfo.project.name}.png`), fullPage: true });
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
-    await expect(page.locator(".days-card h2", { hasText: "Дней вместе" })).toBeVisible();
+    await expect(page.locator(".days-card h2")).toHaveText(caption);
     const todayInMoscow = await page.evaluate(() => {
       const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
       const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
@@ -456,6 +736,33 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
     const monthSelector = page.getByRole("combobox", { name: "Месяц" });
     const yearSelector = page.getByRole("combobox", { name: "Год" });
+    const workspace = page.locator(".calendar-workspace");
+    const info = workspace.locator(".calendar-selected-day [data-day-kind]");
+    const choose = async (label:string, day:number) => {
+      const cell = workspace.locator("button[data-day-kind]").filter({hasText:new RegExp("^"+day+"$")});
+      await expect(cell).toHaveAccessibleName(new RegExp(label));
+      await cell.click();
+      await expect(info).toHaveText(label);
+      await expect(info.getByRole("button")).toHaveCount(0);
+      await expect(workspace.getByText("Обновляем календарь…")).toHaveCount(0);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    };
+    await yearSelector.selectOption("2026");
+    await monthSelector.selectOption("11");
+    await choose("Перенесённый выходной с 04.01",31);
+    await expect(workspace.locator(".calendar-event-card").filter({hasText:"TWO E2E calendar event"})).toHaveCount(1);
+    await expect(workspace.locator(".calendar-event-card").filter({hasText:"TWO E2E winter trip"})).toHaveCount(1);
+    await workspace.screenshot({path:testInfo.outputPath("ru-december.png")});
+    await workspace.getByRole("button",{name:"Следующий месяц"}).click();
+    await expect(yearSelector).toHaveValue("2027");
+    await choose("Новогодние каникулы",1);
+    await expect(workspace.locator(".calendar-event-card").filter({hasText:"TWO E2E winter trip"})).toHaveCount(1);
+    await choose("Рождество Христово",7);
+    await workspace.screenshot({path:testInfo.outputPath("ru-january.png")});
+    await monthSelector.selectOption("1");
+    await choose("Рабочая суббота · выходной перенесён на 22.02",20);
+    await choose("Перенесённый выходной с 20.02",22);
+    await workspace.screenshot({path:testInfo.outputPath("ru-february.png")});
     await monthSelector.selectOption("2");
     await yearSelector.selectOption("2027");
     await checkLayout(page, "calendar");
@@ -584,6 +891,14 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await notificationButton.click();
     const notificationDialog = page.getByRole("dialog", { name: "Ваши уведомления" });
     await expect(notificationDialog).toBeVisible();
+    const diagnostics=notificationDialog.getByRole("region",{name:"Диагностика устройства"});
+    const advanced=diagnostics.getByText("Расширенная диагностика");
+    await expect(diagnostics.getByText("Подписка сессии")).not.toBeVisible();
+    await advanced.click();
+    await expect(diagnostics.getByText("Подписка сессии")).toBeVisible();
+    await advanced.click();
+    await diagnostics.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await diagnostics.screenshot({path:testInfo.outputPath("push-device.png")});
     await expect(notificationButton).toHaveAttribute("aria-label", `Уведомления, непрочитанных: ${unreadCountBefore}`);
     const nestedScrollContainers = await notificationDialog.evaluate((element) => [...element.querySelectorAll<HTMLElement>("*")]
       .filter((child) => ["auto", "scroll"].includes(getComputedStyle(child).overflowY)).length);
@@ -781,9 +1096,19 @@ test("messaging: two independent clients, receipts, reconnect and personal archi
     for(const device of devices)await api(b,"POST","/api/notifications/push-subscription",{
       subscription:{endpoint:"http://push-sink:8765/push/"+device,keys:{auth:randomBytes(16).toString("base64url"),p256dh:randomBytes(65).toString("base64url")}}
     });
+    const pushPath="/api/notifications/push-subscription";
+    const endpointFor=(index:number)=>"http://push-sink:8765/push/"+devices[index];
+    const inspect=async(ctx:BrowserContext,testId?:unknown)=>(await api(ctx,"POST",pushPath,{action:"status",endpoint:endpointFor(0),testId})).data;
+    expect((await inspect(a)).registered).toBe(false);
+    expect((await inspect(b)).registered).toBe(true);
+    const trial=(await api(b,"POST",pushPath,{action:"test",endpoint:endpointFor(0)})).data;
+    expect(trial.queued).toBe(true);
+    await expect.poll(async()=>asRecord((await inspect(b,trial.testId)).report).state,{timeout:15000}).toBe("accepted");
+    expect((await fetch("http://push-sink:8765/received/"+devices[1])).status).not.toBe(204);
     const sent=await Promise.all([api(a,"POST",endpoint,item),api(a,"POST",endpoint,item)]);
     expect(asRecord(sent[0].data.data).message).toEqual(asRecord(sent[1].data.data).message);
     await api(a,"POST",endpoint,{...item,text:"другое"},409);
+    await expect.poll(async()=>asRecord((await inspect(b)).report).accepted,{timeout:15000}).toBe(1);
     for(const device of devices){
       await expect.poll(async()=> (await fetch("http://push-sink:8765/received/"+device)).status,{timeout:15000}).toBe(204);
       await api(b,"DELETE","/api/notifications/push-subscription",{endpoint:"http://push-sink:8765/push/"+device});
@@ -1185,6 +1510,25 @@ test("message push link resolves only live membership and preserves personal pre
     await page.goto(link);
     await expect(page.getByText("Из уведомления",{exact:true})).toBeVisible({timeout:15000});
     await expect(page.getByText("Новые сообщения",{exact:true})).toBeVisible();
+    const subPath="/api/notifications/push-subscription";
+    const device=randomUUID();
+    const endpoint="http://push-sink:8765/push/"+device;
+    const subscription={endpoint,keys:{auth:randomBytes(16).toString("base64url"),p256dh:randomBytes(65).toString("base64url")}};
+    await api(b,"POST",subPath,{subscription});
+    await api(b,"POST",subPath,{subscription});
+    const report=async(testId?:unknown)=>asRecord((await api(b,"POST",subPath,{action:"status",endpoint,testId})).data.report);
+    const path=base+"/"+id;
+    const response=await api(a,"POST",path+"/messages",{text:"Уже прочитано",clientMessageId:randomUUID()});
+    const throughSeq=String(asRecord(asRecord(response.data.data).message).seq);
+    await api(b,"POST",path+"/read",{throughSeq});
+    await expect.poll(async()=> (await report()).stopped,{timeout:15000}).toBe(1);
+    expect(await report()).toMatchObject({messages:1,accepted:0});
+    expect((await fetch("http://push-sink:8765/received/"+device)).status).toBe(404);
+    expect((await fetch("http://push-sink:8765/simulate/503/"+device,{method:"POST"})).status).toBe(204);
+    const trial=(await api(b,"POST",subPath,{action:"test",endpoint})).data;
+    await expect.poll(()=>report(trial.testId),{timeout:15000}).toMatchObject({state:"retry",status:503});
+    await expect.poll(()=>report(trial.testId),{intervals:[3000],timeout:45000}).toMatchObject({state:"accepted",status:201});
+    await api(b,"DELETE",subPath,{endpoint});
     await api(a,"POST","/api/notifications",{action:"messages",enabled:false,sounds:true});
     expect((await api(a,"GET","/api/notifications")).data.messages).toEqual({enabled:false,sounds:true});
     expect((await api(b,"GET","/api/notifications")).data.messages).toEqual({enabled:true,sounds:false});

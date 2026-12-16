@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
+import { resolveReminderTag } from "@/lib/notification-push-core.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie" };
@@ -66,6 +67,13 @@ export async function GET(request: Request) {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
     if (!(await consumeRateLimit(`notifications:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
+    const reminder = new URL(request.url).searchParams.get("reminder");
+    if (reminder !== null) {
+      if (!/^two-[a-f0-9]{24}$/.test(reminder)) return NextResponse.json({target:null}, {status:400,headers:noStore});
+      failureStage = "load_notification_sources";
+      const visible = await loadNotificationSourceData(db, user.id, new Date(Date.now() - 86400000), 368);
+      return NextResponse.json({target:resolveReminderTag(reminder,visible)}, {headers:noStore});
+    }
     failureStage = "create_notification_settings";
     const timeZone = clientTimeZone(request);
     await db.query(`INSERT INTO user_notification_settings (user_id, time_zone) VALUES ($1,$2::text)
@@ -86,15 +94,20 @@ export async function GET(request: Request) {
     const requestedLimit = Number(url.searchParams.get("limit"));
     const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(100, requestedLimit) : 40;
     failureStage = "load_notifications";
+    // Older versions generated a second, one-day-late key. Keep stored history
+    // untouched and suppress that exact key in both the feed and its badge.
+    const obsolete = sources.obsoleteKeys;
     const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
-        ORDER BY created_at DESC LIMIT $1`, [limit]);
+          AND n.dedupe_key <> ALL($2::text[])
+        ORDER BY created_at DESC LIMIT $1`, [limit, obsolete]);
     failureStage = "load_unread_count";
     const unread = await db.query(`SELECT count(*)::integer AS count FROM user_notifications n WHERE n.read_at IS NULL
         AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
-        AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))`);
+        AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
+        AND n.dedupe_key <> ALL($1::text[])`, [obsolete]);
     return NextResponse.json({ messages, notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings }, { headers: noStore });
   } catch (error) {
     console.error("Notification center request failed.", safeDatabaseDiagnostic(error, failureStage, requestId));

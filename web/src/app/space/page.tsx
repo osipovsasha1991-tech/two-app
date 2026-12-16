@@ -1,5 +1,8 @@
 
 "use client";
+import { Shopping } from "./shopping";
+import { useUpdateBlocker } from "../pwa-activity";
+import { APP_VERSION } from "../pwa-version";
 import {ShareProvider} from "./smart-cards";
 
 import { useState, useEffect, useCallback, useRef, type FormEvent } from "react";
@@ -14,10 +17,11 @@ import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
 import NotificationCenter from "@/app/space/notification-center";
+import { NotificationDeviceProvider, NotificationHint } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
-import { russianDayCount, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
+import { russianDayCount, russianDayNoun, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 
 const tabs = [
@@ -50,7 +54,7 @@ type HomeSummary = {
   daysFromRelationshipStart?: boolean;
   relationshipDuration?: { years: number; months: number; days: number } | null;
   relationshipStartDate?: string | null;
-  nextEvents?: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string }>;
+  nextEvents?: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string; relativeDate?: string }>;
   nextTrip?: { id: string; tripId: string; calendarEventId: string | null; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
   nextTasks?: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
   partnerWishlist?: Array<{ id: string; title: string; category: string; priority: number }>;
@@ -74,38 +78,6 @@ export default function Home() {
   const [chatPush,setChatPush]=useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [chatAccount,setChatAccount]=useState("");
-  useEffect(()=>{
-    if(!chatPush || !chatAccount || signingOut || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))return;
-    let last="",active=true,busy=false;
-    const controller=new AbortController();
-    async function refresh(){
-      if(busy || document.hidden)return;
-      busy=true;
-      try{
-        const reg=await navigator.serviceWorker.getRegistration();
-        const sub=await reg?.pushManager.getSubscription();
-        if(!active || !sub)return;
-        const enabled=Notification.permission==="granted";
-        const fingerprint=Notification.permission+JSON.stringify(sub.toJSON());
-        if(last===fingerprint)return;
-        const response=await fetch("/api/notifications/push-subscription",{
-          method:enabled?"POST":"DELETE",signal:controller.signal,
-          headers:{"Content-Type":"application/json","x-two-account":chatAccount},
-          body:JSON.stringify(enabled?{subscription:sub.toJSON()}:{endpoint:sub.endpoint})
-        });
-        if(response.ok && active){
-          last=fingerprint;
-          if(!enabled)await sub.unsubscribe();
-        }
-      }catch{/* Retry on foreground without requesting permission. */}
-      finally{busy=false;}
-    }
-    const change=(e:MessageEvent)=>{if(e.data==="TWO_PUSH_REFRESH")void refresh()};
-    void refresh();
-    document.addEventListener("visibilitychange",refresh);
-    navigator.serviceWorker.addEventListener("message",change);
-    return ()=>{active=false;controller.abort();document.removeEventListener("visibilitychange",refresh);navigator.serviceWorker.removeEventListener("message",change)};
-  },[chatPush,chatAccount,signingOut]);
   const [unread,setUnread]=useState(0);
 
   const [signOutError, setSignOutError] = useState(false);
@@ -135,6 +107,7 @@ export default function Home() {
   const [avatarStage, setAvatarStage] = useState<"uploading" | "processing" | null>(null);
   const [avatarMessage, setAvatarMessage] = useState("");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  useUpdateBlocker(uploadingAvatar || !!selectedAvatarFile || savingProfile);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
   const homeSummaryRef = useRef<HomeSummary | null>(null);
@@ -427,11 +400,17 @@ export default function Home() {
 
         if (!authResponse.ok) {
           const hint=new URLSearchParams(location.search).get("push");
+          const reminder=new URLSearchParams(location.search).get("reminder");
+          if (reminder && /^two-[a-f0-9]{24}$/.test(reminder)) {
+            router.replace("/auth?next="+encodeURIComponent("/space?tab=calendar&reminder="+reminder));
+            return;
+          }
           router.replace(hint && /^[a-f0-9]{32}$/.test(hint)?"/auth?next="+encodeURIComponent("/space?tab=chats&push="+hint):"/auth?next=/");
           return;
         }
 
         const account=await authResponse.json();
+        if (active) setProfileId(account.user.id);
         if(active && account.messagingEnabled){setChatAccount(account.user.id);setChatPush(account.messengerPush===true);}
         const coupleResponse = await fetch("/api/couples/mine", {
           cache: "no-store",
@@ -479,8 +458,24 @@ export default function Home() {
   }, [router]);
 
   useEffect(() => {
+    let resolving: AbortController | undefined;
     const syncTab = (event?: PopStateEvent) => {
+      resolving?.abort();
       const params = new URLSearchParams(window.location.search);
+      const reminder = params.get("reminder");
+      if (reminder && /^two-[a-f0-9]{24}$/.test(reminder)) {
+        resolving = new AbortController();
+        const {signal} = resolving;
+        const original = location.href;
+        void fetch("/api/notifications?reminder=" + reminder, {cache:"no-store",signal})
+          .then(response => response.ok ? response.json() : null)
+          .then(data => {
+            if (signal.aborted || original !== location.href || !data?.target) return;
+            const target = new URLSearchParams(data.target);
+            history.replaceState(history.state, "", "/space?" + target);
+            syncTab();
+          }).catch(() => { /* Keep the calendar available for an expired reminder. */ });
+      }
       const tab = params.get("tab") || "home";
       const nextTab = tabs.some((item) => item.id === tab) ? tab : "home";
       pendingScrollRestore.current = typeof event?.state?.twoScrollY === "number"
@@ -494,14 +489,27 @@ export default function Home() {
       setFocusCalendarEventDate(params.get("eventDate"));
       setFocusPhotoId(params.get("photo"));
       const wish=params.get("wish");
+      const section=params.get("section");
+      if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
       setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
       setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
     syncTab();
     window.addEventListener("popstate", syncTab);
-    return () => window.removeEventListener("popstate", syncTab);
+    return () => { resolving?.abort(); window.removeEventListener("popstate", syncTab); };
   }, []);
+
+  useEffect(() => {
+    function rememberSection() {
+      if (activeTab !== "profile") return;
+      const url = new URL(location.href);
+      url.searchParams.set("section", profileSection);
+      history.replaceState(history.state, "", url);
+    }
+    window.addEventListener("two:before-update", rememberSection);
+    return () => window.removeEventListener("two:before-update", rememberSection);
+  }, [activeTab, profileSection]);
 
   useEffect(() => {
     const navigate = (event: Event) => {
@@ -595,11 +603,17 @@ export default function Home() {
         <div className="brand">TWO<span>.</span></div>
       </header>
 
+      <NotificationDeviceProvider account={signingOut ? "" : profileId}>
       <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
+            <NotificationHint onSettings={()=>{
+              activateTab("profile",false);
+              setProfileSettings(true);
+              window.history.pushState({...window.history.state, twoTab:"profile", twoProfileSettings:true, twoScrollY:0}, "", "/space?tab=profile&settings=1");
+            }}/>
             <div className="home-overview">
               <section className="welcome">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
@@ -612,22 +626,22 @@ export default function Home() {
                 {couple ? <section className="days-card">
                   <p className="eyebrow light">ВАША ИСТОРИЯ</p>
                   <div className="days-number">{homeSummary && Object.hasOwn(homeSummary, "daysTogether") ? homeSummary.daysTogether ?? "—" : "—"}</div>
-                  <h2>{homeSummary?.daysFromRelationshipStart ? "Дней вместе" : "Дней в TWO"}</h2>
+                  <h2 className="first-letter:uppercase">{russianDayNoun(homeSummary?.daysTogether ?? 0)} {homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h2>
                   <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
                   {homeSummary?.daysFromRelationshipStart && homeSummary.daysInTwo !== null && homeSummary.daysInTwo !== undefined && <p className="mt-1 text-xs text-white/75">Пространству TWO — {russianDayCount(homeSummary.daysInTwo)}</p>}
                   {homeSummary?.errors?.includes("relationship") && <button type="button" onClick={retryHomeSummary} className="mt-2 text-sm text-white underline">Повторить</button>}
                   <div className="card-decoration">TWO</div>
                 </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
-                <section aria-label="Ближайшее событие" className="next-event-card rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
+                <section aria-label="Ближайшее событие" className="next-event-card relative rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
                   <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
                   {homeSummary?.errors?.includes("nextEvents") ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось загрузить ближайшее событие.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
                     : homeSummary?.nextEvents?.[0] ? (() => {
                       const event = homeSummary.nextEvents[0];
                       const eventDate = new Date(event.startsAt);
-                      return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)]">
-                        <span className="min-w-0"><span className="block truncate font-medium">{event.title}</span><span className="mt-1 block text-sm text-[var(--muted)]">{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span></span>
-                        <span aria-hidden="true" className="shrink-0 text-[var(--gold)]">↗</span>
+                      return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 block w-full rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)] after:absolute after:inset-0">
+                        <span className="block truncate font-medium">{event.title}</span>
+                        <span className="mt-1 block text-sm text-[var(--muted)]">{event.relativeDate && event.relativeDate+" · "}{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span>
                       </button>;
                     })() : homeSummary ? <p className="mt-2 text-sm text-[var(--muted)]">Пока нет ближайших событий</p>
                       : homeSummaryLoadError ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось обновить главную.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
@@ -670,6 +684,7 @@ export default function Home() {
                 : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
               {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} {russianEntryNoun(summary.expenseCount)}</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
+              {couple && activeTab==="home" && <Shopping home/>}
             </div>
         </div>}
         {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>
@@ -709,7 +724,7 @@ export default function Home() {
               }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
-                <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Категории, Push и непрочитанные сообщения</p></div>
+                <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
                 <NotificationCenter />
               </section>
               <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
@@ -724,6 +739,7 @@ export default function Home() {
               <div className="settings-signout mt-5 border-t border-[var(--line)] pt-4">
                 <button type="button" onClick={() => void handleSignOut()} disabled={signingOut} className="min-h-11 w-full rounded-xl border border-[var(--color-error)] px-4 py-2 text-sm font-medium text-[var(--color-error)] disabled:opacity-60">{signingOut ? "Выходим…" : "Выйти из аккаунта"}</button>
               </div>
+              <p className="mt-4 text-center text-xs text-[var(--muted)]">Версия приложения {APP_VERSION}</p>
             </section> : <>
               <div role="tablist" aria-label="Разделы профиля" className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
@@ -796,6 +812,7 @@ export default function Home() {
       </AppDialog>}
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
       </ShareProvider>
+      </NotificationDeviceProvider>
     </main>
   );
 }

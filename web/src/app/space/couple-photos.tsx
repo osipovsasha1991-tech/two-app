@@ -6,6 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
 import AppDialog from "@/components/app-dialog";
+import { useUpdateBlocker } from "../pwa-activity";
 import { imageContentType } from "@/lib/image-upload-client.mjs";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 
@@ -60,6 +61,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   const [pendingDelete, setPendingDelete] = useState<Photo | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  useUpdateBlocker(busy || showUploader || files.length > 0);
   const touchStartX = useRef<number | null>(null);
   const pinchStartDistance = useRef<number | null>(null);
   const handledFocusPhotoId = useRef<string | null>(null);

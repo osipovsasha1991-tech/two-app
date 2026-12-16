@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import AppDialog from "@/components/app-dialog";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 import { formatNotificationBody } from "@/lib/notification-core.mjs";
+import { useNotificationDevice } from "./notification-device";
 
 type Settings = {
   eventsEnabled: boolean;
@@ -38,7 +39,11 @@ const settingLabels: Array<[SettingToggle, string]> = [
 ];
 
 export default function NotificationCenter() {
-  const [open, setOpen] = useState(false);
+  const {open,setOpen,device,request,operation,sync,feedback} = useNotificationDevice();
+  const permission=device.permission
+    ? {granted:"Разрешено",denied:"Запрещено",default:"Не запрошено"}[device.permission]
+    : "Не поддерживается";
+  const connecting=operation==="restore"||operation==="enable"||operation==="disable";
   const [items, setItems] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [settings, setSettings] = useState<Settings>(defaultSettings);
@@ -46,10 +51,8 @@ export default function NotificationCenter() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [messages,setMessages]=useState<{enabled:boolean;sounds:boolean}|null>(null);
-  const [permission,setPermission]=useState("Не поддерживается");
-  const [pushAvailable, setPushAvailable] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(false);
-  const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
+  const [testCode, setTestCode] = useState<number>();
+  const [testResult,resultText]=useState("");
   const [relativeNow, setRelativeNow] = useState(() => new Date());
 
   const load = useCallback(async () => {
@@ -69,24 +72,15 @@ export default function NotificationCenter() {
     } finally { setLoading(false); }
   }, []);
 
-  const loadPushConfig = useCallback(async () => {
-    if("Notification" in window)setPermission({granted:"Разрешено",denied:"Запрещено",default:"Не запрошено"}[Notification.permission]);
-    try {
-      const response = await fetch("/api/notifications/push-subscription", { cache: "no-store" });
-      if (!response.ok) return;
-      const config = await response.json();
-      setPushAvailable(config.available === true);
-      setPushPublicKey(typeof config.publicKey === "string" ? config.publicKey : null);
-      if (config.available && "serviceWorker" in navigator && "PushManager" in window) {
-        const registration = await navigator.serviceWorker.ready;
-        setPushEnabled(Boolean(await registration.pushManager.getSubscription()));
-      }
-    } catch { setPushAvailable(false); }
-  }, []);
+  useEffect(()=>{
+    if (!open) return;
+    const timer=setTimeout(()=>void sync("check"),0);
+    return ()=>clearTimeout(timer);
+  },[open,sync]);
 
   // The fetch synchronizes the unread badge with server state; it is not derived from local props.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); void loadPushConfig(); }, [load, loadPushConfig]);
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     const refresh = () => setRelativeNow(new Date());
@@ -121,11 +115,26 @@ export default function NotificationCenter() {
   }
   async function testMessage(){
     setBusy(true);
+    resultText("Проверяем подключение…");
+    setTestCode(undefined);
     try{
-      const response=await fetch("/api/notifications/push-subscription",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"test"})});
-      setMessage(response.ok&&(await response.json()).queued?"Проверка в очереди. Дождитесь системного уведомления.":"Проверка недоступна. Проверьте подписку или попробуйте позже.");
-    }catch{setMessage("Не удалось поставить проверку в очередь.");}
-    finally{setBusy(false);}
+      const sub=await (await navigator.serviceWorker.getRegistration("/"))?.pushManager.getSubscription();
+      if(!sub)return resultText("Нет подключения. Восстановите уведомления.");
+      const test=await request({endpoint:sub.endpoint,action:"test"});
+      if(!test.queued || !test.testId)return resultText("Не удалось поставить уведомление в очередь.");
+      resultText("Уведомление в очереди.");
+      for(let i=0;i<8;i++){
+        await new Promise(resolve=>setTimeout(resolve,2500));
+        const {report,registered}=await request({endpoint:sub.endpoint,action:"status",testId:test.testId});
+        if(!registered)return resultText("Устройство отключено. Восстановите уведомления.");
+        setTestCode(report?.status);
+        if(report?.state==="accepted")return resultText("Служба уведомлений приняла запрос. Показ на устройстве не подтверждён.");
+        if(report?.state==="failed")return resultText("Отправка остановлена.");
+        if(report?.state==="retry")return resultText("Ошибка отправки. Запланирована повторная попытка.");
+      }
+      resultText("Уведомление в очереди. Ответ службы ещё не получен.");
+    }catch{resultText("Не удалось подтвердить результат. Проверьте подключение и повторите позже.");}
+    finally{setBusy(false);void sync("check");}
   }
   async function markRead(id: string) {
     setBusy(true);
@@ -182,63 +191,10 @@ export default function NotificationCenter() {
     finally { setBusy(false); }
   }
 
-  async function togglePush() {
-    if (!pushAvailable || !pushPublicKey) return;
-    const isIos = /iphone|ipad|ipod/iu.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const standalone = window.matchMedia("(display-mode: standalone)").matches || ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
-    if (isIos && !standalone) {
-      setMessage("На iPhone сначала добавьте TWO на экран Домой и откройте установленное приложение.");
-      return;
-    }
-    if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
-      setMessage("Этот браузер не поддерживает системные уведомления TWO.");
-      return;
-    }
-    setBusy(true);
-    try {
-      if (pushEnabled) {
-        const registration = await navigator.serviceWorker.ready;
-        const existing = await registration.pushManager.getSubscription();
-        if (!existing) { setPushEnabled(false); return; }
-        const removed = await fetch("/api/notifications/push-subscription", {
-          method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: existing.endpoint }),
-        });
-        if (!removed.ok) throw new Error("Не удалось выключить уведомления на сервере.");
-        await existing.unsubscribe();
-        setPushEnabled(false);
-        setMessage("Системные уведомления отключены для этого устройства.");
-        return;
-      }
-      // This call is made directly from the user's button action, before any permission-related await.
-      const permissionRequest = Notification.requestPermission();
-      const permission = await permissionRequest;
-      setPermission({granted:"Разрешено",denied:"Запрещено",default:"Не запрошено"}[permission]);
-      if (permission !== "granted") {
-        setMessage("Разрешение на системные уведомления не выдано.");
-        return;
-      }
-      const registration = await navigator.serviceWorker.ready;
-      const existing = await registration.pushManager.getSubscription();
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      if (timeZone !== settings.timeZone) {
-        const next = { ...settings, timeZone };
-        const saved = await send("settings", { settings: next });
-        setSettings(saved.settings);
-      }
-      const applicationServerKey = Uint8Array.from(atob(pushPublicKey.replace(/-/gu, "+").replace(/_/gu, "/") + "=".repeat((4 - pushPublicKey.length % 4) % 4)), (character) => character.charCodeAt(0));
-      const subscription = existing ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
-      const response = await fetch("/api/notifications/push-subscription", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: subscription.toJSON() }),
-      });
-      if (!response.ok) {
-        await subscription.unsubscribe();
-        throw new Error("Не удалось сохранить подписку на этом устройстве.");
-      }
-      setPushEnabled(true);
-      setMessage("Системные уведомления включены на этом устройстве.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Не удалось настроить системные уведомления.");
-    } finally { setBusy(false); }
+  function changeDevice(mode:"restore"|"enable"|"disable") {
+    resultText("");
+    setTestCode(undefined);
+    void sync(mode);
   }
 
   function openTarget(item: Notification) {
@@ -269,17 +225,66 @@ export default function NotificationCenter() {
             <p className="mt-2 text-[11px] text-[var(--muted)]">Часовой пояс: {settings.timeZone}</p>
           </div>
           <div className="mt-4 border-t border-[var(--line)] pt-3">
-            <div className="flex items-center justify-between gap-3"><div><h3 className="font-serif text-base">Системные уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Только нейтральное напоминание без подробностей.</p></div>
-              <button type="button" data-button-variant="primary" disabled={busy || !pushAvailable} onClick={() => void togglePush()} className="min-h-10 shrink-0 rounded-full bg-[var(--forest)] px-4 text-xs font-medium text-white transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)] disabled:opacity-50">{pushEnabled ? "Отключить" : "Включить"}</button></div>
-            {!pushAvailable && <p className="mt-2 text-xs text-[var(--muted)]">Системные уведомления пока не настроены на сервере.</p>}
-            {pushEnabled && <p className="mt-2 text-xs text-[var(--muted)]">Подписка активна на этом устройстве.</p>}
+            <h3 className="font-serif text-base">Системные уведомления</h3>
+            <section aria-label="Диагностика устройства" className="mt-2 grid min-w-0 gap-2 rounded-xl bg-[var(--paper)] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <h4 className="font-serif text-lg">Это устройство</h4>
+                {device.supported && device.permission!=="denied" &&
+                  <button type="button" className="min-h-11 text-[var(--forest)] underline underline-offset-2"
+                    disabled={busy || connecting} onClick={()=>changeDevice(device.subscribed?"disable":"enable")}>
+                    {device.subscribed?"Отключить":"Включить уведомления"}
+                  </button>}
+              </div>
+              {!device.supported ? <p>{device.ios&&!device.standalone
+                ? "Добавьте TWO на экран «Домой» через меню «Поделиться» в Safari и откройте приложение оттуда."
+                : "Этот браузер не поддерживает системные уведомления TWO."}</p>
+                : device.permission==="denied" ? <p role="status">{device.iphone
+                  ? "Разрешите уведомления для TWO в настройках iPhone"
+                  : "Разрешите уведомления для TWO в настройках устройства или браузера."}</p>
+                : <p className="text-[var(--muted)]">{device.registered ? "Устройство подключено. В уведомлениях нет личных подробностей."
+                  : device.permission==="default" ? "Разрешение на уведомления ещё не запрошено."
+                  : operation ? "Проверяем подключение…" : "Подключение не подтверждено."}</p>}
+              <button type="button" data-button-variant="primary" disabled={busy||connecting||!device.supported}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--forest)] px-3 text-white"
+                onClick={()=>changeDevice("restore")}>
+                <svg aria-hidden="true" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+                  <path d="M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6M21 13a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/>
+                </svg>
+                {operation==="restore"?"Восстанавливаем уведомления…":"Восстановить уведомления"}
+              </button>
+              <p className="text-[11px] leading-relaxed text-[var(--muted)]">Если уведомления перестали приходить, восстановите подключение этого устройства</p>
+              {feedback && device.permission!=="denied" && !testResult && <p role="status">{feedback}</p>}
+              {messages&&<>
+                <button type="button" className="min-h-11 rounded-full border border-[var(--forest)] px-3 text-[var(--forest)] disabled:opacity-60"
+                  disabled={busy||connecting||!device.registered} onClick={()=>void testMessage()}>Отправить тестовое уведомление</button>
+                <p className="text-[11px] text-[var(--muted)]">Проверка обходит тихие часы только на этом устройстве.</p>
+              </>}
+              {testResult&&<p role="status">{testResult}</p>}
+              <details className="border-t border-[var(--line)]">
+                <summary className="cursor-pointer py-3.5 text-[var(--forest)]">Расширенная диагностика</summary>
+                <dl className="grid gap-1">
+                  {Object.entries({
+                    "Web Push":device.supported?"Поддерживается":"Недоступен",
+                    "Запуск с экрана Домой":device.standalone?"Да":"Нет",
+                    "Разрешение":permission,
+                    "Service Worker":device.worker?"Активен":"Не активен",
+                    "Подписка браузера":device.subscribed?"Есть":"Нет",
+                    "Подписка сессии":device.registered?"Подтверждена":"Не подтверждена",
+                    "Ключ VAPID":device.key,
+                    "Сообщения":messages?.enabled?"Включены":"Выключены",
+                  }).map(([name,value])=>
+                    <div key={name} className="flex flex-wrap justify-between gap-1"><dt className="text-[var(--muted)]">{name}</dt><dd>{value}</dd></div>)}
+                </dl>
+                {device.report&&<p className="mt-2">За сутки · задач чата: {device.report.messages}, принято: {device.report.accepted}, остановлено: {device.report.stopped}</p>}
+                {testCode&&<p>Ответ службы · HTTP {testCode}</p>}
+              </details>
+            </section>
           </div>
           {messages&&<div className="mt-4 grid gap-2 border-t border-[var(--line)] pt-3 text-sm">
             <h3 className="font-serif text-lg">Сообщения</h3>
             <label className="flex min-h-11 items-center justify-between">Новые сообщения<input type="checkbox" className="size-5 accent-[var(--forest)]" checked={messages.enabled} disabled={busy} onChange={e=>void changeMessages({...messages,enabled:e.target.checked})}/></label>
             <label className="flex min-h-11 items-center justify-between">Звуки в приложении<input type="checkbox" className="size-5 accent-[var(--forest)]" checked={messages.sounds} disabled={busy} onChange={e=>void changeMessages({...messages,sounds:e.target.checked})}/></label>
-            <p className="text-xs text-[var(--muted)]">Системное разрешение · {permission}. На iPhone откройте TWO в Safari, выберите «Поделиться» → «На экран Домой» и включите уведомления в установленном приложении. Тихие часы выше действуют и для сообщений. Звук уведомлений и фокусирование управляются системой.</p>
-            <button type="button" data-button-variant="primary" className="min-h-11 rounded-full bg-[var(--forest)] px-4 text-white" disabled={busy||!pushEnabled} onClick={()=>void testMessage()}>Проверить уведомления</button>
+            <p className="text-xs text-[var(--muted)]">Тихие часы действуют и для сообщений. Звук уведомлений и фокусирование управляются системой.</p>
           </div>}
         </section>
         {message && <p role="status" className="text-sm text-[var(--color-error)]">{message}</p>}

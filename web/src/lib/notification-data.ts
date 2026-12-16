@@ -1,4 +1,4 @@
-import { buildAutomaticCalendarEvents, expandCalendarEvents } from "@/lib/calendar-core.mjs";
+import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, addCalendarDays, relationshipMilestones } from "@/lib/calendar-core.mjs";
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import { buildNotificationDeliveryCandidates } from "@/lib/notification-push-core.mjs";
 
@@ -82,11 +82,19 @@ export async function loadNotificationSourceData(query: Queryable, userId: strin
     exceptions: exceptionMap.get(String(row.id)) ?? [],
   }));
   const automatic = buildAutomaticCalendarEvents(
-    { birthdays: birthdayRows.rows, relationshipDates: milestoneRows.rows, children: childrenRows.rows }, start, end, "calendar"
+    // Include both edges of the local calendar. Candidates filter by each user's IANA zone.
+    { birthdays: birthdayRows.rows, relationshipDates: milestoneRows.rows, children: childrenRows.rows },
+    new Date(start.getTime() - 86400000), new Date(end.getTime() + 86400000), "calendar"
   );
   return {
     events: expandCalendarEvents([...events, ...automatic], start, end),
     automaticEvents: automatic,
+    // Hide legacy one-day-late inbox keys even after the corrected date leaves the upcoming window.
+    obsoleteKeys: milestoneRows.rows.flatMap(row => {
+      const start = normalizeDateOnlyValue(row.event_date);
+      return row.kind === "relationship_start" && start ? relationshipMilestones.map(n =>
+        `automatic:auto-date-${row.id}-days-${n}-${addCalendarDays(start,n)}`) : [];
+    }),
     entries: entryRows.rows,
     partnerActivities: partnerActivityRows.rows,
   };

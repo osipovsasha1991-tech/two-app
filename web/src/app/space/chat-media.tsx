@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import AppDialog from "@/components/app-dialog";
+import { holdUpdate, useUpdateBlocker } from "../pwa-activity";
 import {chatApi} from "@/lib/messaging/transport";
 
 export type Media={id:string;name:string;mime:string;size:number;kind:"photo"|"voice"|"video"|"document";duration?:number};
@@ -122,6 +123,7 @@ export function Attach({route,account,change,share}:Props){
   const [items,set]=useState<Upload[]>([]);
   const [error,warn]=useState("");
   const [recording,record]=useState(false);
+  useUpdateBlocker(recording || items.length > 0);
   const recorder=useRef<MediaRecorder|null>(null);
   const requesting=useRef(false);
   const [elapsed,time]=useState(0);
@@ -202,6 +204,7 @@ export function Attach({route,account,change,share}:Props){
   async function start(){
     if(requesting.current||recorder.current)return;
     requesting.current=true;
+    const release = holdUpdate();
     warn("");
     let stream:MediaStream|undefined;
     try{
@@ -235,7 +238,7 @@ export function Attach({route,account,change,share}:Props){
       stream?.getTracks().forEach(t=>t.stop());recorder.current=null;
       const name=(e as Error).name;
       warn(name==="NotAllowedError"?"Разрешите доступ к микрофону в настройках браузера.":name==="NotFoundError"?"Микрофон не найден.":"Запись недоступна. Проверьте микрофон и разрешение браузера.");
-    }finally{requesting.current=false;}
+    }finally{requesting.current=false;release();}
   }
   return <>
     <input hidden ref={input} type="file" multiple accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.mp4,.mov,.webm,.pdf,.txt,.docx,.xlsx,.pptx"

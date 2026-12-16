@@ -1,6 +1,7 @@
 "use client";
 import {CardFeed, SmartCard, useShare,type CardRef} from "./smart-cards";
 import {labels} from "@/lib/messaging/cards.mjs";
+import { useUpdateBlocker } from "../pwa-activity";
 
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,Fragment} from "react";
 import {Attach,FileActions,Gallery,types,type Media,type Upload} from "./chat-media";
@@ -347,6 +348,8 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   const [clientId,setClientId]=useState("");
   const [batch,advance]=useState(0);
   const [highlight,highlightSet]=useState("");
+  useUpdateBlocker(saving || busy || !!editing || !!reply || uploads.length > 0 ||
+    Object.values(drafts).some(Boolean) || Object.values(queue).some(items => items.length > 0));
   const hold=useRef<number>(0);
   const focused=rows.find(m=>m.id===picked);
   const field=useRef<HTMLTextAreaElement>(null);

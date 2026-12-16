@@ -6,6 +6,7 @@ import AppDialog from "@/components/app-dialog";
 import Image from "next/image";
 import { summarizeHabitProgress } from "@/lib/collection-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
+import { useUpdateBlocker } from "../pwa-activity";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 
 type EntryKind = "plan" | "memory" | "collection" | "note" | "goal" | "habit";
@@ -194,6 +195,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   const compactPlans = compact && kind === "plan";
   const [addingPlan, setAddingPlan] = useState(false);
   const [busy, setBusy] = useState(false);
+  useUpdateBlocker(busy || !!editing || addingPlan);
 
   const loadShoppingLists = useCallback(async () => {
     const response = await fetch("/api/couples/shopping-lists", { cache: "no-store" });

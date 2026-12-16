@@ -1,3 +1,5 @@
+export function dateLabel(date: string, today: string): string;
+
 export interface NotificationSettings {
   eventsEnabled: boolean;
   birthdaysEnabled: boolean;

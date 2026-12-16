@@ -19,7 +19,7 @@ const sources=[
    image:"p.entry_id=x.id AND x.collection_category IN ('recipe','place')"},
   {types:["shopping"],from:"couple_shopping_lists",title:"x.name",cols:`x.name title,
     (SELECT count(*) FROM couple_entries e WHERE e.couple_id=$1 AND e.shopping_list_id=x.id) total,
-    (SELECT count(*) FROM couple_entries e WHERE e.couple_id=$1 AND e.shopping_list_id=x.id AND e.completed_at IS NOT NULL) bought`},
+    (SELECT count(*) FROM couple_entries e WHERE e.couple_id=$1 AND e.shopping_list_id=x.id AND (e.completed_at IS NOT NULL OR e.details->>'purchased'='true')) bought`},
   {types:["expense"],from:"couple_finance_expenses",cols:`x.title,x.amount::text,x.currency,x.paid_on::text AS start,
     (SELECT count(*) FROM couple_finance_expense_splits s WHERE s.couple_id=$1 AND s.expense_id=x.id) shares`},
   {types:["photo"],from:"couple_photos",where:"x.visibility='shared'",title:"coalesce(x.caption,'Фотография')",

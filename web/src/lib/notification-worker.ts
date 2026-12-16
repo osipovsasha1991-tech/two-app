@@ -6,7 +6,7 @@ import { loadNotificationSourceData, persistNotificationCandidates, persistNotif
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import {
   buildNotificationDeliveryCandidates,
-  notificationDeliveryTag, buildMessagePushPayload,
+  notificationDeliveryTag, buildMessagePushPayload, providerAuth, pushFailure,
   decryptPushSubscription,
   isValidVapidConfig,
   parseNotificationSubscriptionSecret,
@@ -182,7 +182,13 @@ function localPushOptions() {
 
 async function dispatchPush(subscription: PushSubscriptionRecord, payload: string, deliveryKey: string, vapidDetails: { subject: string; publicKey: string; privateKey: string }) {
   if (process.env.TWO_DEPLOYMENT_ENV !== "local-integration") {
-    return sendNotification(subscription, payload, { vapidDetails, TTL: deliveryKey.startsWith("chat:") ? 120 : 3600, urgency: deliveryKey.startsWith("chat:") ? "high" : "normal", topic: notificationDeliveryTag(deliveryKey), timeout: 10000 });
+    const immediate=deliveryKey.startsWith("chat:")||deliveryKey.startsWith("test:");
+    try {
+      return await sendNotification(subscription, payload, { ...providerAuth(subscription.endpoint,vapidDetails), TTL: immediate ? 120 : 3600, urgency: immediate ? "high" : "normal", topic: notificationDeliveryTag(deliveryKey), timeout: 10000 });
+    } catch(error) {
+      console.warn("[push] provider",pushFailure(error));
+      throw error;
+    }
   }
   const options = localPushOptions();
   if (new URL(subscription.endpoint).origin!=="http://push-sink:8765" || !isAllowedPushEndpoint(subscription.endpoint, options)) throw Object.assign(new Error("Local push endpoint rejected"), { statusCode: 400 });
@@ -277,14 +283,15 @@ async function chatBatch(vapid:Parameters<typeof dispatchPush>[3]) {
         claim:async()=>[job],
         send:async()=>{
           const row=await chatTarget(job);
-          if(!row)return {cancel:true};
+          if(!row){console.info("[push] ineligible or already read");return {cancel:true};}
           const now=new Date();
           const allowed=deferDuringQuietHours(now,mapSettings(row));
           if(!allowed)return {cancel:true};
-          if(allowed>now)return {deferUntil:allowed.toISOString()};
+          if(allowed>now&&job.kind!=="push_test")return {deferUntil:allowed.toISOString()};
           const subscription=decryptPushSubscription({ciphertext:row.encrypted_subscription,iv:row.encryption_iv,tag:row.encryption_tag},process.env.NOTIFICATION_SUBSCRIPTION_SECRET??"",localPushOptions());
           const payload=buildMessagePushPayload(job.deliveryKey,row.chat?chatHint(row.chat):null);
           const response=await dispatchPush(subscription,payload,job.deliveryKey,vapid);
+          console.info("[push] accepted",job.kind,response.statusCode);
           return {statusCode:response.statusCode};
         },
         settle:async(_,plan)=>settleDelivery(job,plan)

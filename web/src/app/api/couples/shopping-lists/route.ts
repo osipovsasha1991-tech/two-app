@@ -19,7 +19,7 @@ async function beginMembershipTransaction(userId: string) {
   try {
     await client.query("BEGIN");
     await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
-    const membership = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1", [userId]);
+    const membership = await client.query("SELECT couple_id, role FROM couple_members WHERE user_id=$1 LIMIT 1", [userId]);
     const coupleId = membership.rows[0]?.couple_id as string | undefined;
     if (!coupleId) {
       await client.query("ROLLBACK");
@@ -27,7 +27,14 @@ async function beginMembershipTransaction(userId: string) {
       return { response: NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403 }) };
     }
     await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-    const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [userId, coupleId]);
+    // Same transaction lock as join/leave. RLS permits membership row locks only for owners.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))", [coupleId]);
+    const stillMember = await client.query(
+      membership.rows[0].role === "owner"
+        ? "SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE"
+        : "SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 AND role='member'",
+      [userId, coupleId]
+    );
     if (!stillMember.rowCount) {
       await client.query("ROLLBACK");
       client.release();

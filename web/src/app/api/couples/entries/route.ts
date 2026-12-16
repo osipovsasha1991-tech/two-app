@@ -39,7 +39,7 @@ async function beginMembershipTransaction(userId: string) {
   try {
     await client.query("BEGIN");
     await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
-    const membership = await client.query("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1", [userId]);
+    const membership = await client.query("SELECT couple_id, role FROM couple_members WHERE user_id = $1 LIMIT 1", [userId]);
     const coupleId = membership.rows[0]?.couple_id as string | undefined;
     if (!coupleId) {
       await client.query("ROLLBACK");
@@ -47,7 +47,14 @@ async function beginMembershipTransaction(userId: string) {
       return { response: NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403 }) };
     }
     await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
-    const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE", [userId, coupleId]);
+    // Same transaction lock as join/leave. RLS permits membership row locks only for owners.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))", [coupleId]);
+    const stillMember = await client.query(
+      membership.rows[0].role === "owner"
+        ? "SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE"
+        : "SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 AND role='member'",
+      [userId, coupleId]
+    );
     if (!stillMember.rowCount) {
       await client.query("ROLLBACK");
       client.release();
@@ -109,6 +116,13 @@ export async function GET(request: Request) {
     if (!ENTRY_KINDS.has(kind)) return NextResponse.json({ error: "Неизвестный раздел." }, { status: 400 });
     const rawCategory = new URL(request.url).searchParams.get("category");
     const categoryFilter = kind === "collection" ? normalizeCollectionFilter(rawCategory) : "all";
+    const params = new URL(request.url).searchParams;
+    const list = params.get("shoppingListId");
+    const offset = Number(params.get("offset") ?? 0);
+    if (list !== null && (categoryFilter !== "shopping" || !UUID_PATTERN.test(list) ||
+      !Number.isSafeInteger(offset) || offset < 0)) {
+      return NextResponse.json({error:"Проверьте список покупок."},{status:400});
+    }
     if (categoryFilter === null) return NextResponse.json({ error: "Выберите категорию коллекции." }, { status: 400 });
     if (!(await allowRequest(membership.user.id, "read"))) return jsonTooManyRequests();
 
@@ -128,12 +142,13 @@ export async function GET(request: Request) {
        LEFT JOIN LATERAL (SELECT photo.id FROM couple_photos photo WHERE photo.entry_id=entry.id AND photo.couple_id=entry.couple_id ORDER BY photo.created_at DESC, photo.id DESC LIMIT 1) recipe_photo ON TRUE
        WHERE entry.couple_id = $1 AND entry.kind = $2::text
          AND ($3::text IS NULL OR COALESCE(entry.collection_category, 'date_idea') = $3::text)
+         AND ($4::uuid IS NULL OR entry.shopping_list_id=$4)
        ORDER BY CASE WHEN $2::text = 'note' AND entry.details->>'pinned'='true' THEN 0 END ASC NULLS LAST,
                 CASE WHEN $2::text = 'plan' THEN entry.starts_at END ASC NULLS LAST,
                 CASE WHEN $2::text = 'collection' THEN COALESCE(entry.collection_category, 'date_idea') END ASC NULLS LAST,
-                CASE WHEN $2::text = 'collection' THEN entry.sort_order END ASC NULLS LAST, entry.created_at DESC
-       LIMIT 200`,
-      [membership.coupleId, kind, categoryFilter === "all" ? null : categoryFilter]
+                CASE WHEN $2::text = 'collection' THEN entry.sort_order END ASC NULLS LAST, entry.created_at DESC, entry.id
+       LIMIT 200 OFFSET $5::bigint`,
+      [membership.coupleId, kind, categoryFilter === "all" ? null : categoryFilter, list, list ? offset : 0]
     );
     let habitCompletions: unknown[] = [];
     if (kind === "habit") {

@@ -34,6 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="ru"
+      data-two-build={process.env.NEXT_PUBLIC_TWO_BUILD}
       className="h-full antialiased"
     >
       <body className="min-h-full flex flex-col"><PwaRuntime />{children}</body>

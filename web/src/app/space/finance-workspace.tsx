@@ -1,5 +1,6 @@
 "use client";
 import {ShareButton} from "./smart-cards";
+import { useUpdateBlocker } from "../pwa-activity";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
@@ -20,6 +21,7 @@ export default function FinanceWorkspace({currentUserId}:{currentUserId?:string}
   const [data,setData]=useState<FinanceData>({});const [trips,setTrips]=useState<TripOption[]>([]);const [period,setPeriod]=useState(()=>typeof window!=="undefined"&&new URLSearchParams(location.search).has("expense")?"all":"month");const [search,setSearch]=useState("");const [categoryFilter,setCategoryFilter]=useState("");const [message,setMessage]=useState("");const [busy,setBusy]=useState(false);const [editingId,setEditingId]=useState("");
   const [expense,setExpense]=useState({title:"",amount:"",currency:"RUB",category:"Дом",paidOn:localDate(),paidBy:currentUserId??"",splitMethod:"equal" as Expense["splitMethod"],tripId:"",comment:""});
   const [distribution,setDistribution]=useState<Record<string,string>>({});
+  useUpdateBlocker(busy || !!editingId);
   const [settlement,setSettlement]=useState({fromUserId:currentUserId??"",toUserId:"",amount:"",currency:"RUB",settledOn:localDate(),note:""});
   const [budget,setBudget]=useState({name:"",amount:"",currency:"RUB",category:"",tripId:"",startsOn:localDate(),endsOn:localDate()});
   const load=useCallback(async()=>{try{const [financeResponse,tripResponse]=await Promise.all([fetch(`/api/couples/finance?period=${period}`,{cache:"no-store"}),fetch("/api/couples/trips",{cache:"no-store"})]);const [financeBody,tripBody]=await Promise.all([financeResponse.json(),tripResponse.json()]);if(!financeResponse.ok)throw new Error(financeBody.error||"Не удалось загрузить финансы.");setData(financeBody);setTrips((tripBody.trips??[]).map((trip:TripOption)=>({id:trip.id,title:trip.title})));}catch(error){setMessage(error instanceof Error?error.message:"Не удалось загрузить финансы.");}},[period]);

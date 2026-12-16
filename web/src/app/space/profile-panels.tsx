@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
+import { useUpdateBlocker } from "../pwa-activity";
 import { notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 
@@ -65,6 +66,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  useUpdateBlocker(busy || !!wishlistImage || !!wishlistImageStage);
   const [confirmDelete, setConfirmDelete] = useState<DeleteRequest | null>(null);
 
   useEffect(() => {

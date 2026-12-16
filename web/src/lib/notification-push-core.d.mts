@@ -1,3 +1,6 @@
+export function matchingVapidKeys(env: NodeJS.ProcessEnv): boolean;
+export function providerAuth(endpoint:string,details:import("web-push").VapidDetails): {headers:Record<string,string>}|{vapidDetails:import("web-push").VapidDetails};
+export function pushFailure(error:unknown):string;
 export interface PushSubscriptionRecord {
   endpoint: string;
   keys: { p256dh: string; auth: string };
@@ -29,6 +32,7 @@ export function decryptPushSubscription(value: { ciphertext: Buffer; iv: Buffer;
 export function isValidVapidConfig(env: Record<string, unknown> | NodeJS.ProcessEnv): boolean;
 export function buildNotificationDeliveryCandidates(input: { events?: Array<Record<string, unknown>>; automaticEvents?: Array<Record<string, unknown>>; entries?: Array<Record<string, unknown>>; settings?: NotificationSettingsForPush; now?: Date }): NotificationDeliveryCandidate[];
 export function notificationDeliveryTag(deliveryKey: string): string;
+export function resolveReminderTag(tag: string, sources: { events: unknown[]; automaticEvents: unknown[]; entries: unknown[] }): { tab: "calendar"; event: string; eventDate: string } | {tab: "collection"; entry: string} | null;
 export function buildNeutralPushPayload(deliveryKey: string): string;
 export function buildMessagePushPayload(key:string,hint:string|null):string;
 export function retryPlan(statusCode: number | null, attempts: number, now?: Date): { action: "retry" | "remove-subscription" | "dead-letter"; statusCode: number | null; nextAttemptAt: string | null };

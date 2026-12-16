@@ -228,6 +228,27 @@ const DATE_EVENT_LABELS = {
 
 function dateKeyUtc(date) { return date.toISOString().slice(0, 10); }
 
+// Date-only labels use UTC as a neutral calendar, never the elapsed time between local midnights.
+export function dayDistance(target, today) {
+  return (Date.parse(target + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86400000;
+}
+
+export function addCalendarDays(date, days) {
+  const result = new Date(date + "T00:00:00Z");
+  result.setUTCDate(result.getUTCDate() + days);
+  return dateKeyUtc(result);
+}
+
+const firstDay = 1;
+export const relationshipMilestones = [100, 200, 300, 500, 1000];
+export function daysInclusive(start, today) {
+  return Math.max(firstDay, dayDistance(today, start) + firstDay);
+}
+
+export function relationshipDay(start, number) {
+  return addCalendarDays(start, number - firstDay);
+}
+
 function dateAtYear(dateOnly, year) {
   const [, month, day] = dateOnly.split("-").map(Number);
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -310,9 +331,8 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
       monthDate.setUTCDate(Math.min(day, lastDay));
       add(`date-${sourceId}-month-${months}`, monthDate, months === 1 ? "Месяц вместе" : `${months} месяца вместе`, "couple", "relationship");
     }
-    for (const days of [100, 200, 300, 500, 1000]) {
-      const date = new Date(`${base}T00:00:00.000Z`);
-      date.setUTCDate(date.getUTCDate() + days);
+    for (const days of relationshipMilestones) {
+      const date = new Date(relationshipDay(base, days) + "T00:00:00Z");
       add(`date-${sourceId}-days-${days}`, date, `${days} дней вместе`, "couple", "relationship");
     }
   }

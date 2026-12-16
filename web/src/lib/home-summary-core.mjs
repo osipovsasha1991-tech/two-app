@@ -83,8 +83,12 @@ export function russianDuration(duration) {
 
 export function russianDayCount(value) {
   if (!Number.isSafeInteger(value) || value < 0) return "—";
+  return `${value} ${russianDayNoun(value)}`;
+}
+
+export function russianDayNoun(value) {
   const lastTwo = value % 100;
   const last = value % 10;
   const noun = lastTwo >= 11 && lastTwo <= 14 ? "дней" : last === 1 ? "день" : last >= 2 && last <= 4 ? "дня" : "дней";
-  return `${value} ${noun}`;
+  return noun;
 }

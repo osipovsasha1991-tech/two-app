@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useUpdateBlocker } from "../pwa-activity";
 import { useRouter } from "next/navigation";
 
 type ApiResponse = {
@@ -23,6 +24,7 @@ export default function SetupPage() {
   const [createdName, setCreatedName] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
+  useUpdateBlocker(loading || !!createdCode || !!inviteCode || coupleName !== "Наш TWO");
 
   useEffect(() => {
     let active = true;

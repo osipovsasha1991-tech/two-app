@@ -9,6 +9,7 @@ import {
   hashPushEndpoint,
   isAllowedPushEndpoint,
   isValidVapidConfig,
+  matchingVapidKeys,
   normalizePushSubscription,
   parseNotificationSubscriptionSecret,
 } from "@/lib/notification-push-core.mjs";
@@ -66,7 +67,7 @@ export async function GET() {
     const user = await authorizedUser();
     if (user === false) return jsonTooManyRequests();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
-    return NextResponse.json({ messagesAvailable: messengerPushEnabled(), available: pushAvailable(), publicKey: pushAvailable() ? process.env.WEB_PUSH_VAPID_PUBLIC_KEY : null }, { headers });
+    return NextResponse.json({ keysMatch:matchingVapidKeys(process.env), messagesAvailable: messengerPushEnabled(), available: pushAvailable(), publicKey: pushAvailable() ? process.env.WEB_PUSH_VAPID_PUBLIC_KEY : null }, { headers });
   } catch {
     return NextResponse.json({ error: "Не удалось проверить push-настройки." }, { status: 503, headers });
   }
@@ -76,23 +77,47 @@ export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403, headers });
   const requestId = randomUUID();
   try {
-    const user = await authorizedUser();
+    const body = await readJson(request);
+    const user = body?.action==="status" ? await getCurrentUser() : await authorizedUser();
     if (user === false) return jsonTooManyRequests();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers });
     if (!pushAvailable()) return NextResponse.json({ error: "Push-уведомления пока не настроены." }, { status: 503, headers });
     const account=request.headers.get("x-two-account");
     if(account && account!==user.id)return new NextResponse(null,{status:409,headers});
-    const body = await readJson(request);
+    if(body?.action==="status"&&!await consumeRateLimit("push-status:"+user.id,120,3600))return jsonTooManyRequests();
     const options = localPushOptions();
-    if(body?.action==="test" && messengerPushEnabled()){
-      if(!await consumeRateLimit("push-test:"+user.id,3,600))return jsonTooManyRequests();
+    if(body?.action==="status" || body?.action==="test"){
+      const test=body.action==="test";
+      if((test&&!messengerPushEnabled())||typeof body.endpoint!=="string"||!isAllowedPushEndpoint(body.endpoint,options))
+        return NextResponse.json({registered:false},{status:400,headers});
+      if(test&&!await consumeRateLimit("push-test:"+user.id,3,600))return jsonTooManyRequests();
+      const hash=hashPushEndpoint(body.endpoint,process.env.NOTIFICATION_SUBSCRIPTION_SECRET??"",options);
+      const token=await getCurrentSessionTokenHash();
       const client=await db.connect();
       let done=false;
       try{
         await client.query("BEGIN");
-        const count=await enqueueTest(client,user.id);
+        const device=(await client.query(`SELECT s.id FROM user_push_subscriptions s JOIN sessions a
+          ON a.id=s.session_id AND a.user_id=s.user_id WHERE s.user_id=$1 AND s.endpoint_hash=$2
+          AND a.token_hash=$3 AND a.expires_at>now() FOR UPDATE OF s`,[user.id,hash,token])).rows[0];
+        const testId=device&&test?await enqueueTest(client,user.id,device.id):null;
+        let report;
+        if(device&&!test&&messengerPushEnabled()){
+          await client.query("SELECT set_config('app.notification_worker','1',true)");
+          const key=typeof body.testId==="string"&&/^[a-f0-9-]{36}$/.test(body.testId)?"test:"+body.testId:null;
+          report=(await client.query(`SELECT
+            count(*) FILTER(WHERE kind='message')::int AS messages,
+            count(*) FILTER(WHERE kind='message' AND delivered_at IS NOT NULL)::int AS accepted,
+            count(*) FILTER(WHERE kind='message' AND dead_at IS NOT NULL)::int AS stopped,
+            max(CASE WHEN delivered_at IS NOT NULL THEN 'accepted' WHEN dead_at IS NOT NULL THEN 'failed'
+              WHEN attempts>0 THEN 'retry' WHEN next_attempt_at>scheduled_at THEN 'deferred' ELSE 'queued' END)
+              FILTER(WHERE delivery_key=$3) AS state,
+            max(last_status) FILTER(WHERE delivery_key=$3) AS status
+            FROM notification_delivery_outbox WHERE user_id=$1 AND subscription_id=$2
+              AND kind IN ('message','push_test') AND created_at>now()-interval '24 hours'`,[user.id,device.id,key])).rows[0];
+        }
         await client.query("COMMIT");done=true;
-        return NextResponse.json({queued:Boolean(count)},{headers});
+        return NextResponse.json({registered:!!device,queued:!!testId,testId,report},{headers});
       }finally{client.release(!done)}
     }
     const subscription = normalizePushSubscription(body?.subscription, options);
@@ -120,11 +145,10 @@ export async function POST(request: Request) {
     SELECT user_id FROM saved_subscription
     ON CONFLICT DO NOTHING`,
     [user.id, sealed.endpointHash, sealed.ciphertext, sealed.iv, sealed.tag]);
-    if(messengerPushEnabled()){
-      const bound=await client.query(`UPDATE user_push_subscriptions s SET session_id=a.id FROM sessions a
-       WHERE s.user_id=$1 AND s.endpoint_hash=$2 AND a.user_id=s.user_id AND a.token_hash=$3 AND a.expires_at>now()`,[user.id,sealed.endpointHash,token]);
-      if(!bound.rowCount)throw Error("Session changed");
-    }
+    // Schema 30 binds this device even when only calendar reminders are enabled.
+    const bound=await client.query(`UPDATE user_push_subscriptions s SET session_id=a.id FROM sessions a
+      WHERE s.user_id=$1 AND s.endpoint_hash=$2 AND a.user_id=s.user_id AND a.token_hash=$3 AND a.expires_at>now()`,[user.id,sealed.endpointHash,token]);
+    if(!bound.rowCount)throw Error("Session changed");
     await client.query("COMMIT");done=true;
     }finally{client.release(!done)}
     return NextResponse.json({ ok: true }, { headers });

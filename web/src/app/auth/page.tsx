@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useRouter } from "next/navigation";
 import { getEmailAuthMode } from "@/lib/auth-flow-core.mjs";
 import AppDialog from "@/components/app-dialog";
+import { useUpdateBlocker } from "../pwa-activity";
 
 type Step = "email" | "password";
 type Mode = "login" | "signup";
@@ -19,6 +20,7 @@ export default function AuthPage() {
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
+  useUpdateBlocker(loading || step === "password" || !!email || !!password);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [canResend, setCanResend] = useState(false);
   const [dialogKind, setDialogKind] = useState<DialogKind>("message");
@@ -48,7 +50,8 @@ export default function AuthPage() {
     const next = getNextPath();
     if (next.startsWith("/join/")) {
       router.replace(next);
-    } else if (/^\/space\?tab=chats&push=[0-9a-f]{32}$/.test(next)) {
+    } else if (/^\/space\?tab=chats&push=[0-9a-f]{32}$/.test(next) ||
+               /^\/space\?tab=calendar&reminder=two-[0-9a-f]{24}$/.test(next)) {
       router.replace(next);
     } else if (data.couple) {
       router.replace("/space");

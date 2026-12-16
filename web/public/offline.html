@@ -17,4 +17,16 @@
     </style>
   </head>
   <body><main><div class="brand">TWO</div><h1>Пока нет связи</h1><p>Общие планы и личные данные откроются, когда интернет снова появится. Мы не сохраняем их на этом устройстве.</p><button onclick="location.reload()">Попробовать снова</button></main></body>
+  <script>
+    async function resume() {
+      if (document.hidden) return;
+      try {
+        const response = await fetch("/api/health", {cache:"no-store",signal:AbortSignal.timeout(5000)});
+        if (response.status === 204) location.reload();
+      } catch { /* Keep the fallback visible while offline. */ }
+    }
+    addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    setInterval(resume, 30000);
+  </script>
 </html>

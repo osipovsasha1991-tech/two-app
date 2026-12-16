@@ -2,6 +2,7 @@
 import {ShareButton} from "./smart-cards";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useUpdateBlocker } from "../pwa-activity";
 import Image from "next/image";
 import Link from "next/link";
 import CouplePhotos from "@/app/space/couple-photos";
@@ -49,6 +50,7 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
   const [editingTaskId, setEditingTaskId] = useState("");
   const [taskToLink, setTaskToLink] = useState("");
   const [editingItem,setEditingItem]=useState<{type:"itinerary"|"booking"|"packing";id:string}|null>(null);
+  useUpdateBlocker(busy || creating || !!editingItem || !!editingTripId || !!editingTaskId);
   const [finance, setFinance] = useState<{ expenses?: Array<{ id: string; title: string; amount: string; currency: string; category: string; paidOn: string }>; budgets?: Array<{ id: string; name: string; amount: string; currency: string; usage: { spent: string; remaining: string; percent: number } | null }>; error?: string }>({});
   const load = useCallback(async () => {
     setLoading(true); setMessage("");

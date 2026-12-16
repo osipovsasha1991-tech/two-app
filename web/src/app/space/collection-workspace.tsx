@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import CoupleEntries, { type CollectionCategory } from "@/app/space/couple-entries";
 import TripsWorkspace from "@/app/space/trips-workspace";
 import FinanceWorkspace from "@/app/space/finance-workspace";
+import { Shopping } from "./shopping";
 
 type EntryKind = "collection" | "note" | "goal" | "habit" | "trips" | "finance";
 type Module = {
@@ -136,6 +137,7 @@ export default function CollectionWorkspace({
     onFocused?.();
   };
   if (selected) {
+    if (selected.id === "shopping") return <Shopping onBack={returnToCollection}/>;
     if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} onBackToCollection={returnToCollection} />;
     if (selected.kind === "finance") return <section className="collection-workspace mt-8 grid gap-5"><button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button><FinanceWorkspace currentUserId={currentUserId} /></section>;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;

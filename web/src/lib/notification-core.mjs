@@ -1,4 +1,4 @@
-import { isValidDateOnly } from "./calendar-core.mjs";
+import { addCalendarDays, dayDistance, isValidDateOnly } from "./calendar-core.mjs";
 import { dateInTimeZone, isValidTimeZone } from "./notification-time-core.mjs";
 
 const DAY = 86400000;
@@ -17,21 +17,13 @@ function dateOnly(value) {
   return isValidDateOnly(date) ? date : null;
 }
 
-function dayDistance(target, today) {
-  return Math.round((Date.parse(`${target}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / DAY);
-}
-
-function dateLabel(date, today) {
+export function dateLabel(date, today) {
   const days = dayDistance(date, today);
   if (days === 0) return "Сегодня";
   if (days === 1) return "Завтра";
   if (days > 1) return `Через ${days} дн.`;
   if (days === -1) return "Вчера";
   return `Прошло ${Math.abs(days)} дн.`;
-}
-
-function addCalendarDays(date, days) {
-  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * DAY).toISOString().slice(0, 10);
 }
 
 function eventDateOnly(event, fallbackTimeZone) {

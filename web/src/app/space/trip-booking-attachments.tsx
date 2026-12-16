@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import AppDialog from "@/components/app-dialog";
+import { useUpdateBlocker } from "../pwa-activity";
 import { MAX_TRIP_ATTACHMENT_BYTES as MAX_FILE_BYTES } from "@/lib/trip-attachment-core.mjs";
 
 type Attachment = { id: string; fileName: string; contentType: string; byteSize: string; createdAt: string };
@@ -23,6 +24,7 @@ export default function TripBookingAttachments({ bookingId }: { bookingId: strin
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  useUpdateBlocker(busy || uploads.length > 0);
   const picker = useRef<HTMLInputElement>(null);
   const active = useRef<{key:string; xhr:XMLHttpRequest} | null>(null);
   const cancelled = useRef(new Set<string>());

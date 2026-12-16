@@ -659,6 +659,14 @@ a:focus-visible:not([data-button-variant="primary"]) {
   text-decoration: underline;
 }
 
+.calendar-workspace :is(.calendar-selected-day > .grid, ul.grid) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.calendar-workspace .calendar-event-card {
+  overflow-wrap: anywhere;
+}
+
 .calendar-period-select {
   position: relative;
   z-index: 1;

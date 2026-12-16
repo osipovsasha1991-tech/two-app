@@ -2,6 +2,49 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { russianEntryNoun } from "../src/lib/home-summary-core.mjs";
+import { daysInclusive, relationshipDay, buildAutomaticCalendarEvents } from "../src/lib/calendar-core.mjs";
+import { dateInTimeZone } from "../src/lib/notification-time-core.mjs";
+import { buildNotificationCandidates, formatNotificationBody } from "../src/lib/notification-core.mjs";
+import { buildNotificationDeliveryCandidates } from "../src/lib/notification-push-core.mjs";
+
+const start = "2026-02-20";
+const source = {relationshipDates:[{id:"start",kind:"relationship_start",event_date:start}]};
+test("inclusive relationship days and milestones agree on home and calendar",()=>{
+  for(const [date,count] of [[start,1],["2026-12-14",298],["2026-12-15",299],["2026-12-16",300],["2026-12-17",301]]){
+    assert.equal(daysInclusive(start,date),count);
+    assert.equal(relationshipDay(start,count),date);
+  }
+  for(const surface of ["home","calendar"]){
+    const events=buildAutomaticCalendarEvents(source,start,"2029-01-01",surface);
+    for(const [count,date] of [[100,"2026-05-30"],[200,"2026-09-07"],[300,"2026-12-16"],[500,"2027-07-04"],[1000,"2028-11-15"]]){
+      assert.deepEqual(events.filter(e=>e.title===count+" дней вместе").map(e=>e.startsAt.slice(0,10)),[date]);
+      assert.equal(daysInclusive(start,date),count);
+    }
+    assert.ok(events.some(e=>e.title==="Вашим отношениям 1 год"&&e.startsAt.startsWith("2027-02-20")));
+  }
+});
+
+test("local midnight, leap day, DST and date-only anniversary reminders",()=>{
+  for(const [before,after,zone] of [
+    ["2026-12-15T20:59Z","2026-12-15T21:00Z","Europe/Moscow"],
+    ["2026-03-08T05:00Z","2026-03-09T04:00Z","America/New_York"],
+    ["2026-11-01T04:00Z","2026-11-02T05:00Z","America/New_York"],
+    ["2026-12-31T09:59Z","2026-12-31T10:00Z","Pacific/Kiritimati"]
+  ])assert.equal(daysInclusive(dateInTimeZone(before,zone),dateInTimeZone(after,zone)),2);
+  assert.equal(relationshipDay("2024-02-28",2),"2024-02-29");
+  assert.equal(daysInclusive("2024-02-28","2024-03-01"),3);
+  const automaticEvents=buildAutomaticCalendarEvents(source,"2026-12-01","2027-01-01");
+  const settings={timeZone:"Europe/Moscow"};
+  for(const [instant,label] of [["2026-12-14T12:00Z","Через 2 дн."],["2026-12-15T20:59Z","Завтра"],["2026-12-15T21:00Z","Сегодня"]]){
+    const now=new Date(instant);
+    const inbox=buildNotificationCandidates({automaticEvents,settings,now});
+    assert.equal(inbox.length,1);
+    assert.equal(inbox[0].targetDate,"2026-12-16");
+    assert.equal(inbox[0].body,label);
+    assert.equal(formatNotificationBody("",inbox[0].targetDate,settings.timeZone,now),label);
+    assert.equal(buildNotificationDeliveryCandidates({automaticEvents,settings,now})[0].scheduledAt,"2026-12-16T06:00:00.000Z");
+  }
+});
 
 test("entry counts use Russian singular, few and many including teens", () => {
   for (const [noun, counts] of [
@@ -123,9 +166,12 @@ test("home relationship counter uses the profile relationship date and falls bac
   assert.match(summaryApi, /daysTogether: daysInclusive\(startDate, todayDate\), daysInTwo, daysFromRelationshipStart: true/u);
   assert.match(summaryApi, /daysTogether: daysInTwo, daysInTwo, daysFromRelationshipStart: false/u);
   assert.match(summaryApi, /relationshipStartDate: relationship\.startDate/u);
-  assert.match(summaryApi, /return Math\.max\(1, Math\.floor\(\(today - start\) \/ 86400000\) \+ 1\)/u);
+  assert.match(summaryApi, /daysInclusive .*from "@\/lib\/calendar-core.mjs"/u);
+  const next = home.slice(home.indexOf('aria-label="Ближайшее событие"'), home.indexOf('className="home-actions-grid"'));
+  assert.doesNotMatch(next, /↗|ArrowUpRight|ExternalLink|target="_blank"/u);
+  assert.match(next, /after:absolute after:inset-0/u);
   assert.match(home, /homeSummary\.daysTogether \?\? "—"/u);
-  assert.match(home, /homeSummary\?\.daysFromRelationshipStart \? "Дней вместе" : "Дней в TWO"/u);
+  assert.match(home, /russianDayNoun\(homeSummary\?\.daysTogether .*homeSummary\?\.daysFromRelationshipStart \? "вместе" : "в TWO"/u);
   assert.match(home, /russianDuration\(homeSummary\.relationshipDuration\)/u);
   assert.match(home, /X-Two-Time-Zone/u);
   assert.match(home, /homeSummary\.daysInTwo/u);

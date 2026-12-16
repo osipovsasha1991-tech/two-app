@@ -157,6 +157,7 @@ export function normalizeCollectionDetails(category, value = {}) {
   } else if (category === "shopping") {
     if (!copyText("listName", 100, "Покупки") || !copyText("quantity", 40) || !copyText("unit", 30) ||
         !copyText("productCategory", 80) || !copyMoney("price") || !copyCurrency() ||
+        !copyDate("purchaseDate") || !copyText("store", 120) ||
         (input.purchased !== undefined && typeof input.purchased !== "boolean")) return { error: "Проверьте товар, список и стоимость." };
     details.purchased = input.purchased === true;
     if (input.shoppingListId !== undefined && input.shoppingListId !== null && input.shoppingListId !== "") {

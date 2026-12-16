@@ -131,3 +131,13 @@ test("collection UI exposes categories, filtering, event creation, edit, complet
   assert.match(route, /recipe_photo\.id AS "recipePhotoId"/u);
   assert.match(ui, /api\/couples\/photos\/\$\{entry\.recipePhotoId\}/u);
 });
+test("shopping keeps legacy metadata and validates planned purchases",()=>{
+  const legacy={quantity:"3",unit:"кг",productCategory:"Овощи",currency:"EUR",price:5.75,store:"Рынок",purchaseDate:"2028-02-29"};
+  for(const purchased of [true,false]){
+    const {details}=normalizeCollectionDetails("shopping",{...legacy,purchased});
+    for(const [key,value] of Object.entries(legacy))assert.equal(details[key],value);
+    assert.equal(details.purchased,purchased);
+  }
+  assert.equal(normalizeCollectionDetails("shopping",{quantity:"1,5 л"}).details.currency,"RUB");
+  for(const bad of [{purchaseDate:"2027-02-29"},{store:"x".repeat(121)}])assert.ok(normalizeCollectionDetails("shopping",bad).error);
+});

@@ -76,7 +76,7 @@ async function run(){
      if(mode==="logout"||mode==="switch")assert.equal(await count(),0);
    }
    const control=await pair();
-   await api(control.b,"notifications/push-subscription",{action:"test"});
+   await api(control.b,"notifications/push-subscription",{action:"test",endpoint:"http://push-sink:8765/push/"+control.endpoint});
    const deadline=Date.now()+15000;
    while(!await received(control.endpoint) && Date.now()<deadline)await pause(100);
    assert.ok(await received(control.endpoint));

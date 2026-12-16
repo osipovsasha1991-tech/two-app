@@ -1,5 +1,8 @@
 
 import type { NextConfig } from "next";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER } from "next/constants";
 import { shouldUpgradeInsecureRequests } from "./src/lib/security-headers-core.mjs";
 
 const nextConfig: NextConfig = {
@@ -34,4 +37,19 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default function config(phase: string): NextConfig {
+  if (phase !== PHASE_PRODUCTION_BUILD && phase !== PHASE_PRODUCTION_SERVER) return nextConfig;
+  // One ID per artifact, shared by every process starting that artifact.
+  const id = phase === PHASE_PRODUCTION_BUILD ? randomUUID() : readFileSync(".next/BUILD_ID", "utf8").trim();
+  return {
+    ...nextConfig,
+    generateBuildId: async () => id,
+    deploymentId: id,
+    env: { NEXT_PUBLIC_TWO_BUILD: id },
+    async headers() {
+      return [...await nextConfig.headers!(), {
+        source: "/sw.js", headers: [{ key: "X-Two-Build", value: id }],
+      }];
+    },
+  };
+}

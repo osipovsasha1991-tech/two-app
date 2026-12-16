@@ -3,7 +3,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
-import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue } from "@/lib/calendar-core.mjs";
+import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, daysInclusive } from "@/lib/calendar-core.mjs";
+import { dateLabel } from "@/lib/notification-core.mjs";
 import { collectHomeSections, relationshipDuration } from "@/lib/home-summary-core.mjs";
 import { dateInTimeZone, normalizeTimeZone } from "@/lib/notification-time-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
@@ -30,12 +31,6 @@ function dateAtTimeZone(value: unknown, timeZone: string): string | null {
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)) return value;
   if (value instanceof Date || typeof value === "string") return dateInTimeZone(value, timeZone) ?? dateOnly(value);
   return null;
-}
-
-function daysInclusive(startDate: string, todayDate: string) {
-  const start = new Date(`${startDate}T00:00:00.000Z`).getTime();
-  const today = new Date(`${todayDate}T00:00:00.000Z`).getTime();
-  return Math.max(1, Math.floor((today - start) / 86400000) + 1);
 }
 
 export async function GET(request: Request) {
@@ -88,11 +83,13 @@ export async function GET(request: Request) {
           recurrence: row.recurrence, reminders: row.reminders, timeZone: row.time_zone, scope: row.couple_id ? "couple" : "personal",
           exceptions: exceptionsByEvent.get(String(row.id)) ?? [],
         }));
-        const automatic = buildAutomaticCalendarEvents({ birthdays: birthdays.rows, relationshipDates: relationshipDates.rows, children: children.rows }, now, rangeEnd, "home");
-        return expandCalendarEvents([...regular, ...automatic], now, rangeEnd)
+        const calendarStart = new Date(todayDate + "T00:00:00Z");
+        const automatic = buildAutomaticCalendarEvents({ birthdays: birthdays.rows, relationshipDates: relationshipDates.rows, children: children.rows }, calendarStart, rangeEnd, "home");
+        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents(automatic, calendarStart, rangeEnd)]
           .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))
           .slice(0, 3)
-          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category }));
+          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category,
+            relativeDate: dateLabel(event.allDay ? event.occurrenceStart.slice(0,10) : dateInTimeZone(event.occurrenceStart,timeZone) ?? event.occurrenceStart.slice(0,10), todayDate) }));
       },
       relationship: async () => {
         const result = await queryAtStage("load_relationship_dates", `SELECT event_date FROM relationship_dates
