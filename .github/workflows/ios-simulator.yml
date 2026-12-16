@@ -44,8 +44,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small"]' || '["pro-max"]') }}
-    # Intel needs room for two complete UI runs plus the three unsigned configurations.
+        device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
+    # Independent hosts preserve the original UI and job budgets.
     timeout-minutes: ${{ inputs.intel && 240 || 160 }}
     defaults:
       run:
@@ -53,7 +53,8 @@ jobs:
         working-directory: ios
     env:
       SUITE: ${{ inputs.suite }}
-      DEVICE: ${{ matrix.device }}
+      SLOT: ${{ matrix.device }}
+      DEVICE: ${{ startsWith(matrix.device, 'small') && 'small' || startsWith(matrix.device, 'pro-max') && 'pro-max' || 'compact' }}
       PROJECT: TWO.xcodeproj
       SCHEME: TWO-Mock
       OUT: ${{ github.workspace }}/ios/results
@@ -96,7 +97,7 @@ jobs:
           xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "$SCHEME" \
             2>&1 | tee -a "$OUT/resolve.log"
           swift test 2>&1 | tee "$OUT/unit.log"
-          if [[ "$DEVICE" == pro-max ]]; then
+          if [[ "$SLOT" == pro-max ]]; then
             # Compile the standalone tool, but never activate its network modes in CI.
             bash Tools/stage-check.sh --plan 2>&1 | tee "$OUT/acceptance-dry.log"
           fi
@@ -195,8 +196,6 @@ jobs:
           done
 
       - name: Run XCUITest on synthetic data
-        # On Intel, two suites plus a reboot reached 96 min before the result export.
-        # This is the job step budget only. No UI wait or assertion changes.
         timeout-minutes: ${{ inputs.intel && 160 || 96 }}
         if: ${{ !cancelled() && steps.launch.outcome == 'success' }}
         run: |
@@ -204,8 +203,7 @@ jobs:
           selection=()
           case "$SUITE" in
             quick) selection=(-only-testing:TWOUITests/SmokeTests/testOfflineSignIn) ; expected=1 ;;
-            diagnostic) selection=(-only-testing:TWOUITests/SmokeTests/testProfileDismissalCycles
-                                   -only-testing:TWOUITests/SmokeTests/testLongPhotoSession) ; expected=2 ;;
+            diagnostic) expected=probes ;;
             full) selection=(-only-testing:TWOUITests) ; expected=$(grep -c 'func test' UITests/SmokeTests.swift) ;;
             *) exit 2 ;;
           esac
@@ -222,12 +220,14 @@ jobs:
             --predicate 'subsystem == "ru.only-two.app" AND category == "NativeLifecycle"' \
             > "$OUT/lifecycle.log" 2> "$OUT/lifecycle-errors.log" &
           listener=$!
-          profiler=""
           if [[ "$SUITE" == diagnostic ]]; then
-            bash Tools/profile-session.sh > "$OUT/session-profiler.log" 2>&1 &
-            profiler=$!
+            trap 'kill "$watcher" "$listener" 2>/dev/null || true' EXIT
+            python3 Tools/simulator-probes.py probe
+            exit 0
           fi
-          trap 'kill "$watcher" "$listener" 2>/dev/null || true; if [[ -n "$profiler" ]]; then kill "$profiler" 2>/dev/null || true; fi' EXIT
+          python3 Tools/simulator-probes.py watch "$OUT" &
+          monitor=$!
+          trap 'kill "$watcher" "$listener" "$monitor" 2>/dev/null || true' EXIT
           run_suite() {
             xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Mock \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
@@ -235,26 +235,7 @@ jobs:
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
               "${selection[@]}" test-without-building 2>&1 | tee "$OUT/ui.log"
           }
-          # An Xcode launch timeout can leave the preceding test process alive with its old arguments.
-          # Keep the original result. Retry the entire suite once only for a launch service failure.
-          if ! run_suite; then
-            if [[ "$SUITE" != full ]] || ! grep -Eq 'Timed out while launching application via Xcode|Timed out while requesting launch progress|Failed to terminate ru[.]only-two[.]app' "$OUT/ui.log"; then
-              exit 1
-            fi
-            echo "::warning::Simulator process control failed. Preserving diagnostics and repeating the full suite after reboot."
-            mkdir "$OUT/process-control-failure"
-            cp "$OUT/rss.log" "$OUT/process-control-failure/rss.log"
-            mv "$OUT/Smoke.xcresult" "$OUT/ui.log" "$OUT/process-control-failure/"
-            xcrun simctl shutdown "$UDID"
-            xcrun simctl boot "$UDID"
-            xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot-retry.log"
-            appearance=light
-            if [[ "$DEVICE" == pro-max ]]; then appearance=dark; fi
-            xcrun simctl ui "$UDID" appearance "$appearance"
-            xcrun simctl ui "$UDID" appearance | tee "$OUT/appearance-retry.log"
-            grep -iq "$appearance" "$OUT/appearance-retry.log"
-            run_suite
-          fi
+          run_suite
           xcrun xcresulttool get test-results summary --path "$OUT/Smoke.xcresult" > "$OUT/summary.json"
           python3 - "$OUT/summary.json" "$expected" <<'PY'
           import json, sys
