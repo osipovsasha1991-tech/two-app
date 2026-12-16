@@ -380,6 +380,61 @@ final class ChatTests:XCTestCase {
         }
     }
 
+    func testReleaseCardPresentations() throws {
+        // Synthetic results of present() at 09b72dd, fixed clock 2026-12-15 12:00 UTC.
+        // Includes a moved occurrence, both media labels, a legacy entry, and two later states.
+        let json = #"""
+        {"version":1,"data":{"items":[
+        {"ref":{"v":1,"type":"event","id":"39d3eb86-f111-471d-8a8b-000000000001","anchor":"2026-12-16T19:00:00.000Z"},"title":"Перенос","info":"17.12.2026, 22:00 · Москва · UTC+03:00 · Свидание · Предстоит","date":"2026-12-17T19:00:00.000Z","done":false},
+        {"ref":{"v":1,"type":"task","id":"39d3eb86-f111-471d-8a8b-000000000002"},"title":"task","info":"17.12.2026 · Вместе · Высокий приоритет · Выполнено","done":true},
+        {"ref":{"v":1,"type":"wish","id":"39d3eb86-f111-471d-8a8b-000000000003"},"title":"wish","info":"77,10\u00a0₽ · В планах","done":false,"image":"/api/profile/wishlist/image?itemId=39d3eb86-f111-471d-8a8b-000000000003"},
+        {"ref":{"v":1,"type":"trip","id":"39d3eb86-f111-471d-8a8b-000000000004"},"title":"trip","info":"Выборг · 16.12.2026 — 17.12.2026 · В архиве","done":false},
+        {"ref":{"v":1,"type":"photo","id":"39d3eb86-f111-471d-8a8b-000000000005"},"title":"photo","info":"16.12.2026","done":false,"image":"/api/couples/photos/39d3eb86-f111-471d-8a8b-000000000005?variant=thumbnail"},
+        {"ref":{"v":1,"type":"album","id":"39d3eb86-f111-471d-8a8b-000000000006"},"title":"album","info":"16.12.2026 · 17.12.2026","done":false,"image":"/api/couples/photos/39d3eb86-f111-471d-8a8b-000000000005?variant=thumbnail"},
+        {"ref":{"v":1,"type":"place","id":"39d3eb86-f111-471d-8a8b-000000000007"},"title":"place","info":"Парк","done":false,"url":"https://example.invalid/park","image":"/api/couples/photos/39d3eb86-f111-471d-8a8b-000000000005"},
+        {"ref":{"v":1,"type":"recipe","id":"39d3eb86-f111-471d-8a8b-000000000008"},"title":"recipe","info":"20 мин · Порций: 3","done":false,"image":"/api/couples/photos/39d3eb86-f111-471d-8a8b-000000000005"},
+        {"ref":{"v":1,"type":"shopping","id":"39d3eb86-f111-471d-8a8b-000000000009"},"title":"shopping","info":"Куплено 1 из 3","done":false},
+        {"ref":{"v":1,"type":"expense","id":"39d3eb86-f111-471d-8a8b-000000000010"},"title":"expense","info":"100,01\u00a0₽ · 16.12.2026 · Долей: 2","done":false},
+        {"ref":{"v":1,"type":"goal","id":"39d3eb86-f111-471d-8a8b-000000000011"},"title":"goal","info":"71%","done":false},
+        {"ref":{"v":1,"type":"habit","id":"39d3eb86-f111-471d-8a8b-000000000012"},"title":"habit","info":"Отметок: 8","done":false},
+        {"ref":{"v":1,"type":"note","id":"39d3eb86-f111-471d-8a8b-000000000013"},"title":"note","info":"ТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекстТекст","done":false},
+        {"ref":{"v":1,"type":"link","id":"39d3eb86-f111-471d-8a8b-000000000014"},"title":"link","info":"https://example.invalid/","done":false,"url":"https://example.invalid/"},
+        {"ref":{"v":1,"type":"media","id":"39d3eb86-f111-471d-8a8b-000000000015"},"title":"Книга","info":"В планах","done":false},
+        {"ref":{"v":1,"type":"media","id":"39d3eb86-f111-471d-8a8b-000000000016"},"title":"Фильм","info":"В процессе","done":false},
+        {"ref":{"v":1,"type":"media","id":"39d3eb86-f111-471d-8a8b-000000000017"},"title":"Без типа","info":"В коллекции","done":false},
+        {"ref":{"v":1,"type":"collection","id":"39d3eb86-f111-471d-8a8b-000000000018"},"title":"collection","info":"Выходные","done":false},
+        {"ref":{"v":1,"type":"media","id":"39d3eb86-f111-471d-8a8b-000000000015"},"title":"Книга","info":"Завершено","done":false},
+        {"ref":{"v":1,"type":"trip","id":"39d3eb86-f111-471d-8a8b-000000000004"},"title":"trip","info":"Выборг · 16.12.2026 — 17.12.2026 · Запланировано","done":false}
+        ]}}
+        """#
+        let batch = try JSONDecoder().decode(ChatAPI.Envelope<ChatAPI.Cards>.self,from:Data(json.utf8))
+        XCTAssertEqual(batch.version,1)
+        let cards = try batch.data.items.map { try XCTUnwrap($0) }
+        XCTAssertEqual(cards.count,20)
+        XCTAssertEqual(Set(cards.compactMap { $0.ref.kind }),Set(CardKind.allCases))
+        for card in cards {
+            XCTAssertTrue(card.ref.valid)
+            XCTAssertNotNil(card.target)
+            if let image = card.image { XCTAssertEqual(card.preview,image) }
+            if let url = card.url { XCTAssertEqual(card.external?.absoluteString,url) }
+        }
+        XCTAssertEqual(cards[0].target,.sharedEvent(cards[0].ref.id,"2026-12-17T19:00:00.000Z","2026-12-16T19:00:00.000Z"))
+        XCTAssertTrue(cards[0].info.contains("UTC+03:00"))
+        XCTAssertEqual(cards[1].done,true)
+        XCTAssertEqual(cards[3].ref,cards[19].ref)
+        XCTAssertTrue(cards[3].info.hasSuffix("В архиве"))
+        XCTAssertNotEqual(cards[3].info,cards[19].info)
+        XCTAssertEqual(cards[8].info,"Куплено 1 из 3")
+        XCTAssertTrue(cards[9].info.contains("100,01"))
+        XCTAssertEqual(cards[10].info,"71%")
+        XCTAssertEqual(cards[11].info,"Отметок: 8")
+        XCTAssertEqual(cards[12].info.unicodeScalars.count,110)
+        XCTAssertEqual(cards[14].ref,cards[18].ref)
+        XCTAssertEqual(cards[14...16].map(\.title),["Книга","Фильм","Без типа"])
+        XCTAssertEqual(cards[14...16].map(\.info),["В планах","В процессе","В коллекции"])
+        XCTAssertEqual(cards[18].info,"Завершено")
+    }
+
     func testCardBatches() async throws {
         let lab = PairLab()
         let api = try await client(lab), id = try await api.current()

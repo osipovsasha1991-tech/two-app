@@ -63,12 +63,13 @@ final class SmokeTests: XCTestCase {
         _ = control.waitForExistence(timeout: 4)
         for _ in 0..<5 {
             if control.waitForExistence(timeout: 1), control.isHittable { break }
-            app.swipeUp()
+            if key == "share.shopping" { app.swipeDown() }
+            else { app.swipeUp() }
         }
         XCTAssertTrue(control.isHittable, "Control not reachable: \(key)", file: file, line: line)
         let frame = control.frame
         print("TWO_TARGET \(key) w=\(frame.width) h=\(frame.height)")
-        if ["calendar.picker", "photo.edit", "album.new", "lists.manage"].contains(key) || key.hasPrefix("task.check.") {
+        if ["calendar.picker", "photo.edit", "album.new", "lists.manage"].contains(key) || key.hasPrefix("task.check.") || key.hasPrefix("shopping.toggle.") {
             // Accessibility reports fractional points on 3x displays.
             XCTAssertGreaterThanOrEqual(frame.width + 0.01, 44, key, file: file, line: line)
             XCTAssertGreaterThanOrEqual(frame.height + 0.01, 44, key, file: file, line: line)
@@ -746,7 +747,7 @@ final class SmokeTests: XCTestCase {
         capture("51-chat-draft")
         tap(app,"chat.send")
         XCTAssertTrue(element(app,"chat.file").waitForExistence(timeout:10))
-        XCTAssertEqual(app.staticTexts["Парк"].count,1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "Парк")).count,1)
         app.staticTexts["Парк"].firstMatch.press(forDuration:1)
         tap(app,"Реакция"); tap(app,"💚")
         XCTAssertTrue(app.buttons["💚"].firstMatch.waitForExistence(timeout:8))
