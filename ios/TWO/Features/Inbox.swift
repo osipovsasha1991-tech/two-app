@@ -122,6 +122,15 @@ struct NotificationDevice: View {
     @State private var mockDismissed = false
 
     var body: some View {
+        if banner {
+            // A task attached directly to an empty conditional Group never starts.
+            VStack { panel }.task(id:phase) { if phase == .active { await inspect() } }
+        } else {
+            panel.task(id:phase) { if phase == .active { await inspect() } }
+        }
+    }
+
+    private var panel:some View {
         Group {
             if banner {
                 if permission.banner(dismissed:store.environment == .mock ? mockDismissed : dismissed) {
@@ -155,7 +164,7 @@ struct NotificationDevice: View {
                 }
             }
             if !feedback.isEmpty { Text(feedback).font(.footnote) }
-        }.task(id:phase) { if phase == .active { await inspect() } }
+        }
     }
 
     private var enable:some View {

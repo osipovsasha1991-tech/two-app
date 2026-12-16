@@ -8,7 +8,41 @@ struct ShoppingLists: View {
     @State private var refresh = 0
     @State private var manage = false
 
+    @State private var summary:NamedLists?
+    @State private var summaryFailed = false
+
     var body: some View {
+        if home {
+            VStack(alignment:.leading,spacing:12) {
+                if let summary, !summary.lists.isEmpty {
+                    Text("Покупки").editorial(.title2)
+                    rows(summary.onHome)
+                    NavigationLink("Все списки",value:Destination.module(.shopping)).minimumTapTarget()
+                } else if summaryFailed {
+                    NavigationLink("Открыть покупки и повторить загрузку",value:Destination.module(.shopping)).minimumTapTarget()
+                }
+            }
+            .task(id:"\(phase)-\(store.revision)") {
+                while phase == .active && !Task.isCancelled {
+                    do {
+                        let value = try await store.repository.get(.shopping,as:NamedLists.self)
+                        try Task.checkCancellation()
+                        summary = value
+                        summaryFailed = false
+                    } catch is CancellationError { return }
+                    catch {
+                        guard !Task.isCancelled else { return }
+                        summary = nil
+                        summaryFailed = true
+                        await store.handle(error)
+                    }
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
+        } else { catalog }
+    }
+
+    private var catalog:some View {
         Loaded(refreshToken:refresh,fetch:{ try await store.repository.get(.shopping,as:NamedLists.self) }) { data in
             if let selected {
                 if let list = data.lists.first(where:{ $0.id == selected }) {
@@ -20,32 +54,24 @@ struct ShoppingLists: View {
                         NavigationLink("Все списки",value:Destination.module(.shopping))
                     }
                 }
-            } else if home {
-                if !data.lists.isEmpty {
-                    VStack(alignment:.leading,spacing:12) {
-                        Text("Покупки").editorial(.title2)
-                        rows(data.onHome)
-                        NavigationLink("Все списки",value:Destination.module(.shopping)).minimumTapTarget()
-                    }
-                }
             } else {
                 Page {
                     if data.lists.isEmpty {
                         EmptyPanel(icon:"basket",title:"Первый список",message:"Соберите покупки для дома или поездки.",button:"Создать список") { manage = true }
                     }
+                    Button { manage = true } label: {
+                        Label("Управление списками",systemImage:"list.bullet")
+                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(SoftButton()).accessibilityIdentifier("lists.manage").disabled(store.offline)
                     rows(data.lists)
                 }.navigationTitle("Покупки")
-                .toolbar {
-                    Button("Управление списками",systemImage:"list.bullet") { manage = true }
-                        .accessibilityIdentifier("lists.manage").disabled(store.offline)
-                }
                 .sheet(isPresented:$manage) { ListManager(resource:.shopping) }
             }
         }
         .task(id:phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
-                do { try await Task.sleep(for:.seconds(home ? 30 : 15)) } catch { break }
+                do { try await Task.sleep(for:.seconds(15)) } catch { break }
                 if !store.offline && !store.busy && !manage { refresh += 1 }
             }
         }

@@ -68,6 +68,7 @@ struct CalendarScreen: View {
                     if let mark = CivilDay.mark(Dates.day(nav.date)) {
                         Label(mark.label,systemImage:mark.kind == .working ? "briefcase" : "calendar")
                             .foregroundStyle(mark.kind == .working ? Ink.forest : Ink.danger)
+                            .accessibilityElement(children:.ignore).accessibilityLabel(mark.label)
                             .accessibilityIdentifier("calendar.civil")
                     }
                     if result.unavailable {

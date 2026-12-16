@@ -49,7 +49,7 @@ struct CardRef: Hashable, Codable {
     }
 }
 
-struct LiveCard: Codable, Identifiable {
+struct LiveCard: Codable, Identifiable, Equatable {
     let ref: CardRef
     let title, info: String
     var date: String?
@@ -108,15 +108,15 @@ struct ChatList: Decodable {
     }
 }
 
-struct ChatFile: Codable, Identifiable {
+struct ChatFile: Codable, Identifiable, Equatable {
     let id, kind, mime, name: String
     let size: Int
     var duration: Double?
     var thumbnail: Bool?
 }
-struct ChatMessage: Codable, Identifiable {
-    struct Quote: Codable { let id: String; let text: String; let mine: Bool }
-    struct Reaction: Codable { let mine: Bool; let symbol: String }
+struct ChatMessage: Codable, Identifiable, Equatable {
+    struct Quote: Codable, Equatable { let id: String; let text: String; let mine: Bool }
+    struct Reaction: Codable, Equatable { let mine: Bool; let symbol: String }
     let id, seq, createdAt: String
     let mine: Bool
     var clientMessageId: String?
@@ -164,7 +164,7 @@ struct ChatMessage: Codable, Identifiable {
     }
 }
 
-struct ChatPage: Decodable {
+struct ChatPage: Decodable, Equatable {
     let id, revision, cursor, seen, peerSeen, peerDelivered, last: String
     let messages, changes: [ChatMessage]
     let pins: [ChatMessage]?

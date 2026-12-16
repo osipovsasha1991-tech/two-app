@@ -9,38 +9,44 @@ struct Home: View {
     @State private var milestone: Milestone?
 
     var body: some View {
-        Loaded(fetch: { try await store.repository.home() }) { result in
-            Page(spacing: 20) {
-                CachedLabel(saved: result.saved)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Kicker(result.value.couple?.name ?? "Ваш общий мир")
-                        if store.environment != .production {
-                            Spacer(minLength: 0)
-                            Text(store.environment == .mock ? "Демо" : "Стенд")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Ink.leaf).fixedSize()
-                                .accessibilityIdentifier("home.environment")
-                                .accessibilityValue(appearance == .light ? "Светлая" : "Другая")
+            // The summary is bounded. Keep its dynamic sections mounted while scrolling
+            // so that a changing list height cannot repeatedly restart a lazy child's load.
+            ScrollView {
+                VStack(alignment:.leading,spacing:20) {
+                Page(spacing: 20) {
+                    CachedLabel(saved: result.saved)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Kicker(result.value.couple?.name ?? "Ваш общий мир")
+                            if store.environment != .production {
+                                Spacer(minLength: 0)
+                                Text(store.environment == .mock ? "Демо" : "Стенд")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Ink.leaf).fixedSize()
+                                    .accessibilityIdentifier("home.environment")
+                                    .accessibilityValue(appearance == .light ? "Светлая" : "Другая")
+                            }
                         }
+                        Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                     }
-                    Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
+                    TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
+                    if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
+                        NavigationLink(value: Destination.gallery("")) {
+                            Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
+                        }.buttonStyle(SoftButton())
+                    }
+                    NotificationDevice(banner:true)
+                    quickActions
+                    TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
+                    if !store.offline { ShoppingLists(home:true) }
+                    extras(result.value)
+                    if result.value.errors?.isEmpty == false {
+                        Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
+                    }
                 }
-                TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
-                if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
-                    NavigationLink(value: Destination.gallery("")) {
-                        Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
-                    }.buttonStyle(SoftButton())
-                }
-                NotificationDevice(banner:true)
-                quickActions
-                TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
-                if !store.offline { ShoppingLists(home:true) }
-                extras(result.value)
-                if result.value.errors?.isEmpty == false {
-                    Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
-                }
-            }
+                .padding(.horizontal,Ink.gutter).padding(.top,12).padding(.bottom,40)
+                .frame(maxWidth:720).frame(maxWidth:.infinity)
+            }.scrollDismissesKeyboard(.interactively).paper()
         }
         .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -204,7 +210,7 @@ struct Home: View {
     @ViewBuilder private func memories(_ moments:[Summary.Memory], title:String) -> some View {
         Kicker(title)
         ScrollView(.horizontal) {
-            LazyHStack(alignment:.top,spacing:12) {
+            HStack(alignment:.top,spacing:12) {
                 ForEach(moments) { photo in
                     Button { nav.go(SpaceRoute(tab:.memories,photoID:photo.id)) } label: {
                         VStack(alignment:.leading,spacing:6) {

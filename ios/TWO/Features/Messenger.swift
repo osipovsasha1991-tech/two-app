@@ -372,7 +372,9 @@ private struct ChatRoom: View {
     @ViewBuilder private func card(_ ref:CardRef,_ message:String) -> some View {
         if let item = cards[ref], !archive {
             Button { open(ref,message:message) } label: { CardSummary(item:item) }
-                .buttonStyle(.plain).accessibilityIdentifier("chat.card."+ref.type)
+                .buttonStyle(.plain).accessibilityElement(children:.ignore)
+                .accessibilityLabel([item.title,item.info].filter { !$0.isEmpty }.joined(separator:", "))
+                .accessibilityIdentifier("chat.card."+ref.type)
             if ref.kind == .task && item.done == false {
                 Button("Выполнить задачу") {
                     perform {
@@ -522,7 +524,8 @@ private struct ChatRoom: View {
             try Task.checkCancellation()
             guard watching else { return }
             if let previous = history.page, previous.archived != page.archived { throw ChatFault.archived }
-            try history.apply(page)
+            // An unchanged poll must not replace the message under an open context menu.
+            if history.page != page { try history.apply(page) }
             if let reply = draft.reply, let item = history.rows.first(where:{ $0.id == reply.id }) {
                 draft.reply = item.deleted || item.hidden ? nil : item
             }
@@ -552,7 +555,7 @@ private struct ChatRoom: View {
 
     private func resolveCards() async throws {
         let items = try await api.resolve(id,history.rows.compactMap(\.card),archived:archive)
-        if watching && !Task.isCancelled { cards = items }
+        if watching && !Task.isCancelled && cards != items { cards = items }
     }
 
     private func older() async {

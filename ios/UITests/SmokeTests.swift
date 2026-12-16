@@ -77,6 +77,18 @@ final class SmokeTests: XCTestCase {
         control.tap()
     }
 
+    // Resolve the button by visible label. The system menu's icon identifier may
+    // change between snapshots. A scroll gesture here would dismiss the entire menu.
+    @MainActor private func tapMenu(_ app:XCUIApplication,_ title:String,
+                                    file:StaticString = #filePath,line:UInt = #line) {
+        let button = app.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout:4),title,file:file,line:line)
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"hittable == true"),object:button)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:4),.completed,title,file:file,line:line)
+        XCTAssertTrue(button.isHittable,title,file:file,line:line)
+        button.tap()
+    }
+
     @MainActor private func home(_ app: XCUIApplication) {
         XCTAssertTrue(app.staticTexts["home.title"].waitForExistence(timeout: 15))
         XCTAssertTrue(element(app,"home.days").waitForExistence(timeout: 5))
@@ -188,6 +200,8 @@ final class SmokeTests: XCTestCase {
         name.tap()
         requireState(app.keyboards.firstMatch.waitForExistence(timeout: 8),app,"new-event-keyboard")
         name.typeText("Weekend")
+        let finishedTyping = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Weekend"),object:name)
+        XCTAssertEqual(XCTWaiter.wait(for:[finishedTyping],timeout:4),.completed)
         XCTAssertEqual(name.value as? String, "Weekend")
         capture("event-keyboard")
         tap(app,"editor.done")
@@ -682,6 +696,7 @@ final class SmokeTests: XCTestCase {
         let list = "shopping.list.9a20500e-e910-433d-a993-cfa8a2183567"
         let bread = "d61ea473-00fe-43a8-88e7-25402d350000"
         tap(app,list)
+        capture("51-shopping-detail")
         tap(app,"product.edit."+bread)
         let quantity = element(app,"product.quantity")
         XCTAssertTrue(quantity.waitForExistence(timeout:6))
@@ -710,7 +725,7 @@ final class SmokeTests: XCTestCase {
         back(app)
         XCTAssertTrue(card.waitForExistence(timeout:8))
         tap(app,"chat.menu")
-        tap(app,"Отозвать список")
+        tapMenu(app,"Отозвать список")
         XCTAssertTrue(app.staticTexts["Объект больше недоступен"].waitForExistence(timeout:8))
         XCTAssertFalse(card.exists)
         capture("51-revoked")
@@ -727,7 +742,7 @@ final class SmokeTests: XCTestCase {
         let field = element(app,"chat.text")
         XCTAssertTrue(field.waitForExistence(timeout:15))
         capture("51-chat-long")
-        tap(app,"chat.menu"); tap(app,"Поиск")
+        tap(app,"chat.menu"); tapMenu(app,"Поиск")
         let input = element(app,"chat.query")
         XCTAssertTrue(input.waitForExistence(timeout:6))
         input.tap(); input.typeText("рассвет")
@@ -737,8 +752,8 @@ final class SmokeTests: XCTestCase {
         let first = app.staticTexts["Предлагаю встретить рассвет"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout:8))
         first.press(forDuration:1)
-        tap(app,"Ответить")
-        tap(app,"chat.plus"); tap(app,"Тестовый файл")
+        tapMenu(app,"Ответить")
+        tap(app,"chat.plus"); tapMenu(app,"Тестовый файл")
         field.tap(); field.typeText("Парк")
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -749,7 +764,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"chat.file").waitForExistence(timeout:10))
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "Парк")).count,1)
         app.staticTexts["Парк"].firstMatch.press(forDuration:1)
-        tap(app,"Реакция"); tap(app,"💚")
+        tapMenu(app,"Реакция"); tapMenu(app,"💚")
         XCTAssertTrue(app.buttons["💚"].firstMatch.waitForExistence(timeout:8))
         capture("51-chat-reply")
         for _ in 0..<3 {
@@ -764,7 +779,7 @@ final class SmokeTests: XCTestCase {
         signIn(app); home(app)
         tap(app,"home.chat")
         tap(app,"chat.plus")
-        tap(app,"Из TWO")
+        tapMenu(app,"Из TWO")
         let query = app.textFields["Найти в TWO"]
         XCTAssertTrue(query.waitForExistence(timeout:8))
         query.tap(); query.typeText("Для дома")
@@ -787,11 +802,11 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         let label = element(app,"calendar.civil")
         XCTAssertTrue(label.waitForExistence(timeout:15))
-        XCTAssertTrue(label.label.localizedCaseInsensitiveContains("рабоч"))
         capture("51-working-saturday")
+        XCTAssertTrue(label.label.localizedCaseInsensitiveContains("рабоч"),label.label)
         tap(app,"calendar.day.2027-02-22")
-        XCTAssertTrue(label.label.localizedCaseInsensitiveContains("перен"))
         capture("51-transferred")
+        XCTAssertTrue(label.label.hasPrefix("Перенесённый выходной"),label.label)
         app.tabBars.buttons["Главная"].tap()
         home(app)
         tap(app,"home.event.0b4b12b1-e0f3-490c-ac72-739198c24a34")
@@ -802,13 +817,16 @@ final class SmokeTests: XCTestCase {
     @MainActor func testMessageSettingsAndDenial() {
         let app = launch(["--chat","--denied"])
         signIn(app); home(app)
+        capture("51-denied-home")
         tap(app,"push.dismiss")
         XCTAssertFalse(element(app,"push.dismiss").exists)
         tap(app,"home.inbox"); tap(app,"inbox.settings")
         tap(app,"inbox.messages")
         capture("51-notice-categories")
         tap(app,"push.restore")
-        XCTAssertTrue(element(app,"push.permission").waitForExistence(timeout:6))
+        let status = element(app,"push.permission")
+        if !status.isHittable { app.swipeDown() }
+        XCTAssertTrue(status.waitForExistence(timeout:6))
         capture("51-notice-denial")
         tap(app,"editor.done")
         tap(app,"inbox.settings")
