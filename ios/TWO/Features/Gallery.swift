@@ -494,10 +494,16 @@ struct PhotoViewer: View {
     @Environment(\.dismiss) var dismiss
     let photos: [Photo]
     let albums: [Album]
-    let initial: String
     let albumID: String?
     @Environment(Navigator.self) private var nav
-    @State private var current = ""
+    @State private var current:String
+
+    init(photos:[Photo], albums:[Album], initial:String, albumID:String?) {
+        self.photos = photos
+        self.albums = albums
+        self.albumID = albumID
+        _current = State(initialValue:initial)
+    }
     @State private var edited: Photo?
     @State private var exported:MediaFile?
     @State private var fetching = false
@@ -605,7 +611,6 @@ struct PhotoViewer: View {
             }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.light)
             .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
             .onAppear {
-                if current.isEmpty { current = initial }
                 NativeTrace.record(.viewerOpen)
             }
             .onDisappear {

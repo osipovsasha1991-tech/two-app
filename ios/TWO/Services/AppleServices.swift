@@ -166,6 +166,9 @@ struct ZoomImage: UIViewRepresentable {
         let picture = UIImageView()
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            // Only a magnified image needs its own pan gesture. At 1x leave the
+            // horizontal drag to the enclosing page view, including after zooming out.
+            scrollView.panGestureRecognizer.isEnabled = scale > scrollView.minimumZoomScale
             picture.accessibilityValue = "\(Int(scale * 100))%"
             NativeTrace.record(.zoom, count: Int(scale * 100))
         }
@@ -175,6 +178,7 @@ struct ZoomImage: UIViewRepresentable {
         let view = UIScrollView()
         view.maximumZoomScale = 6
         view.minimumZoomScale = 1
+        view.panGestureRecognizer.isEnabled = false
         view.delegate = context.coordinator
         view.contentInsetAdjustmentBehavior = .never
         let picture = context.coordinator.picture
@@ -194,7 +198,12 @@ struct ZoomImage: UIViewRepresentable {
     }
     func updateUIView(_ view: UIScrollView, context: Context) {
         let picture = context.coordinator.picture
-        if picture.image !== image { view.setZoomScale(1,animated:false); picture.image = image }
+        if picture.image !== image {
+            view.setZoomScale(view.minimumZoomScale,animated:false)
+            view.panGestureRecognizer.isEnabled = false
+            picture.accessibilityValue = "100%"
+            picture.image = image
+        }
         picture.accessibilityLabel = caption.isEmpty ? "Фотография" : caption
     }
 }

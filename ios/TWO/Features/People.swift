@@ -58,6 +58,8 @@ struct People: View {
                     link(.dates, "calendar.badge.clock", "Памятные даты").accessibilityIdentifier("profile.dates")
                     Divider()
                     link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
+                    Divider()
+                    link(.settings, "gearshape", "Настройки").accessibilityIdentifier("profile.settings")
                 }.card()
                 Loaded(fetch:{ try await store.repository.home() }) { result in
                     TimelineView(.everyMinute) { tick in
@@ -79,7 +81,6 @@ struct People: View {
                         }
                     }
                 }
-                link(.settings, "gearshape", "Настройки").card().accessibilityIdentifier("profile.settings")
             }
         }.navigationTitle("Мы")
         .onAppear { ready() }

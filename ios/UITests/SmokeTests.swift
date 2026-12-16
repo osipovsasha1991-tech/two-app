@@ -62,7 +62,10 @@ final class SmokeTests: XCTestCase {
         let control = element(app, key)
         _ = control.waitForExistence(timeout: 4)
         for _ in 0..<5 {
-            if control.waitForExistence(timeout: 1), control.isHittable { break }
+            if control.waitForExistence(timeout: 1), control.isHittable {
+                // A partially visible final row can hit the floating tab bar at its centre.
+                if key != "profile.settings" || control.frame.maxY <= app.tabBars.firstMatch.frame.minY { break }
+            }
             if key == "share.shopping" { app.swipeDown() }
             else { app.swipeUp() }
         }
@@ -83,8 +86,12 @@ final class SmokeTests: XCTestCase {
                                     file:StaticString = #filePath,line:UInt = #line) {
         let button = app.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout:4),title,file:file,line:line)
-        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"hittable == true"),object:button)
-        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:4),.completed,title,file:file,line:line)
+        // The menu can expose a button while its collection cell still has no frame.
+        // Query XCUI's hit test directly instead of evaluating a KVC snapshot.
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        while !button.isHittable && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+        }
         XCTAssertTrue(button.isHittable,title,file:file,line:line)
         button.tap()
     }
@@ -823,7 +830,13 @@ final class SmokeTests: XCTestCase {
         tap(app,"push.dismiss")
         XCTAssertFalse(element(app,"push.dismiss").exists)
         tap(app,"home.inbox"); tap(app,"inbox.settings")
-        tap(app,"inbox.messages")
+        let toggle = app.switches["inbox.messages"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout:4))
+        XCTAssertTrue(toggle.isHittable)
+        XCTAssertEqual(toggle.value as? String,"1")
+        // SwiftUI Form reports the whole row as the switch. Touch the actual control.
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.5)).tap()
+        XCTAssertEqual(toggle.value as? String,"0")
         capture("51-notice-categories")
         tap(app,"push.restore")
         let status = element(app,"push.permission")
