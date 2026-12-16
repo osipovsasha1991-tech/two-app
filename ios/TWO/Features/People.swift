@@ -64,8 +64,16 @@ struct People: View {
                         if let days = result.value.count(at:tick.date) {
                             VStack(alignment:.leading,spacing:6) {
                                 Text("\(days) \(CivilDay.noun(days))" + (result.value.daysFromRelationshipStart == true ? " вместе" : " в TWO")).editorial(.title2)
-                                if result.value.daysFromRelationshipStart == true, let since = result.value.daysInTwo {
+                                if result.value.daysFromRelationshipStart == true, let since = result.value.accountDays(at:tick.date) {
                                     Text("\(since) \(CivilDay.noun(since)) в TWO").font(.footnote)
+                                }
+                                if let moment = result.value.nextEvents?.first(where:{ $0.category == "relationship" }) {
+                                    Button {
+                                        let key = moment.allDay == true ? String(moment.startsAt.prefix(10)) : moment.startsAt
+                                        nav.go(SpaceRoute(tab:.calendar,eventDate:key,eventID:moment.id))
+                                    } label: {
+                                        Row(icon:"calendar",title:moment.title,detail:moment.label(at:tick.date)).minimumTapTarget()
+                                    }
                                 }
                             }.card()
                         }
@@ -426,6 +434,8 @@ struct Wishes: View {
 }
 
 private struct WishEditor: View {
+    @State private var selectedPhoto:PhotosPickerItem?
+    @State private var createdID:String?
     let item: Wish?
     @State private var fields: Fields
     @Environment(Store.self) private var store
@@ -443,7 +453,27 @@ private struct WishEditor: View {
             var data = fields
             data["price"] = .optional(fields["price"]?.text.replacingOccurrences(of: ",", with: "."))
             data["priority"] = .number(Double(fields["priority"]?.text ?? "") ?? 2)
-            try await store.change(.wishes,item == nil ? .post : .patch,data)
+            if let createdID { data["id"] = .s(createdID) }
+            let create = item == nil && createdID == nil
+            let session = store.sessionID
+            let image:MediaFile?
+            if let selectedPhoto {
+                guard let bytes = try await selectedPhoto.loadTransferable(type:Data.self) else { throw Failure.invalid }
+                image = try MediaFile.photo(bytes)
+            } else { image = nil }
+            guard store.sessionID == session else { throw CancellationError() }
+            try await store.mutation {
+                let saved = try await store.client.write(.wishes,create ? .post : .patch,body:data,as:SavedWish.self)
+                guard session == store.sessionID else { throw CancellationError() }
+                guard UUID(uuidString:saved.item.id) != nil,
+                      create || saved.item.id == (createdID ?? item?.id) else { throw Failure.uncertain }
+                createdID = saved.item.id
+            }
+            if let image, let createdID, session == store.sessionID {
+                do { try await store.mutation { try await store.client.image(image,target:.wish(createdID)) } }
+                catch Failure.uncertain { selectedPhoto = nil; throw Failure.uncertain }
+                catch { throw Failure.input("Желание сохранено. Фото не загружено. Повторите сохранение или уберите фото.") }
+            }
         }) {
             f.text("title","Название")
             f.text("description","Описание")
@@ -463,7 +493,12 @@ private struct WishEditor: View {
                         }
                     }
                 }
-            } else { Text("Фотографию можно добавить после сохранения.").font(.caption) }
+            } else {
+                PhotosPicker(selection:$selectedPhoto,matching:.images,preferredItemEncoding:.current) {
+                    Label(selectedPhoto == nil ? "Выбрать фото" : "Выбрать другое фото",systemImage:"photo")
+                }
+                if selectedPhoto != nil { Button("Убрать фото") { selectedPhoto = nil } }
+            }
         }
     }
 }

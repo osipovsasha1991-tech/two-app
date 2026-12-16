@@ -133,6 +133,8 @@ private struct ChatRoom: View {
     @State private var deleting:ChatMessage?
     @State private var editText = ""
     @State private var preview:URL?
+    @State private var group:ChatGallery?
+    @State private var audio:ChatFile?
     @State private var sending:Task<Void,Never>?
     @State private var delivered:Int64 = 0
     @State private var read:Int64 = 0
@@ -140,7 +142,7 @@ private struct ChatRoom: View {
     @State private var soundReady = false
     private var archive:Bool { history.page?.archived == true }
     private var watching:Bool {
-        onScreen && phase == .active && !choosing && !searching && preview == nil && editing == nil && !hiding && deleting == nil
+        onScreen && phase == .active && !choosing && !searching && preview == nil && audio == nil && group == nil && editing == nil && !hiding && deleting == nil
     }
 
     var body: some View {
@@ -166,7 +168,7 @@ private struct ChatRoom: View {
         .onAppear { onScreen = true }
         .onChange(of:store.offline) { _,offline in if !offline && watching { Task { await refresh() } } }
         .onDisappear { onScreen = false; stop(); cards = [:] }
-        .onChange(of:phase) { _,value in if value == .background { stop(); cards = [:] } }
+        .onChange(of:phase) { _,value in if value == .background { audio = nil; group = nil; stop(); cards = [:] } }
         .task(id:watching) {
             while watching && !Task.isCancelled {
                 await refresh()
@@ -179,7 +181,7 @@ private struct ChatRoom: View {
             if !Task.isCancelled { try? await api.typing(id,active:true) }
         }
         .sheet(isPresented:$choosing) {
-            CardPicker(api:api,conversation:id) { target in jump = target }
+            CardPicker(api:api,conversation:id,reply:draft.reply) { target in draft.reply = nil; jump = target }
         }
         .sheet(isPresented:$searching) {
             ChatSearch(api:api,id:id) { target in
@@ -208,6 +210,12 @@ private struct ChatRoom: View {
             Button("Скрыть навсегда",role:.destructive) {
                 perform { try await api.settings(id,archived:true,mute:false); close() }
             }
+        }
+        .sheet(item:$audio) { voice in
+            ChatAudio(api:api,id:id,file:voice)
+        }
+        .fullScreenCover(item:$group) { photos in
+            ChatLightbox(api:api,id:id,group:photos)
         }
         .quickLookPreview($preview)
         .onChange(of:preview) { old,value in if let old, old != value { try? FileManager.default.removeItem(at:old) } }
@@ -305,7 +313,15 @@ private struct ChatRoom: View {
                 if let ref = msg.card { card(ref,msg.id) }
                 if !msg.text.isEmpty { Text(msg.text).fixedSize(horizontal:false,vertical:true) }
                 ForEach(msg.files) { file in
-                    Button { download(file) } label: {
+                    Button {
+                        if file.kind == "voice" { audio = file }
+                        else if file.kind == "photo" {
+                            group = ChatGallery(id:file.id,photos:msg.files.filter { $0.kind == "photo" })
+                        } else { download(file) }
+                    } label: {
+                        if file.kind == "photo" && file.thumbnail == true {
+                            ChatThumbnail(api:api,id:id,file:file)
+                        }
                         Label(file.name,systemImage:file.kind == "voice" ? "waveform" : "paperclip")
                             .lineLimit(2).frame(minHeight:44)
                     }.accessibilityIdentifier("chat.file")

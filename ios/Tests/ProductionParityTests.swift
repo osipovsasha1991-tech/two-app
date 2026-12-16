@@ -5,6 +5,18 @@ import FoundationNetworking
 #endif
 
 final class ProductionParityTests: XCTestCase {
+    func testLeapDayWidgetUsesWebMonthEnd() throws {
+        let start = try XCTUnwrap(Dates.parse("2096-02-29"))
+        let now = try XCTUnwrap(Dates.parse("2099-12-01"))
+        XCTAssertEqual(Dates.anniversary(start,after:now,clampToMonth:true),Dates.parse("2100-02-28"))
+        let later = try XCTUnwrap(Dates.parse("2103-12-01"))
+        XCTAssertEqual(Dates.anniversary(start,after:later,clampToMonth:true),Dates.parse("2104-02-29"))
+        let dates = try JSONDecoder().decode([Milestone].self,from:Data("""
+        [{"id":"a","kind":"relationship_start","title":"День","eventDate":"2096-02-29","showOnHome":true,"showInCalendar":true,"sensitive":false}]
+        """.utf8))
+        XCTAssertEqual(WidgetSnapshot.filtered(dates:dates,events:[],now:now).anniversary,Dates.parse("2100-02-28"))
+    }
+
     func testEveryCivilDateAgainstWeb345() throws {
         // Generated from russianCalendarDay in 09b72dd. Unlisted civil dates map to null.
         let reference = [
@@ -100,6 +112,49 @@ final class ProductionParityTests: XCTestCase {
         XCTAssertEqual(created["completed"],.flag(false))
         new.purchaseDate = "2026-02-30"
         XCTAssertThrowsError(try new.payload(list:list))
+    }
+
+    func testConfirmedSettlementOnlyAndOpaqueCursor() throws {
+        let id = UUID().uuidString.lowercased()
+        for key in ["",",\"id\":null",",\"id\":\"bad\"",",\"id\":\"\(id)\""] {
+            let row = """
+            {"fromUserId":"a","toUserId":"b","amount":"0.1234","currency":"RUB","settledOn":"2026-03-12"\(key)}
+            """
+            let data = try JSONDecoder().decode(Ledger.Settlement.self,from:Data(row.utf8))
+            XCTAssertEqual(data.deletionID,key.contains(id) ? id : nil)
+            XCTAssertEqual(data.amount.text,"0.1234")
+        }
+        for prefix in ["t|","a|42|"] {
+            let raw = prefix+"2026-02-20T23:59:59.999765+03:00|"+id
+            let request = try Client.request(origin:.mock,path:Resource.photos.path,query:["cursor":raw],method:.get,
+                                             body:nil,type:nil,credentials:nil)
+            let parts = try XCTUnwrap(URLComponents(url:try XCTUnwrap(request.url),resolvingAgainstBaseURL:false))
+            XCTAssertEqual(parts.queryItems?.first?.value,raw)
+        }
+    }
+
+    func testTripDayFilterAndSavedWishResponse() async throws {
+        func trip(_ status:String) throws -> Trip {
+            try JSONDecoder().decode(Trip.self,from:Data("""
+            {"id":"a","title":"Поездка","startsOn":"2026-02-20","endsOn":"2026-02-23","status":"\(status)"}
+            """.utf8))
+        }
+        let planned = try trip("planned")
+        XCTAssertEqual(planned.period(on:"2026-02-19"),.upcoming)
+        XCTAssertEqual(planned.period(on:"2026-02-20"),.current)
+        XCTAssertEqual(planned.period(on:"2026-02-23"),.current)
+        XCTAssertEqual(planned.period(on:"2026-02-24"),.completed)
+        XCTAssertEqual(try trip("archived").period(on:"2026-02-24"),.archived)
+        let client = Client(environment:.mock,transport:MockServer(),vault:MemoryVault())
+        _ = try await client.write(.login,body:Login(email:"a@example.invalid",password:"test"),as:Acknowledged.self)
+        var data:Fields = ["title":"Книга","category":"other","visibility":"partner","priority":.number(2)]
+        let saved:SavedWish = try await client.write(.wishes,.post,body:data,as:SavedWish.self)
+        XCTAssertNotNil(UUID(uuidString:saved.item.id))
+        data["id"] = .s(saved.item.id)
+        let changed:SavedWish = try await client.write(.wishes,.patch,body:data,as:SavedWish.self)
+        XCTAssertEqual(saved.item.id,changed.item.id)
+        let list:Wishlist = try await client.get(.wishes)
+        XCTAssertEqual(list.items.filter { $0.id == saved.item.id }.count,1)
     }
 
     func testFlagsAndStrictTargetParsing() throws {

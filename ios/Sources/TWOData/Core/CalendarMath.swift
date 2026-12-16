@@ -7,7 +7,7 @@ extension WidgetSnapshot {
         for date in dates where !date.sensitive && date.showOnHome && ["relationship_start","wedding"].contains(date.kind) {
             guard let day = Dates.parse(date.eventDate), day <= now else { continue }
             if date.kind == "relationship_start" { start = min(start ?? day, day) }
-            if let anniversary = Dates.anniversary(day, after: now) { next = min(next ?? anniversary, anniversary) }
+            if let anniversary = Dates.anniversary(day, after: now, clampToMonth:true) { next = min(next ?? anniversary, anniversary) }
         }
         let shared = events.filter { $0.scope == "couple" && $0.visibility == "partner" && $0.automatic != true }
         let event = shared.compactMap { $0.start }.filter { $0 > now }.min()
@@ -66,12 +66,15 @@ enum Dates {
         return max(1, (c.dateComponents([.day], from: c.startOfDay(for: start), to: c.startOfDay(for: now)).day ?? 0) + 1)
     }
 
-    static func anniversary(_ date: Date, after now: Date, zone: TimeZone = .current) -> Date? {
+    static func anniversary(_ date: Date, after now: Date, zone: TimeZone = .current, clampToMonth:Bool = false) -> Date? {
         let c = calendar(zone)
         let first = max(c.component(.year, from: date) + 1, c.component(.year, from: now))
         let month = c.component(.month, from: date)
         for year in first...(first + 8) {
-            if let next = c.date(from: DateComponents(year: year, month: month, day: c.component(.day, from: date))),
+            var day = c.component(.day,from:date)
+            if clampToMonth, let firstDay = c.date(from:DateComponents(year:year,month:month,day:1)),
+               let range = c.range(of:.day,in:.month,for:firstDay) { day = min(day,range.count) }
+            if let next = c.date(from: DateComponents(year: year, month: month, day: day)),
                next >= c.startOfDay(for: now), c.component(.month, from: next) == month { return next }
         }
         return nil
@@ -168,6 +171,10 @@ enum CivilDay {
 }
 
 extension Summary {
+    func accountDays(at now:Date) -> Int? {
+        guard let created = Dates.parse(couple?.created_at) else { return daysInTwo }
+        return Dates.days(from:created,through:now)
+    }
     func count(at now: Date) -> Int? {
         guard daysFromRelationshipStart == true, let start = Dates.parse(relationshipStartDate) else {
             if daysFromRelationshipStart == false, let created = Dates.parse(couple?.created_at) {

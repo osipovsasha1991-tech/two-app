@@ -112,7 +112,8 @@ struct Finance: View {
                         VStack {
                             Row(icon: "arrow.right", title: name(s.fromUserId, book) + " → " + name(s.toUserId, book),
                                 detail: ExpenseBreakdown.display(s.amount, currency: s.currency) + " · " + Dates.label(s.settledOn))
-                            if let id = s.id, UUID(uuidString:id) != nil {
+                            if let note = s.note,!note.isEmpty { Text(note).font(.footnote) }
+                            if let id = s.deletionID {
                                 DeleteButton(title: "Удалить расчёт") {
                                     try await store.remove(.finance, id: id, extra: ["kind":"settlement"])
                                 }

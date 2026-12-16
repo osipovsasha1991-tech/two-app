@@ -48,6 +48,7 @@ struct CardPicker: View {
     let api:ChatAPI
     var conversation:String?
     var source:CardRef?
+    var reply:ChatMessage?
     var sent: (String) -> Void = { _ in }
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -125,6 +126,7 @@ struct CardPicker: View {
     private func send() async {
         guard let selection, !draft.busy else { return }
         do {
+            if draft.pending == nil { draft.reply = reply }
             let item = try await draft.submit(api,id,card:selection.ref)
             sent(item.id)
             store.successes += 1

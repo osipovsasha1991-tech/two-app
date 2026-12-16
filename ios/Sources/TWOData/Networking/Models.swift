@@ -279,7 +279,12 @@ struct ProductDraft {
                 details["quantity"] = .s(amount)
                 details["unit"] = ""
             }
-            details["price"] = .optional(price.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:"."))
+            let normalizedPrice = price.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
+            if normalizedPrice != original?.field("price"), !normalizedPrice.isEmpty,
+               normalizedPrice.range(of:#"^[0-9]+(\.[0-9]{1,2})?$"#,options:.regularExpression) == nil {
+                throw Failure.input("Цена должна содержать не более двух знаков после запятой.")
+            }
+            details["price"] = .optional(normalizedPrice)
             details["purchaseDate"] = .s(purchaseDate)
             details["store"] = .s(shop)
         }
@@ -328,7 +333,16 @@ struct TripsList: Decodable {
     let trips: [Trip]
     let itinerary, bookings, packing, tasks: [TripItem]?
 }
+enum TripPeriod:String,CaseIterable {
+    case upcoming = "Впереди", current = "Сейчас", completed = "Завершённые", archived = "Архив", all = "Все"
+}
 struct Trip: Decodable, Identifiable {
+    func period(on day:String) -> TripPeriod {
+        if status == "archived" { return .archived }
+        if status == "completed" || (endsOn.map { $0 < day } ?? false) { return .completed }
+        if let startsOn, startsOn > day { return .upcoming }
+        return .current
+    }
     let id, title, status: String
     let description, country, startsOn, endsOn, albumId, coverPhotoId, calendarEventId: String?
     let cities: [String]?
@@ -355,6 +369,10 @@ struct Ledger: Decodable {
     let members: [Person]
     struct Settlement: Decodable {
         let id, note: String?
+        var deletionID:String? {
+            guard let id, UUID(uuidString:id) != nil else { return nil }
+            return id
+        }
         let fromUserId, toUserId, currency, settledOn: String
         let amount: Value
     }
@@ -377,6 +395,10 @@ struct PreferencesReply: Decodable { let preferences: [Preference] }
 struct Preference: Decodable, Identifiable {
     let id, categoryKey, categoryLabel, answer, visibility: String
     let isMine: Bool
+}
+struct SavedWish:Decodable {
+    struct Identifier:Decodable { let id:String }
+    let item:Identifier
 }
 struct Wishlist: Decodable { let items: [Wish] }
 struct Wish: Decodable, Identifiable {
@@ -582,7 +604,8 @@ extension NoticeSettings {
 
 extension Entry {
     var finished: Bool {
-        completedAt != nil || details?["purchased"] == .flag(true) || field("status") == "done" || field("mediaStatus") == "watched"
+        if collectionCategory == "shopping" { return completedAt != nil || details?["purchased"] == .flag(true) }
+        return completedAt != nil || details?["purchased"] == .flag(true) || field("status") == "done" || field("mediaStatus") == "watched"
     }
     func field(_ key: String, _ fallback: String = "") -> String {
         guard let value = details?[key]?.text, !value.isEmpty else { return fallback }

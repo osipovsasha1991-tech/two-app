@@ -269,7 +269,7 @@ struct Entries: View {
         }
         .sheet(item:$editing) { item in
             if let shoppingList { ProductEditor(list:shoppingList,item:item) }
-            else { EntryEditor(module:module,entry:item) }
+            else { EntryEditor(module:item.module ?? module,entry:item) }
         }
         .sheet(item: $schedule) { ScheduleEntry(item: $0) }
         .sheet(item: $illustrate) { PhotoUploader(album: nil, entryID: $0.id) }
@@ -525,7 +525,7 @@ struct Entries: View {
                     }
                 }
                 Spacer()
-                DeleteButton(title: "Удалить") { try await store.remove(.entries, id: item.id, extra: ["kind":module.kind]) }
+                DeleteButton(title: "Удалить") { try await store.remove(.entries, id: item.id, extra: ["kind":item.kind]) }
             }.font(.subheadline).disabled(store.offline)
         }.card().contextMenu {
             Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)

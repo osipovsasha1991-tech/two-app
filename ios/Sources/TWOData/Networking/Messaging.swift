@@ -212,7 +212,12 @@ struct ChatHistory {
         guard Set(ordered.map(\.seq)).count == ordered.count else { throw Failure.invalid }
         rows = ordered.map { item in
             var item = item
-            if let id = item.replyId, let source = byID[id], source.deleted || source.hidden { item.quote = nil }
+            if let id = item.replyId, let source = byID[id] {
+                if source.deleted || source.hidden || source.unknown { item.quote = nil }
+                else if item.quote != nil {
+                    item.quote = .init(id:id,text:String(source.snippet.unicodeScalars.prefix(100)),mine:source.mine)
+                }
+            }
             return item
         }
         if older || page == nil { hasOlder = value.more }
@@ -386,6 +391,14 @@ struct ChatAPI {
     }
     func cancel(_ id:String,_ file:String) async throws {
         try await confirm(root(id)+"cancel",["id":.s(file)])
+    }
+    func thumbnail(_ id:String,_ file:ChatFile) async throws -> Data {
+        guard file.kind == "photo",file.thumbnail == true,UUID(uuidString:file.id) != nil else { throw Failure.blocked }
+        let answer = try await repo.messageRequest(scope,path:root(id)+"files/"+file.id,method:.get,
+                                                   query:["thumb":"1"],body:nil,type:nil)
+        guard answer.type == "image/webp" else { throw Failure.invalid }
+        try ChatRules.check([answer.data.count])
+        return answer.data
     }
     func download(_ id:String,_ file:ChatFile) async throws -> Data {
         guard UUID(uuidString:file.id) != nil, try ChatRules.mime(file.name) == file.mime else { throw Failure.blocked }

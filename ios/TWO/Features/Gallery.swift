@@ -499,6 +499,8 @@ struct PhotoViewer: View {
     @Environment(Navigator.self) private var nav
     @State private var current = ""
     @State private var edited: Photo?
+    @State private var exported:MediaFile?
+    @State private var fetching = false
     @State private var confirm = false
     @State private var problem: String?
     private var photo: Photo? { photos.first { $0.id == current } }
@@ -532,6 +534,25 @@ struct PhotoViewer: View {
                             Label("Изменить", systemImage: "pencil").minimumTapTarget()
                         }.accessibilityIdentifier("photo.edit")
                         Menu {
+                            if UUID(uuidString:photo.id) != nil,
+                               let link = URL(string:store.environment.origin + "/space?tab=memories&photo=" + photo.id) {
+                                ShareLink(item:link) { Label("Поделиться ссылкой с проверкой доступа",systemImage:"link") }
+                            }
+                            Button("Скачать и сохранить копию",systemImage:"square.and.arrow.down") {
+                                guard !fetching else { return }
+                                fetching = true
+                                let session = store.sessionID
+                                Task {
+                                    defer { fetching = false }
+                                    do {
+                                        let file = try await store.client.media(photo.url + "?download=1")
+                                        if session == store.sessionID && current == photo.id { exported = file }
+                                    } catch {
+                                        await store.handle(error)
+                                        if session == store.sessionID { problem = Failure.message(error) }
+                                    }
+                                }
+                            }.disabled(fetching)
                             if let albumID {
                                 Button("Выше в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"up"]) }
                                 Button("Ниже в альбоме") { update(["action":"move","albumId":.s(albumID),"direction":"down"]) }
@@ -593,6 +614,7 @@ struct PhotoViewer: View {
                 Platform.simulatePressureIfNeeded()
                 #endif
             }
+            .sheet(item:$exported) { file in FilePreview(file:file) }
             .sheet(item: $edited) { item in PhotoEdit(photo: item, close: { dismiss() }) }
             .confirmationDialog("Изменить доступ к снимку?", isPresented: $confirm, titleVisibility: .visible) {
                 if let photo {

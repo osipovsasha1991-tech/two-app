@@ -54,7 +54,7 @@ struct CalendarScreen: View {
 
     private var calendar: some View {
         @Bindable var router = nav
-        Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: {
+        return Loaded(key: String(Dates.day(nav.date).prefix(7)), fetch: {
             do { return CalendarPage(data:try await store.repository.events(month:nav.date), unavailable:false) }
             catch Failure.offline { return CalendarPage(data:nil, unavailable:true) }
         }) { result in

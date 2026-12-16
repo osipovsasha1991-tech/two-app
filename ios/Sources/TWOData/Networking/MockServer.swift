@@ -640,6 +640,9 @@ actor MockServer: Transport {
                 rows.insert(body, at: 0)
             }
             tables[table] = rows
+            if r == .wishes, method != "DELETE",let item = rows.first(where:{ $0["id"]?.text == id }) {
+                return try answer(["item":.object(item)],method == "POST" ? 201 : 200)
+            }
         }
         return try answer(["success":.flag(true)])
     }

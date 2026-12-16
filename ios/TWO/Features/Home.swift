@@ -4,6 +4,7 @@ struct Home: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
     @Environment(\.colorScheme) private var appearance
+    @State private var day = Dates.day(Date())
     @State private var adding = false
     @State private var milestone: Milestone?
 
@@ -33,7 +34,7 @@ struct Home: View {
                 }
                 NotificationDevice(banner:true)
                 quickActions
-                agenda(result.value)
+                TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
                 if !store.offline { ShoppingLists(home:true) }
                 extras(result.value)
                 if result.value.errors?.isEmpty == false {
@@ -56,6 +57,12 @@ struct Home: View {
                         .frame(width: 44, height: 44).background(Ink.surface, in: Circle())
                 }.accessibilityIdentifier("home.inbox")
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
+            let today = Dates.day(Date())
+            guard day != today else { return }
+            day = today
+            Task { if !store.offline { await store.restore() } }
         }
         .task(id: store.revision) {
             milestone = nil
@@ -85,6 +92,9 @@ struct Home: View {
                     .font(.system(.title2, design: .serif))
             } else {
                 Text("Начало вашей истории").font(.title2)
+            }
+            if data.daysFromRelationshipStart == true, let age = data.accountDays(at:now) {
+                Text("\(age) \(CivilDay.noun(age)) в TWO").font(.footnote)
             }
             if let day = data.relationshipStartDate { Text("С " + Dates.label(day)).font(.subheadline) }
             if let duration = data.relationshipDuration, duration.years > 0 {
@@ -128,14 +138,14 @@ struct Home: View {
         }
     }
 
-    @ViewBuilder private func agenda(_ data: Summary) -> some View {
+    @ViewBuilder private func agenda(_ data: Summary,now:Date) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("На горизонте").editorial(.title2)
             if let events = data.nextEvents, !events.isEmpty {
                 ForEach(Array(events.prefix(4).enumerated()), id: \.offset) { _, event in
                     Button {
                         nav.go(SpaceRoute(tab: .calendar, eventDate: event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, eventID: event.id))
-                    } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:Date())).card().contentShape(Rectangle()) }
+                    } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
                 }
             } else if data.nextEvents != nil { Text("Время для новых планов").editorial() }

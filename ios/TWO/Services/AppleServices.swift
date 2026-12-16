@@ -159,7 +159,7 @@ struct FullImage: View {
     }
 }
 
-private struct ZoomImage: UIViewRepresentable {
+struct ZoomImage: UIViewRepresentable {
     let image: UIImage
     let caption: String
     final class Coordinator: NSObject, UIScrollViewDelegate {

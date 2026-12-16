@@ -4,17 +4,19 @@ import UniformTypeIdentifiers
 struct Trips: View {
     @Environment(Store.self) private var store
     @State private var add = false
-    @State private var archived = false
+    @State private var period = TripPeriod.all
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.trips, as: TripsList.self) }) { data in
             Page {
-                Toggle("Показать архив", isOn: $archived)
-                let trips = data.trips.filter { ($0.status == "archived") == archived }
+                Picker("Статус",selection:$period) {
+                    ForEach(TripPeriod.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.accessibilityIdentifier("trip.period")
+                let trips = data.trips.filter { period == .all || $0.period(on:Dates.day(Date())) == period }
                 if trips.isEmpty {
-                    EmptyPanel(icon: "airplane", title: archived ? "Архив пуст" : "Куда отправимся?",
-                               message: archived ? "Здесь будут завершённые поездки из архива." : "Объедините маршрут, билеты, багаж и бюджет в одной поездке.",
-                               button: archived ? "Вернуться к поездкам" : (store.offline ? nil : "Запланировать поездку")) {
-                        if archived { archived = false } else { add = true }
+                    EmptyPanel(icon:"airplane",title:period == .all ? "Куда отправимся?" : "Пока нет поездок",
+                               message:period == .all ? "Объедините маршрут, билеты, багаж и бюджет в одной поездке." : "Посмотрите другие разделы.",
+                               button:period == .all ? (store.offline ? nil : "Запланировать поездку") : "Ко всем поездкам") {
+                        if period == .all { add = true } else { period = .all }
                     }
                 }
                 ForEach(trips) { trip in
@@ -37,7 +39,7 @@ private struct TripCover: View {
     let trip: Trip
     private var status: String {
         if trip.status == "archived" { return "В архиве" }
-        if trip.status == "completed" { return "Завершена" }
+        if trip.period(on:Dates.day(Date())) == .completed { return "Завершена" }
         if let date = Dates.parse(trip.startsOn), date > Date() {
             let days = Dates.days(from: Date(), through: date) - 1
             return "До отъезда · \(days) " + Home.days(days)
