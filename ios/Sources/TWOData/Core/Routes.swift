@@ -119,6 +119,7 @@ struct SpaceRoute: Equatable {
     var destination: Destination?
     var eventDate: String?
     var eventID: String?
+    var eventAnchor: String?
     var photoID: String?
     var entryID, albumTab: String?
     var newEvent = false

@@ -68,6 +68,7 @@ struct TWOApp: App {
             }
             .onChange(of: scenePhase) { old, new in
                 if new == .background {
+                    store.suspendRoutes()
                     let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)
                     let scope = store.workspace?.scope
                     navigator.trace(.background)
@@ -127,6 +128,7 @@ private struct StageEntry: View {
 
 struct Root: View {
     @Environment(Store.self) var store
+    @Environment(\.scenePhase) private var phase
     @Environment(Navigator.self) var nav
     @Environment(\.accessibilityReduceMotion) var reduced
 
@@ -151,7 +153,7 @@ struct Root: View {
         .onChange(of: store.sessionID) { _, _ in nav.reset() }
         .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
         .onChange(of: store.access) { _, _ in navigate() }
-        .onChange(of: store.editors.isEmpty && !store.busy && !store.offline) { _,ready in if ready { navigate() } }
+        .onChange(of: store.canNavigate && phase == .active) { _,ready in if ready { navigate() } }
         .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked },
                                     set: { if !$0 { store.pendingLink = nil } })) {
             if let link = store.pendingLink { AccountLink(link: link) }
@@ -162,7 +164,7 @@ struct Root: View {
     }
 
     private func navigate() {
-        guard store.access == .ready else { return }
+        guard phase == .active, store.canNavigate else { return }
         if let route = store.nextRoute() { nav.go(route) }
         if store.pendingInvite != nil {
             store.pendingInvite = nil

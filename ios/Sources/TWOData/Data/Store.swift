@@ -61,8 +61,12 @@ final class Store {
     var sessionID = UUID() {
         didSet { draft.reset(); draft = ChatDraft(); editors.removeAll(); activeScope = nil }
     }
+    private(set) var routesSuspended = false
+    var canNavigate: Bool { access == .ready && editors.isEmpty && !busy && !offline && !routesSuspended }
+    func suspendRoutes() { routesSuspended = true }
+
     func nextRoute() -> SpaceRoute? {
-        guard access == .ready, editors.isEmpty, !busy, !offline, let route = pendingSpace else { return nil }
+        guard canNavigate, let route = pendingSpace else { return nil }
         pendingSpace = nil
         return route
     }
@@ -97,6 +101,7 @@ final class Store {
             if data.value.messagingEnabled != true { draft.reset() }
             workspace = data.value
             offline = data.saved != nil
+            routesSuspended = false
             access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
             if !revalidating || current != epoch {
                 revision += 1
@@ -263,6 +268,7 @@ final class Store {
     }
 
     func background() async {
+        suspendRoutes()
         restoration = nil
         epoch = UUID()
         await client.vault.lock()

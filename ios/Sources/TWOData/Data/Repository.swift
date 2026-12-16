@@ -138,6 +138,32 @@ actor Repository {
         return item
     }
 
+    // A photo points at the original occurrence. A moved occurrence can be in a different
+    // month. The Web endpoint accepts at most 400 days and does not support lookup by ID.
+    func calendarRoute(photoID: String, link: Photo.CalendarLink, now: Date = Date()) async throws -> SpaceRoute {
+        let version = revision
+        let photo = try await photo(id: photoID)
+        guard version == revision, photo.calendarLinks?.contains(where: {
+            $0.eventId == link.eventId && $0.occurrenceStart == link.occurrenceStart
+        }) == true else { throw Failure.missing }
+        let original = Dates.parse(link.occurrenceStart)
+        guard link.occurrenceStart == nil || original != nil else { throw Failure.invalid }
+        let center = original ?? Dates.parse(photo.takenAt ?? photo.createdAt) ?? now
+        let window: TimeInterval = 199 * 86400
+        let page: EventList = try await get(.events, query:[
+            "from": Dates.instant(center.addingTimeInterval(-window)),
+            "to": Dates.instant(center.addingTimeInterval(window))])
+        guard version == revision else { throw CancellationError() }
+        let matches = page.events.filter {
+            $0.id == link.eventId && $0.automatic != true && $0.scope == "couple" &&
+                (original == nil || Dates.parse($0.anchor) == original)
+        }
+        guard matches.count == 1, let event = matches.first, let day = event.start else {
+            throw Failure.input("Событие недоступно или вне периода поиска. Откройте «Планы» и уточните дату.")
+        }
+        return SpaceRoute(tab:.calendar, eventDate:Dates.instant(day), eventID:event.id, eventAnchor:event.anchor)
+    }
+
     func home() async throws -> ReadResult<Summary> {
         try await cached(.home, query: [:], key: "home")
     }

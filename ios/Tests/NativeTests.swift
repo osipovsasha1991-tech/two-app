@@ -1058,6 +1058,33 @@ final class StageFourTests: XCTestCase {
         XCTAssertEqual(store.access,.setup)
     }
 
+    func testPhotoRouteUsesExactAnchorAcrossMonthBoundary() async throws {
+        let repo = try await ready()
+        try await repo.change(.events,fields:weekly)
+        let events = try await series(repo)
+        let event = try XCTUnwrap(events.first)
+        let meta: Fields = ["visibility":"shared","confirmShare":.flag(true),
+                            "calendarEventId":.s(event.id),"occurrenceStart":.s(event.anchor)]
+        try await repo.client.image(MediaFile(bytes:Data([1]),type:"image/jpeg"),target:.gallery(meta))
+        let page:PhotoPage = try await repo.get(.photos)
+        let photo = try XCTUnwrap(page.photos.first)
+        let link = try XCTUnwrap(photo.calendarLinks?.first)
+        var moved = weekly
+        moved["editScope"] = "one"
+        moved["splitAt"] = .s(event.anchor)
+        moved["startsAt"] = "2026-04-04T09:00:00.000Z"
+        moved["endsAt"] = nil
+        moved["id"] = .s(event.id)
+        try await repo.change(.events,.patch,fields:moved)
+        let route = try await repo.calendarRoute(photoID:photo.id,link:link)
+        XCTAssertEqual(route.eventDate,moved["startsAt"]?.text)
+        XCTAssertEqual(route.eventAnchor,event.anchor)
+        XCTAssertEqual(route.eventID,event.id)
+        try await repo.change(.events,.delete,query:["id":event.id,"scope":"one","occurrenceStart":event.anchor])
+        do { _ = try await repo.calendarRoute(photoID:photo.id,link:link); XCTFail() }
+        catch Failure.input {} catch Failure.missing {}
+    }
+
     func testPhotoOfMovedInstanceUsesOriginalAnchorAndRejectsRemovedInstance() async throws {
         let repo = try await ready()
         try await repo.change(.events,fields:weekly)

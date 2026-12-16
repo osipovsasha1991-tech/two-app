@@ -452,6 +452,28 @@ final class ChatTests:XCTestCase {
         }
     }
 
+    @MainActor func testBackgroundRouteWaitsForMembershipAndIsConsumedOnce() async throws {
+        let lab = PairLab()
+        let api = try await client(lab,"B")
+        let store = Store(repository:api.repo)
+        await store.restore()
+        let target = try XCTUnwrap(Incoming.push("/space?tab=chats",environment:.mock))
+        store.suspendRoutes()
+        store.receive(target)
+        XCTAssertNil(store.nextRoute())
+        await store.background()
+        XCTAssertNil(store.nextRoute())
+        await store.restore()
+        XCTAssertEqual(store.nextRoute()?.destination,.chats(nil,nil))
+        XCTAssertNil(store.nextRoute())
+        await store.background()
+        store.receive(target)
+        await lab.revoke()
+        await store.restore()
+        XCTAssertNil(store.pendingSpace)
+        XCTAssertNil(store.nextRoute())
+    }
+
     @MainActor func testDevicePolicyMessageFlagsAndDeferredChat() async throws {
         XCTAssertTrue(NoticePermission.undecided.banner(dismissed:false))
         XCTAssertFalse(NoticePermission.disabled.mayRequest)

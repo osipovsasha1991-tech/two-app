@@ -83,10 +83,13 @@ struct CalendarScreen: View {
                     NavigationLink("Все планы пары", value: Destination.module(.plan)).buttonStyle(TextAction())
                         .accessibilityIdentifier("calendar.end")
                 }
-                .onChange(of: nav.eventID, initial: true) { _, value in
-                    guard let value, !result.unavailable else { return }
+                .onChange(of: [nav.eventID,nav.eventAnchor], initial: true) { _, _ in
+                    guard let value = nav.eventID, !result.unavailable else { return }
+                    defer { nav.eventAnchor = nil }
+                    let anchor = nav.eventAnchor
                     let day = Dates.calendar().startOfDay(for: nav.date)
-                    guard let event = month.events[day]?.first(where: { $0.id == value }) ?? month.ordered.first(where: { $0.id == value }) else {
+                    let matches: (Event) -> Bool = { $0.id == value && (anchor == nil || $0.anchor == anchor) }
+                    guard let event = month.events[day]?.first(where: matches) ?? month.ordered.first(where: matches) else {
                         nav.eventID = nil
                         store.notice = "В выбранном месяце событие недоступно. Проверьте дату и права доступа."
                         return

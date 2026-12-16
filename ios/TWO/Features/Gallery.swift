@@ -507,6 +507,7 @@ struct PhotoViewer: View {
     @State private var edited: Photo?
     @State private var exported:MediaFile?
     @State private var fetching = false
+    @State private var visible = false
     @State private var confirm = false
     @State private var problem: String?
     private var photo: Photo? { photos.first { $0.id == current } }
@@ -567,9 +568,23 @@ struct PhotoViewer: View {
                                 ForEach(links.indices,id:\.self) { i in
                                     let link = links[i]
                                     Button("К событию " + Dates.label(link.occurrenceStart)) {
-                                        dismiss()
-                                        nav.go(SpaceRoute(tab:.calendar,eventDate:link.occurrenceStart ?? photo.takenAt,eventID:link.eventId))
-                                    }
+                                        guard !fetching else { return }
+                                        let session = store.sessionID
+                                        fetching = true
+                                        Task {
+                                            defer { fetching = false }
+                                            do {
+                                                let route = try await store.repository.calendarRoute(photoID:photo.id,link:link)
+                                                guard session == store.sessionID, current == photo.id, visible else { return }
+                                                dismiss()
+                                                nav.go(route)
+                                            } catch {
+                                                guard session == store.sessionID, current == photo.id, visible else { return }
+                                                await store.handle(error)
+                                                problem = Failure.message(error)
+                                            }
+                                        }
+                                    }.disabled(fetching)
                                 }
                             }
                             ForEach(photo.tripIds ?? [],id:\.self) { trip in
@@ -620,6 +635,8 @@ struct PhotoViewer: View {
                 #endif
             }
             .sheet(item:$exported) { file in FilePreview(file:file) }
+            .onAppear { visible = true }
+            .onDisappear { visible = false }
             .sheet(item: $edited) { item in PhotoEdit(photo: item, close: { dismiss() }) }
             .confirmationDialog("Изменить доступ к снимку?", isPresented: $confirm, titleVisibility: .visible) {
                 if let photo {

@@ -7,6 +7,7 @@ final class Navigator {
     var paths: [SectionID: [Destination]] = [:]
     var date = Date()
     var eventID: String?
+    var eventAnchor: String?
     var photoID: String?
     var photoAlbum: String?
     var entryID: String?
@@ -18,6 +19,7 @@ final class Navigator {
         selected = route.tab
         paths[selected] = route.destination.map { [$0] } ?? []
         eventID = route.eventID
+        eventAnchor = route.eventAnchor
         if case .gallery(let album) = route.destination { photoAlbum = album }
         else { photoAlbum = nil }
         photoID = route.photoID
