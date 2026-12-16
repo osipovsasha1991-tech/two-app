@@ -650,7 +650,6 @@ actor MockServer: Transport {
     func insert(_ image: MediaFile, target: MediaTarget, caption: String, date: Date?) throws {
         guard !offline else { throw Failure.offline }
         guard signedIn && !isolatedGuest else { throw Failure.unauthorized }
-        let id = UUID().uuidString.lowercased()
         switch target {
         case .gallery(let metadata):
             guard paired else { throw Failure.blocked }
@@ -666,6 +665,8 @@ actor MockServer: Transport {
                     guard series.valid(key), row["_exceptions"]?.fields[key] != .null else { throw Failure.invalid }
                 }
             } else if metadata["occurrenceStart"] != nil { throw Failure.invalid }
+            // The upload/complete protocol keeps the original client-assigned UUID.
+            let id = metadata["id"].flatMap { UUID(uuidString:$0.text)?.uuidString.lowercased() } ?? UUID().uuidString.lowercased()
             images[id] = image
             var row: Fields = ["id":.s(id),"caption":.s(caption),"takenAt":.optional(date.map(Dates.instant)),
                                "url":.s(Resource.photos.path + "/" + id),"isFavorite":.flag(false),"isMine":.flag(true),

@@ -4,10 +4,16 @@ import XCTest
 import FoundationNetworking
 #endif
 
-// Three independent vaults, two spaces. Only the fixture owner sends in A/B exchange tests.
+// Independent vaults over a shared synthetic space. The transport never forwards to URLSession.
 private actor PairLab: Transport {
     let mock = MockServer(populated:true,chat:true,longChat:true)
     private var sessions = [String:String]()
+    private var authors = [String:String]()
+    private var tickets = [String:Fields]()
+    private var posted = Set<String>()
+    private var personal = Set<String>()
+    private let pixel = Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+    func image() -> MediaFile { MediaFile(bytes:pixel,type:"image/png") }
     private var lose = false
     private var revoked = false
     private(set) var batches = [Int]()
@@ -32,6 +38,15 @@ private actor PairLab: Transport {
     func cancel() {}
     func execute(_ request:URLRequest) async throws -> Reply {
         let path = request.url?.path ?? ""
+        if request.url?.host == "s3.twcstorage.ru" {
+            let id = request.url?.lastPathComponent ?? ""
+            guard tickets[id] != nil, request.httpMethod == "POST",
+                  request.value(forHTTPHeaderField:"Cookie") == nil,
+                  request.value(forHTTPHeaderField:"Authorization") == nil,
+                  request.httpBody?.range(of:pixel) != nil else { throw Failure.invalid }
+            posted.insert(id)
+            return Reply(status:204,data:Data())
+        }
         let fields = (try? JSONDecoder().decode(Fields.self,from:request.httpBody ?? Data())) ?? [:]
         let method = request.httpMethod
         if path == Resource.login.path {
@@ -45,16 +60,51 @@ private actor PairLab: Transport {
         func response(_ fields:Fields) throws -> Reply {
             Reply(status:200,data:try JSONEncoder().encode(fields))
         }
+        if path == Resource.logout.path && method == "POST" {
+            if let key = request.value(forHTTPHeaderField:"Cookie") { sessions[key] = nil }
+            return try response(["success":.flag(true)])
+        }
         let other = role == "C" || (revoked && role == "B")
         if path == Resource.me.path {
             return try response(["user":.object(["id":.s(role),"email":.s(role+"@example.invalid")]),"messagingEnabled":.flag(true)])
         }
         if path == Resource.mine.path {
             let ids = other ? ["C","D"] : ["A","B"]
-            return try response(["members":.list(ids.map { .object(["user_id":.s($0),"role":"member"]) }),
-                                 "couple":.object(["id":other ? "other" : "pair","name":"Демо","role":"member"])])
+            return try response(["members":.list(ids.map { .object(["user_id":.s($0),"role":$0 == ids.first ? "owner" : "member"]) }),
+                                 "couple":.object(["id":other ? "other" : "pair","name":"Демо","role":role == ids.first ? "owner" : "member"])])
         }
         if other { return Reply(status:403,data:Data()) }
+        if path == Resource.photos.path, method == "POST", role == "A", let id = fields["id"]?.text {
+            switch fields["action"] {
+            case "upload":
+                guard UUID(uuidString:id) != nil, fields["contentType"] == "image/png" else { throw Failure.invalid }
+                tickets[id] = fields
+                return try response(["id":.s(id),"url":.s("https://s3.twcstorage.ru/fixture/"+id),
+                                     "fields":.object(["key":.s(id)]),"maxBytes":.number(41943040),
+                                     "visibility":fields["visibility"] ?? "private"])
+            case "complete":
+                guard let metadata = tickets.removeValue(forKey:id), posted.remove(id) != nil else { throw Failure.invalid }
+                try await mock.insert(image(),target:.gallery(metadata),caption:fields["caption"]?.text ?? "",date:nil)
+                if metadata["visibility"] != "shared" { personal.insert(id) }
+                return try response(["success":.flag(true),"id":.s(id)])
+            default: throw Failure.invalid
+            }
+        }
+        if role == "B", path.hasPrefix(Resource.photos.path+"/"), personal.contains(request.url?.lastPathComponent ?? "") {
+            return Reply(status:404,data:Data())
+        }
+        if role == "B", method == "GET", path == Resource.photos.path || path == Resource.albums.path {
+            let result = try await mock.execute(request)
+            var page = try JSONDecoder().decode(Fields.self,from:result.data)
+            let key = path == Resource.photos.path ? "photos" : "albums"
+            page[key] = .list((page[key]?.items ?? []).compactMap {
+                var item = $0.fields
+                guard item["visibility"] == "shared" else { return nil }
+                item["isMine"] = .flag(false)
+                return .object(item)
+            })
+            return try response(page)
+        }
         guard path.hasPrefix("/api/messaging/") else { return try await mock.execute(request) }
         guard request.value(forHTTPHeaderField:"X-Two-Account") == role,
               request.value(forHTTPHeaderField:"Origin") == ServiceEnvironment.mock.origin else { throw Failure.blocked }
@@ -74,21 +124,28 @@ private actor PairLab: Transport {
         let answer = try await mock.execute(copy)
         if path.hasSuffix("/messages") && method == "POST" {
             sends += 1
+            let envelope = try JSONDecoder().decode(Fields.self,from:answer.data)
+            if let id = envelope["data"]?.fields["message"]?.fields["id"]?.text { authors[id] = role }
             if lose { lose = false; throw URLError(.networkConnectionLost) }
         }
         if let delayed, method == delayed {
             self.delayed = nil
             await withCheckedContinuation { held = $0 }
         }
-        if role == "B" && method == "GET" && answer.type == "application/json" {
+        if method == "GET" && answer.type == "application/json" {
             let raw = try JSONDecoder().decode(Fields.self,from:answer.data)
             var page = raw["data"]?.fields ?? [:]
             for key in ["messages","changes","pins"] {
                 guard let list = page[key]?.items else { continue }
                 page[key] = .list(list.map {
                     var item = $0.fields
-                    item["mine"] = .flag(item["mine"] == .flag(false))
-                    item["clientMessageId"] = nil
+                    let author = authors[item["id"]?.text ?? ""] ?? (item["mine"] == .flag(true) ? "A" : "B")
+                    item["mine"] = .flag(author == role)
+                    if author != role { item["clientMessageId"] = nil }
+                    if var quote = item["quote"]?.fields, let prior = authors[quote["id"]?.text ?? ""] {
+                        quote["mine"] = .flag(prior == role)
+                        item["quote"] = .object(quote)
+                    }
                     return .object(item)
                 })
             }
@@ -105,6 +162,135 @@ final class ChatTests:XCTestCase {
         _ = try await client.write(.login,body:Login(email:name+"@example.invalid",password:"test"),as:Acknowledged.self)
         let repo = Repository(client:client,cache:OfflineCache())
         return ChatAPI(repo:repo,scope:try await repo.attach().value.scope)
+    }
+
+    @MainActor func testFirstExchangeTwoSessionsShoppingReplyEventAndRevocation() async throws {
+        let lab = PairLab()
+        let a = try await client(lab), b = try await client(lab,"B")
+        let owner = Store(repository:a.repo), partner = Store(repository:b.repo)
+        await owner.restore()
+        await partner.restore()
+        XCTAssertTrue(owner.membership.owner)
+        XCTAssertFalse(partner.membership.owner)
+        XCTAssertEqual(a.scope.pair,b.scope.pair)
+        XCTAssertNotEqual(a.scope.user,b.scope.user)
+        XCTAssertEqual(Set(partner.membership.members.map(\.id)),["A","B"])
+        let name = "52-" + uuid()
+        try await a.repo.change(.shopping,fields:["name":.s(name)])
+        let lists:NamedLists = try await b.repo.get(.shopping)
+        let list = try XCTUnwrap(lists.lists.first { $0.name == name })
+        for title in ["Булка","Сыр","Яблоки"] {
+            var draft = ProductDraft(nil)
+            draft.title = title
+            try await a.repo.change(.entries,fields:draft.payload(list:list))
+        }
+        let chat = try await a.current()
+        let ref = CardRef(.shopping,list.id)
+        let sent = try await a.send(chat,Outgoing(clientID:uuid(),text:"",card:ref))
+        let page = try await b.page(chat)
+        let received = try XCTUnwrap(page.messages.last)
+        XCTAssertEqual(received.id,sent.id)
+        XCTAssertEqual(received.card,ref)
+        let reply = try await b.send(chat,Outgoing(clientID:uuid(),text:"Хорошо",reply:received.id))
+        let reloaded = try await a.page(chat)
+        XCTAssertEqual(reloaded.messages.filter { $0.id == sent.id }.count,1)
+        XCTAssertEqual(reloaded.messages.last?.replyId,sent.id)
+        XCTAssertEqual(reloaded.messages.last?.id,reply.id)
+        XCTAssertEqual(reloaded.messages.last?.mine,false)
+        for (step,pair) in [(b,0),(a,1),(b,0)].enumerated() {
+            let (reader,count) = pair
+            let home:NamedLists = try await reader.repo.get(.shopping)
+            let summary = try XCTUnwrap(home.onHome.first { $0.id == list.id })
+            XCTAssertEqual(summary.itemCount,3)
+            XCTAssertEqual(summary.purchasedCount,count)
+            let rows = try await reader.repo.products(list).entries
+            XCTAssertEqual(Set(rows.map(\.id)).count,3)
+            XCTAssertEqual(rows.filter { $0.completedAt != nil }.count,count)
+            let live = try await reader.resolve(chat,[ref])
+            XCTAssertEqual(live[ref]?.info,"Куплено \(count) из 3")
+            XCTAssertEqual(live[ref]?.target,.shoppingList(list.id))
+            XCTAssertEqual(summary.name,name)
+            if step < 2 {
+                let item = try XCTUnwrap(rows.first { $0.title == "Сыр" })
+                try await reader.repo.change(.entries,.patch,fields:ProductDraft(item).payload(list:list,toggle:true))
+            }
+        }
+
+        let day = try XCTUnwrap(Dates.parse("2027-02-20"))
+        var event:Fields = ["title":.s(name),"scope":"couple","visibility":"partner","allDay":.flag(false),
+                            "startsAt":"2027-02-20T08:30:00.000Z","timeZone":"Europe/Moscow",
+                            "recurrence":.object(["frequency":"none","interval":.number(1)])]
+        try await b.repo.change(.events,fields:event)
+        let first = try await a.repo.events(month:day).value.events
+        let actual = try XCTUnwrap(first.first { $0.title == name })
+        event["id"] = .s(actual.id)
+        event["startsAt"] = "2027-02-20T10:00:00.000Z"
+        try await a.repo.change(.events,.patch,fields:event)
+        let updated = try await b.repo.events(month:day).value.events.filter { $0.id == actual.id }
+        XCTAssertEqual(updated.map(\.occurrenceStart),["2027-02-20T10:00:00.000Z"])
+
+        await b.repo.cache.remember(NavigationHistory(tab:.calendar,paths:[:],day:day),scope:b.scope)
+        await b.repo.cache.consent(true)
+        partner.draft.text = name
+        await lab.holdNext("GET")
+        let delayed = Task { try await b.page(chat) }
+        try await lab.waitForReply()
+        await lab.revoke()
+        await partner.restore()
+        await lab.resume()
+        do { _ = try await delayed.value; XCTFail() } catch is CancellationError {}
+        let previous = await b.repo.cache.history(scope:b.scope)
+        let widgets = await b.repo.cache.widgetsAllowed()
+        let media = await b.repo.mediaBytes
+        XCTAssertNil(previous)
+        XCTAssertFalse(widgets)
+        XCTAssertEqual(media,0)
+        XCTAssertTrue(partner.draft.text.isEmpty)
+        do { _ = try await b.resolve(chat,[ref]); XCTFail() } catch Failure.unavailable {}
+        try await partner.logout()
+        let other = try await a.page(chat)
+        XCTAssertEqual(other.messages.last?.id,reply.id)
+        try await owner.logout()
+        XCTAssertNil(owner.workspace)
+    }
+
+    func testPartnerCannotReadPrivatePhotoBytesThumbnailMetadataOrCard() async throws {
+        let lab = PairLab()
+        let a = try await client(lab), b = try await client(lab,"B")
+        let albums:AlbumList = try await b.repo.get(.albums)
+        let album = try XCTUnwrap(albums.albums.first { $0.visibility == "shared" })
+        let file = await lab.image()
+        let tag = uuid()
+        try await a.repo.client.image(file,target:.gallery(["visibility":"shared","confirmShare":.flag(true),
+                                                            "albumId":.s(album.id)]),caption:tag)
+        try await a.repo.client.image(file,target:.gallery(["visibility":"private"]),caption:tag)
+        let ours:PhotoPage = try await a.repo.get(.photos,query:["q":tag])
+        XCTAssertEqual(ours.photos.count,2)
+        let secret = try XCTUnwrap(ours.photos.first { $0.visibility == "private" })
+        let shared = try XCTUnwrap(ours.photos.first { $0.visibility == "shared" })
+        for query in [["q":tag],["q":tag,"albumId":album.id]] {
+            let visible:PhotoPage = try await b.repo.get(.photos,query:query)
+            XCTAssertEqual(visible.photos.map(\.id),[shared.id])
+            XCTAssertEqual(visible.photos.first?.isMine,false)
+        }
+        do { _ = try await b.repo.photo(id:secret.id); XCTFail() } catch Failure.missing {}
+        let chat = try await b.current()
+        let open = CardRef(.photo,shared.id), hidden = CardRef(.photo,secret.id)
+        let live = try await b.resolve(chat,[open,hidden])
+        XCTAssertEqual(live[open]?.preview,shared.url)
+        XCTAssertNil(live[hidden])
+        for variant in ["","?variant=thumbnail"] {
+            let data = try await b.repo.picture(shared.url + variant)
+            XCTAssertEqual(data.bytes,file.bytes)
+            let personal = try await a.repo.picture(secret.url + variant)
+            XCTAssertEqual(personal.bytes,file.bytes)
+            do { _ = try await b.repo.picture(secret.url + variant); XCTFail() } catch Failure.missing {}
+        }
+        await lab.revoke()
+        _ = try await b.repo.attach()
+        let bytes = await b.repo.mediaBytes
+        XCTAssertEqual(bytes,0)
+        do { _ = try await b.repo.picture(shared.url); XCTFail() } catch Failure.blocked {}
     }
 
     func testTypingOnlyOnInputAndAtMostOncePerThreeSeconds() {
