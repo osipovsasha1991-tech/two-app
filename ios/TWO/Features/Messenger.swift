@@ -328,7 +328,8 @@ private struct ChatRoom: View {
                 }
                 if !msg.reactions.isEmpty {
                     Button(msg.reactions.map(\.symbol).joined(separator:" ")) { action(msg,"reaction") }
-                        .frame(minHeight:44).disabled(archive || !msg.reactions.contains(where:\.mine))
+                        .accessibilityIdentifier("chat.reaction")
+                    .frame(minHeight:44).disabled(archive || !msg.reactions.contains(where:\.mine))
                 }
             }
             HStack(spacing:4) {

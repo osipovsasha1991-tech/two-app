@@ -98,7 +98,7 @@ struct Skeleton: View {
         .background(Ink.paper.ignoresSafeArea())
         .accessibilityElement(children: .ignore).accessibilityLabel("Загрузка").accessibilityIdentifier("loading")
         .onAppear {
-            if !reduced { withAnimation(.easeInOut(duration: 0.85).repeatForever()) { pulse = true } }
+            if !reduced { withAnimation(.easeInOut(duration: 0.85).repeatCount(2, autoreverses: true)) { pulse = true } }
         }
     }
 }
@@ -267,12 +267,13 @@ struct Editor<Content: View>: View {
                 }
                 if action == "Сохранить" {
                     ToolbarItem(placement: .confirmationAction) {
-                        if saving {
-                            ProgressView().accessibilityLabel("Сохранение")
-                        } else {
-                            Button(action, systemImage: "checkmark", action: submit)
-                                .disabled(!valid).accessibilityIdentifier("editor.done")
+                        Button(action: submit) {
+                            Image(systemName: "checkmark")
+                                .opacity(saving ? 0 : 1)
+                                .overlay { if saving { ProgressView() } }
                         }
+                        .accessibilityLabel(saving ? "Сохранение" : action)
+                        .disabled(!valid || saving).accessibilityIdentifier("editor.done")
                     }
                 }
             }

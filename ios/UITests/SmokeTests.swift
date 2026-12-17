@@ -26,7 +26,9 @@ final class SmokeTests: XCTestCase {
         let email = app.textFields["auth.email"]
         email.tap()
         email.typeText("anna@example.invalid")
+        XCTAssertEqual(email.value as? String, "anna@example.invalid")
         let password = app.secureTextFields["auth.password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 4))
         password.tap()
         password.typeText("12345678\n")
     }
@@ -119,11 +121,11 @@ final class SmokeTests: XCTestCase {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.32))
             .withOffset(CGVector(dx: 1, dy: 0))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.32))
-        print("TWO_GESTURE begin \(title)")
+        print("TWO_GESTURE begin")
         start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
         let popped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: previous)
         requireState(XCTWaiter.wait(for: [popped], timeout: 5) == .completed, app, "edge-" + title)
-        print("TWO_GESTURE pass \(title)")
+        print("TWO_GESTURE pass")
     }
 
     @MainActor func testRegistrationValidationAndRecovery() {
@@ -460,10 +462,6 @@ final class SmokeTests: XCTestCase {
                                          file: StaticString = #filePath, line: UInt = #line) {
         if !condition {
             capture("failure-" + phase)
-            let tree = XCTAttachment(string: app.debugDescription)
-            tree.name = phase
-            tree.lifetime = .keepAlways
-            add(tree)
         }
         XCTAssertTrue(condition, phase, file:file, line:line)
     }
@@ -774,7 +772,9 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "Парк")).count,1)
         app.staticTexts["Парк"].firstMatch.press(forDuration:1)
         tapMenu(app,"Реакция"); tapMenu(app,"💚")
-        XCTAssertTrue(app.buttons["💚"].firstMatch.waitForExistence(timeout:8))
+        let reaction = element(app, "chat.reaction")
+        XCTAssertTrue(reaction.waitForExistence(timeout: 8))
+        XCTAssertEqual(reaction.label, "💚")
         capture("51-chat-reply")
         for _ in 0..<3 {
             back(app)
@@ -821,6 +821,33 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.event.0b4b12b1-e0f3-490c-ac72-739198c24a34")
         XCTAssertTrue(element(app,"event.more").waitForExistence(timeout:8))
         capture("51-event-from-home")
+    }
+
+    @MainActor func testSelectedDayAfterBackgroundAndEdge() {
+        let app = launch(["--civil"])
+        signIn(app)
+        let label = element(app, "calendar.civil")
+        let day = element(app, "calendar.day.2027-02-22")
+        XCTAssertTrue(label.waitForExistence(timeout: 15))
+        tap(app, "calendar.day.2027-02-22")
+        XCTAssertTrue(day.isSelected)
+        XCTAssertTrue(label.label.hasPrefix("Перенесённый выходной"))
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(springboard.wait(for: .runningForeground, timeout: 25))
+        XCTAssertNotEqual(app.state, .notRunning)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
+        XCTAssertTrue(day.waitForExistence(timeout: 8) && day.isSelected)
+        tap(app, "calendar.end")
+        XCTAssertTrue(app.navigationBars["В планах"].waitForExistence(timeout: 8))
+        back(app)
+        XCTAssertTrue(app.tabBars.buttons["Планы"].isSelected)
+        app.swipeDown()
+        XCTAssertTrue(day.waitForExistence(timeout: 8) && day.isSelected)
+        XCTAssertTrue(label.label.hasPrefix("Перенесённый выходной"))
+        capture("53-calendar-restored")
     }
 
     @MainActor func testMessageSettingsAndDenial() {
