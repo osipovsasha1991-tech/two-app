@@ -106,7 +106,7 @@ private struct StageEntry: View {
             Section("Тестовый стенд") {
                 Text("stage.only-two.ru")
                 Text("Только для согласованного прогона с тестовыми данными.")
-                SecureField("Логин Basic, если нужен", text: $name)
+                SecureField("Логин Basic", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Пароль Basic, если нужен", text: $secret)
             }
             if error { Text("Проверка стенда не пройдена. Проверьте конфигурацию и доступ.") }
@@ -120,7 +120,7 @@ private struct StageEntry: View {
                         approved = true
                     } catch { self.error = true }
                 }
-            }.disabled(busy)
+            }.disabled(busy || name.isEmpty || secret.isEmpty)
         }.privacySensitive().disabled(busy)
     }
 }

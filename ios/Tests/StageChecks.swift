@@ -12,8 +12,7 @@ enum AcceptanceStop: String, Error {
 struct StageChecks {
     let a: Repository
     let b: Repository
-    let run: UUID
-    var marker: String { "TWO-" + run.uuidString.lowercased() }
+    let marker: String
     // Property names, user input, payloads, identifiers and error descriptions
     // must never become output fields.
     let record: (String) -> Void

@@ -71,6 +71,7 @@ struct Reply: Sendable {
     var cookie: String?
     var location: String?
     var basic = false
+    var stageRealm = false
 }
 
 protocol Transport: Actor {
@@ -110,7 +111,9 @@ actor HTTPS: Transport {
         return Reply(status: http.statusCode, data: data, type: http.mimeType ?? "",
                      cookie: http.value(forHTTPHeaderField: "Set-Cookie"),
                      location: http.value(forHTTPHeaderField: "Location"),
-                     basic: http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased().hasPrefix("basic") == true)
+                     basic: http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased().hasPrefix("basic") == true,
+                     stageRealm: http.value(forHTTPHeaderField:"WWW-Authenticate")?.lowercased()
+                        .components(separatedBy:",").first == "basic realm=\"two staging\"")
     }
 }
 
@@ -157,10 +160,9 @@ actor StageTransport: Transport {
     private var checked = false
     private var generation = UUID()
 
-    init(permit: StagePermit?, transport: any Transport, basic: String? = nil) {
+    init(permit: StagePermit?, transport: any Transport) {
         self.permit = permit
         self.transport = transport
-        self.basic = basic
     }
 
     func cancel() async {
@@ -176,24 +178,45 @@ actor StageTransport: Transport {
     }
 
     func checkBasic(name: String, password: String) async throws {
-        guard name.isEmpty == password.isEmpty, !name.contains(":") else { throw Failure.blocked }
+        generation = UUID()
+        let current = generation
         checked = false
-        basic = name.isEmpty ? nil : Data((name + ":" + password).utf8).base64EncodedString()
+        basic = nil
+        guard !name.isEmpty, !password.isEmpty, !name.contains(":"),
+              !name.contains(where: \.isNewline), !password.contains(where: \.isNewline) else { throw Failure.blocked }
+        basic = Data((name + ":" + password).utf8).base64EncodedString()
         do { try await check() }
-        catch { basic = nil; throw error }
+        catch {
+            if current == generation { basic = nil }
+            throw error
+        }
     }
 
-    func check() async throws {
+    private func check() async throws {
         guard permit != nil else { throw Failure.blocked }
         let current = generation
-        let request = try Client.request(origin:.staging, path:"/api/health", query:[:], method:.get,
-                                         body:nil, type:nil, credentials:nil)
-        let reply = try await transport.execute(authorize(request))
-        try Task.checkCancellation()
-        guard generation == current else { throw CancellationError() }
-        guard reply.status == 204, reply.data.isEmpty, reply.location == nil, !reply.basic else {
-            throw Failure.unavailable
+        func probe(_ path: String, authenticated: Bool = false) async throws -> Reply {
+            try Task.checkCancellation()
+            guard current == generation else { throw CancellationError() }
+            let request = try Client.request(origin:.staging,path:path,query:[:],method:.get,
+                                             body:nil,type:nil,credentials:nil)
+            let reply = try await transport.execute(authenticated ? authorize(request) : request)
+            try Task.checkCancellation()
+            guard current == generation else { throw CancellationError() }
+            guard reply.location == nil, reply.cookie == nil else { throw Failure.unavailable }
+            return reply
         }
+        // Health is deliberately public. Check the proxy without credentials first.
+        let health = try await probe("/api/health")
+        guard health.status == 204, health.data.isEmpty, !health.basic else { throw Failure.unavailable }
+        let barrier = try await probe(Resource.me.path)
+        guard barrier.status == 401, barrier.basic, barrier.stageRealm, basic != nil else { throw Failure.blocked }
+        // No app cookie is sent here. A successful proxy login must reach the anonymous
+        // JSON branch of /auth/me, not another Basic challenge or a signed-in session.
+        let app = try await probe(Resource.me.path,authenticated:true)
+        guard app.status == 401, !app.basic, app.type == "application/json",
+              let fields = try? JSONDecoder().decode(Fields.self,from:app.data),
+              fields["user"] == .null, fields.count == 1 else { throw Failure.blocked }
         checked = true
     }
 
@@ -213,7 +236,15 @@ actor StageTransport: Transport {
               request.value(forHTTPHeaderField:"Authorization") == nil else { throw Failure.blocked }
         if !checked { try await check() }
         try Task.checkCancellation()
-        return try await transport.execute(authorize(request))
+        let active = generation
+        let result = try await transport.execute(authorize(request))
+        guard active == generation else { throw CancellationError() }
+        if result.basic { checked = false }
+        if let location = result.location {
+            guard result.status == 302, request.httpMethod == "GET" else { throw Failure.blocked }
+            _ = try Client.storageURL(location,environment:.staging)
+        }
+        return result
     }
 }
 

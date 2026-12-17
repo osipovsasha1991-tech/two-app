@@ -60,20 +60,19 @@ struct Acceptance {
         }
     }
 
-    static func run(_ permit:StagePermit, exchange:Bool) async throws {
+    static func run(_ permit:StagePermit, marker:String, exchange:Bool) async throws {
         let left = Participant(permit)
         let right = Participant(permit)
-        let checks = StageChecks(a:left.repo,b:right.repo,run:permit.run,record:{ print("OBSERVED " + $0) })
-        print(checks.marker)
-        print("stage.only-two.ru \(permit.backend) \(permit.pwa)")
+        let checks = StageChecks(a:left.repo,b:right.repo,marker:marker,record:{ print("OBSERVED " + $0) })
+        print("stage.only-two.ru · credentials and run details omitted")
         try confirm("Owner approved isolated test accounts, GET, login and logout for this run")
         if exchange { try confirm("Owner also approved the S01 task exchange") }
         do {
-            let proxy = try hidden("Temporary Basic name, empty if not needed: ")
+            let proxy = try hidden("Temporary Basic name: ")
             let pass = proxy.isEmpty ? "" : try hidden("Temporary Basic password: ")
             try await left.gateway.checkBasic(name:proxy,password:pass)
             try await right.gateway.checkBasic(name:proxy,password:pass)
-            print("OBSERVED two health responses 204")
+            print("OBSERVED separate health, Basic and anonymous session gates for both clients")
             try await left.signIn("A")
             try await right.signIn("B")
             try await checks.inspect()
@@ -98,19 +97,21 @@ struct Acceptance {
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
         if args == ["--plan"] {
-            print("NOT RUN · no network · run=" + UUID().uuidString.lowercased())
+            print("NOT RUN · no network")
             return
         }
         let env = ProcessInfo.processInfo.environment
         guard args == ["--approved-reads"] || args == ["--approved-task"],
               env["CI"] == nil, env["GITHUB_ACTIONS"] == nil,
               isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1, isatty(STDERR_FILENO) == 1,
+              let marker = env["TWO_STAGE_TAG"], marker.utf8.count == 12,
+              marker.range(of:"^T53-[a-f0-9]{8}$",options:.regularExpression) != nil,
               let permit = try? StagePermit.local(env) else {
             print("BLOCKED · operator terminal, approval or environment missing")
             exit(2)
         }
         do {
-            try await run(permit,exchange:args == ["--approved-task"])
+            try await run(permit,marker:marker,exchange:args == ["--approved-task"])
         } catch let failure as AcceptanceStop {
             print("STOP " + failure.rawValue)
             exit(1)

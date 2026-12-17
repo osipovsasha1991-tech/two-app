@@ -1319,14 +1319,25 @@ final class LifecycleTests: XCTestCase {
 private actor GateRecorder: Transport {
     let code: Int
     var calls: [URLRequest] = []
+    var challenge = Reply(status:401,data:Data(),basic:true,stageRealm:true)
+    var anonymous = Reply(status:401,data:Data(#"{"user":null}"#.utf8))
+    var operation = Reply(status:200,data:Data("{}".utf8))
     init(_ code: Int = 204) { self.code = code }
+    func configure(challenge:Reply? = nil, anonymous:Reply? = nil, operation:Reply? = nil) {
+        if let challenge { self.challenge = challenge }
+        if let anonymous { self.anonymous = anonymous }
+        if let operation { self.operation = operation }
+    }
     func cancel() {}
     func execute(_ request: URLRequest) throws -> Reply {
         calls.append(request)
         if request.url?.path == "/api/health" {
             return Reply(status:code,data:Data(),location:code == 302 ? ServiceEnvironment.production.origin : nil)
         }
-        return Reply(status:200,data:Data("{}".utf8))
+        if request.url?.path == Resource.me.path && request.value(forHTTPHeaderField:"Cookie") == nil {
+            return request.value(forHTTPHeaderField:"Authorization") == nil ? challenge : anonymous
+        }
+        return operation
     }
 }
 
@@ -1398,11 +1409,72 @@ final class StagingTests: XCTestCase {
         await gate.cancel()
         _ = try await gate.execute(login())
         let calls = await driver.calls
-        XCTAssertEqual(calls.map { $0.url?.path },["/api/health","/api/auth/login",url.path,"/api/health","/api/auth/login"])
-        XCTAssertNotNil(calls[1].value(forHTTPHeaderField:"Authorization"))
-        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Authorization"))
-        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Cookie"))
-        XCTAssertNil(calls[2].value(forHTTPHeaderField:"Origin"))
+        let preflight = ["/api/health","/api/auth/me","/api/auth/me","/api/auth/login"]
+        XCTAssertEqual(calls.map { $0.url?.path },preflight + [url.path] + preflight)
+        guard calls.count == 9 else { return }
+        for i in [0,1,4,5,6] { XCTAssertNil(calls[i].value(forHTTPHeaderField:"Authorization")) }
+        for i in [2,3,7,8] { XCTAssertTrue(calls[i].value(forHTTPHeaderField:"Authorization") != nil) }
+        XCTAssertFalse(calls.contains { $0.value(forHTTPHeaderField:"Cookie") != nil })
+        XCTAssertNil(calls[4].value(forHTTPHeaderField:"Origin"))
+    }
+
+    func testHealthCannotAuthorizeAnOpenOrWrongProxy() async throws {
+        for challenge in [Reply(status:200,data:Data()),Reply(status:401,data:Data()),
+                          Reply(status:401,data:Data(),basic:true),Reply(status:503,data:Data())] {
+            let driver = GateRecorder()
+            await driver.configure(challenge:challenge)
+            let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+            do { try await gate.checkBasic(name:"fixture",password:"invalid"); XCTFail() } catch Failure.blocked {}
+            let calls = await driver.calls
+            XCTAssertEqual(calls.count,2)
+            XCTAssertFalse(calls.contains { $0.value(forHTTPHeaderField:"Authorization") != nil })
+        }
+    }
+
+    func testRejectsBasicFailureRedirectAndUnexpectedIdentityBeforeLogin() async throws {
+        for reply in [Reply(status:401,data:Data(),basic:true,stageRealm:true),
+                      Reply(status:302,data:Data(),location:"https://example.invalid"),
+                      Reply(status:401,data:Data("{}".utf8)),
+                      Reply(status:401,data:Data(#"{"user":null}"#.utf8),cookie:"unwanted"),
+                      Reply(status:200,data:Data(#"{"user":{}}"#.utf8))] {
+            let driver = GateRecorder()
+            await driver.configure(anonymous:reply)
+            let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+            do { try await gate.checkBasic(name:"fixture",password:"invalid"); XCTFail() } catch {}
+            do { _ = try await gate.execute(login()); XCTFail() } catch {}
+            let calls = await driver.calls
+            XCTAssertFalse(calls.contains { $0.httpMethod != "GET" || $0.value(forHTTPHeaderField:"Cookie") != nil })
+            XCTAssertEqual(calls.filter { $0.value(forHTTPHeaderField:"Authorization") != nil }.count,1)
+        }
+    }
+
+    func testBasicChallengeDoesNotRevokeApplicationSession() async throws {
+        let driver = GateRecorder()
+        let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+        let vault = MemoryVault()
+        let client = Client(environment:.staging,transport:gate,vault:vault)
+        await vault.write(Credentials(value:String(repeating:"x",count:64),expires:Date().addingTimeInterval(60)))
+        try await gate.checkBasic(name:"fixture",password:UUID().uuidString)
+        await driver.configure(operation:Reply(status:401,data:Data(),basic:true,stageRealm:true))
+        do { _ = try await client.raw(Resource.me.path); XCTFail() } catch Failure.input {}
+        let preserved = await vault.read()
+        XCTAssertTrue(preserved != nil)
+        await driver.configure(operation:Reply(status:401,data:Data(#"{"user":null}"#.utf8)))
+        do { _ = try await client.raw(Resource.me.path); XCTFail() } catch Failure.unauthorized {}
+        let cleared = await vault.read()
+        XCTAssertTrue(cleared == nil)
+    }
+
+    func testStageStorageRedirectIsScopedBeforeItLeavesTheGate() async throws {
+        let driver = GateRecorder()
+        let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+        try await gate.checkBasic(name:"fixture",password:UUID().uuidString)
+        await driver.configure(operation:Reply(status:302,data:Data(),location:"https://example.invalid/fixture"))
+        let req = try Client.request(origin:.staging,path:Resource.photos.path,query:[:],method:.get,
+                                     body:nil,type:nil,credentials:nil)
+        do { _ = try await gate.execute(req); XCTFail() } catch Failure.blocked {}
+        let calls = await driver.calls
+        XCTAssertTrue(calls.allSatisfy { $0.url?.host == ServiceEnvironment.staging.host })
     }
 
     func testNoSpeculativeDeletionOutsideMock() async throws {
@@ -1458,7 +1530,7 @@ final class AcceptanceCheckTests: XCTestCase {
         let left = Client(environment:.mock,transport:server,vault:MemoryVault())
         _ = try await left.write(.login,body:Fields(),as:Acknowledged.self)
         let a = Repository(client:left,cache:OfflineCache())
-        let checks = StageChecks(a:a,b:a,run:UUID(),record:{ _ in })
+        let checks = StageChecks(a:a,b:a,marker:"T53-12345678",record:{ _ in })
         do { _ = try await checks.pair(); XCTFail() } catch AcceptanceStop.identity {}
         do { _ = try await checks.pages(a); XCTFail() } catch AcceptanceStop.incomplete {}
         let sample = #"{"photos":[{"id":"p","url":"/x","visibility":"private","isMine":true,"isFavorite":false}]}"#
@@ -1483,7 +1555,7 @@ private actor PairScript: Transport {
     let taskID = UUID().uuidString.lowercased()
 
     init(run:UUID, failPrivate:Bool = false) {
-        marker = "TWO-" + run.uuidString.lowercased()
+        marker = "T53-" + run.uuidString.lowercased().prefix(8)
         self.failPrivate = failPrivate
     }
 
@@ -1556,7 +1628,7 @@ final class AcceptanceSequenceTests: XCTestCase {
             }
             let a = await make("a")
             let b = await make("b")
-            let suite = StageChecks(a:a,b:b,run:run,record:{ _ in })
+            let suite = StageChecks(a:a,b:b,marker:"T53-" + run.uuidString.lowercased().prefix(8),record:{ _ in })
             var prompts = 0
             do {
                 try await suite.inspect()
