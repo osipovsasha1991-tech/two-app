@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
+        device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
     # Independent hosts preserve the original UI and job budgets.
     timeout-minutes: ${{ inputs.intel && 240 || 160 }}
     defaults:
@@ -204,7 +204,14 @@ jobs:
           case "$SUITE" in
             quick) selection=(-only-testing:TWOUITests/SmokeTests/testOfflineSignIn) ; expected=1 ;;
             diagnostic) expected=probes ;;
-            full) selection=(-only-testing:TWOUITests) ; expected=$(grep -c 'func test' UITests/SmokeTests.swift) ;;
+            full)
+              python3 Tools/simulator-probes.py select > "$OUT/selection-tests.log"
+              while IFS= read -r test; do
+                selection+=("-only-testing:TWOUITests/SmokeTests/test$test")
+              done < "$OUT/selection-tests.log"
+              expected=${#selection[@]}
+              test "$expected" -gt 0
+              ;;
             *) exit 2 ;;
           esac
           printf 'suite=%s expected=%s\n' "$SUITE" "$expected" > "$OUT/suite.log"
@@ -236,6 +243,7 @@ jobs:
               "${selection[@]}" test-without-building 2>&1 | tee "$OUT/ui.log"
           }
           run_suite
+          if [[ "$SUITE" == full ]]; then python3 Tools/simulator-probes.py verify; fi
           xcrun xcresulttool get test-results summary --path "$OUT/Smoke.xcresult" > "$OUT/summary.json"
           python3 - "$OUT/summary.json" "$expected" <<'PY'
           import json, sys
@@ -291,6 +299,18 @@ jobs:
             test -x "$RUNNER_TEMP/DerivedData/Build/Products/$config-iphonesimulator/TWO.app/PlugIns/TwoWidgets.appex/TwoWidgets"
           done
 
+      - name: Build Staging and WidgetKit for generic iOS without signing or installation
+        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' && inputs.suite == 'full' }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$PROJECT" -scheme TWO-Staging -configuration Staging \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$OUT/unsigned-device.log"
+          bundle="$RUNNER_TEMP/DerivedData/Build/Products/Staging-iphoneos/TWO.app"
+          test -x "$bundle/TWO"
+          test -x "$bundle/PlugIns/TwoWidgets.appex/TwoWidgets"
+
       - name: Preserve scoped logs if live log streaming was unavailable
         if: ${{ always() && env.UDID != '' }}
         run: |
@@ -311,10 +331,14 @@ jobs:
             xcrun xcresulttool export attachments --path "$OUT/Smoke.xcresult" \
               --output-path "$OUT/screenshots" 2>&1 | tee "$OUT/export.log"
             python3 - "$OUT/screenshots" "$SUITE" <<'PY'
-          import pathlib, sys
+          import os, pathlib, sys
           images = [p for p in pathlib.Path(sys.argv[1]).rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".heic"}]
-          if sys.argv[2] == "full" and len(images) < 58:
-              sys.exit(f"Expected 58 screenshots, found {len(images)}")
+          if sys.argv[2] == "full":
+              # The three batches must together export at least 69 images per phone.
+              slot = os.environ["SLOT"]
+              minimum = 14 if slot.endswith("-middle") else 35 if slot.endswith("-end") else 20
+              if len(images) < minimum:
+                  sys.exit(f"Expected at least {minimum} screenshots, found {len(images)}")
           PY
           fi
 

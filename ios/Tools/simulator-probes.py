@@ -21,6 +21,19 @@ CASE = re.compile(r"^Test Case '-\[TWOUITests.SmokeTests test(\w+)\]' (started|p
 ORDER = sorted(re.findall(r"func test(\w+)\(", Path("UITests/SmokeTests.swift").read_text()))
 
 
+def full_batch(device, slot):
+    """Split at test boundaries. Keep stress sessions and their prerequisites intact."""
+    if device not in ("small", "compact", "pro-max") or len(ORDER) != len(set(ORDER)):
+        raise ValueError("Unexpected device or duplicate UI test")
+    first = ORDER.index("InboxAlbumAndUploadConsent")
+    second = ORDER.index("MainScreensInLightMode")
+    batches = {device: ORDER[:first], device + "-middle": ORDER[first:second],
+               device + "-end": ORDER[second:]}
+    if not all(batches.values()) or sum(batches.values(), []) != ORDER:
+        raise ValueError("Incomplete UI coverage")
+    return batches[slot]
+
+
 def schedule(slot):
     targets = TARGETS[slot]
     sequence = set()
@@ -120,6 +133,12 @@ def run(label, names):
 if __name__ == "__main__":
     if sys.argv[1] == "watch":
         watch(Path(sys.argv[2]))
+    elif sys.argv[1] in ("select", "verify"):
+        selected = full_batch(os.environ["DEVICE"], os.environ["SLOT"])
+        if sys.argv[1] == "select":
+            print(*selected, sep="\n")
+        elif not validate(Path(os.environ["OUT"]), selected):
+            sys.exit("Missing, repeated or unsuccessful test in the selected UI batch")
     elif sys.argv[1] == "plan":
         for key in TARGETS:
             print(key, list(schedule(key)))
