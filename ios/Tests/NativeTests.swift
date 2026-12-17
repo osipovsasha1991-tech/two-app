@@ -1355,6 +1355,36 @@ final class StagingTests: XCTestCase {
                            body:Data("{}".utf8),type:nil,credentials:nil)
     }
 
+    @MainActor func testColdStageMailLinkWaitsForAdmissionAndKeepsInvitation() async throws {
+        let origin = ServiceEnvironment.staging.origin
+        let key = String(repeating:"d",count:64)
+        let invite = String(repeating:"a",count:64)
+        let route = "/auth/verify-email?token=" + key + "&next=%2Fjoin%2F" + invite
+        let link = try XCTUnwrap(Incoming.stageAccountLink(origin + route))
+        XCTAssertEqual(link,.verify(key,invitation:invite))
+        XCTAssertEqual(Incoming.stageAccountLink(origin + "/join/" + invite),.join(invite))
+        XCTAssertEqual(Incoming.stageAccountLink(origin + "/auth/reset-password?token=" + key),.reset(key))
+        for bad in [ServiceEnvironment.production.origin + route, origin + "/space", "two://space",
+                    origin + route + "&token=" + key, origin + route + "#x", origin + ":443" + route,
+                    origin + route + "&next=https://example.invalid", origin + "/join/bad"] {
+            XCTAssertNil(Incoming.stageAccountLink(bad))
+        }
+        let driver = GateRecorder()
+        let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+        let client = Client(environment:.staging,transport:gate,vault:MemoryVault())
+        let store = Store(repository:Repository(client:client,cache:OfflineCache()))
+        store.receive(link)
+        XCTAssertFalse(store.stageApproved)
+        let before = await driver.calls
+        XCTAssertTrue(before.isEmpty)
+        try await store.approveStage(name:"fixture",password:UUID().uuidString)
+        await store.restore()
+        XCTAssertEqual(store.access,.signedOut)
+        XCTAssertEqual(store.pendingLink,link)
+        let after = await driver.calls
+        XCTAssertTrue(after.allSatisfy { $0.httpMethod == "GET" && $0.url?.query == nil })
+    }
+
     func testPermitHasNoNetworkFallback() async throws {
         for key in metadata().keys {
             var fields = metadata()
@@ -1456,13 +1486,44 @@ final class StagingTests: XCTestCase {
         await vault.write(Credentials(value:String(repeating:"x",count:64),expires:Date().addingTimeInterval(60)))
         try await gate.checkBasic(name:"fixture",password:UUID().uuidString)
         await driver.configure(operation:Reply(status:401,data:Data(),basic:true,stageRealm:true))
-        do { _ = try await client.raw(Resource.me.path); XCTFail() } catch Failure.input {}
+        do { _ = try await client.raw(Resource.me.path); XCTFail() } catch Failure.stageAccess {}
         let preserved = await vault.read()
         XCTAssertTrue(preserved != nil)
+        try await gate.checkBasic(name:"fixture",password:UUID().uuidString)
         await driver.configure(operation:Reply(status:401,data:Data(#"{"user":null}"#.utf8)))
         do { _ = try await client.raw(Resource.me.path); XCTFail() } catch Failure.unauthorized {}
         let cleared = await vault.read()
         XCTAssertTrue(cleared == nil)
+    }
+
+    @MainActor func testBasicRecheckAfterSuspendKeepsVaultUntilAppDeniesSession() async throws {
+        let driver = GateRecorder()
+        let gate = StageTransport(permit:try StagePermit.local(metadata()),transport:driver)
+        let vault = MemoryVault()
+        let client = Client(environment:.staging,transport:gate,vault:vault)
+        let store = Store(repository:Repository(client:client,cache:OfflineCache()))
+        let cookie = Credentials(value:String(repeating:"x",count:64),expires:Date().addingTimeInterval(600))
+        await vault.write(cookie)
+        try await store.approveStage(name:"fixture",password:UUID().uuidString)
+        XCTAssertTrue(store.stageApproved)
+        await store.background()
+        let rejected = Reply(status:401,data:Data(),basic:true,stageRealm:true)
+        await driver.configure(anonymous:rejected)
+        await store.restore()
+        XCTAssertFalse(store.stageApproved)
+        XCTAssertEqual(store.access,.unavailable)
+        let retained = await vault.read()
+        XCTAssertEqual(retained,cookie)
+        let calls = await driver.calls
+        XCTAssertFalse(calls.contains { $0.value(forHTTPHeaderField:"Cookie") != nil })
+
+        let expired = Reply(status:401,data:Data(#"{"user":null}"#.utf8))
+        await driver.configure(anonymous:expired,operation:expired)
+        try await store.approveStage(name:"fixture",password:UUID().uuidString)
+        await store.restore()
+        XCTAssertEqual(store.access,.signedOut)
+        let empty = await vault.read()
+        XCTAssertNil(empty)
     }
 
     func testStageStorageRedirectIsScopedBeforeItLeavesTheGate() async throws {

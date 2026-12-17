@@ -16,6 +16,9 @@ struct SignIn: View {
     @State private var status = ""
     @State private var busy = false
     @FocusState private var focus: Int?
+    #if TWO_STAGING
+    @State private var stageLink = ""
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -67,6 +70,24 @@ struct SignIn: View {
                 }.buttonStyle(SoftButton()).accessibilityIdentifier("auth.mode")
                 NavigationLink("Конфиденциальность") { PrivacyPage() }
                     .buttonStyle(TextAction()).frame(maxWidth: .infinity)
+                #if TWO_STAGING
+                if step == .signIn {
+                    DisclosureGroup("Письмо или приглашение стенда") {
+                        SecureField("Ссылка с тестового стенда", text: $stageLink)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                        Button("Разобрать ссылку") {
+                            defer { stageLink = "" }
+                            guard let link = Incoming.stageAccountLink(stageLink) else {
+                                status = "Нужна ссылка подтверждения, восстановления или приглашения с тестового стенда."
+                                return
+                            }
+                            status = ""
+                            store.receive(link)
+                        }.buttonStyle(TextAction()).disabled(stageLink.isEmpty)
+                    }
+                    .onDisappear { stageLink = "" }
+                }
+                #endif
                 #if TWO_MOCK
                 Text("Демо · Данные остаются на устройстве").font(.footnote)
                     .foregroundStyle(Ink.detail).frame(maxWidth: .infinity)

@@ -43,6 +43,23 @@ final class Store {
     private(set) var workspace: Workspace?
     var membership: Membership { workspace?.membership ?? Membership(couple: nil, members: []) }
     var userID: String { workspace?.user.id ?? "" }
+    private(set) var stageApproved = false
+
+    func approveStage(name: String, password: String) async throws {
+        guard environment == .staging, let gate = client.transport as? StageTransport else {
+            throw Failure.blocked
+        }
+        try await gate.checkBasic(name: name, password: password)
+        access = .starting
+        stageApproved = true
+    }
+
+    private func requireStageAccess() {
+        stageApproved = false
+        routesSuspended = true
+        access = .unavailable
+    }
+
     var pendingInvite: String?
     var pendingLink: Incoming?
     var pendingSpace: SpaceRoute?
@@ -111,7 +128,9 @@ final class Store {
             return
         } catch {
             guard current == epoch else { return }
-            if error as? Failure == .unauthorized || error as? Failure == .blocked {
+            if error as? Failure == .stageAccess {
+                requireStageAccess()
+            } else if error as? Failure == .unauthorized || error as? Failure == .blocked {
                 await forget(keepLink: workspace == nil)
             } else if error as? Failure == .locked {
                 access = .locked
@@ -126,6 +145,8 @@ final class Store {
     func handle(_ error: Error) async {
         if error is CancellationError { return }
         switch error as? Failure {
+        case .stageAccess:
+            requireStageAccess()
         case .unauthorized:
             await forget()
             notice = Failure.message(error)

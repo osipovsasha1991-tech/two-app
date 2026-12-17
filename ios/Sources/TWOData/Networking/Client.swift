@@ -5,10 +5,11 @@ import FoundationNetworking
 
 enum Failure: Error, Equatable, LocalizedError {
     case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
-    case http(Int), input(String), uncertain
+    case http(Int), input(String), uncertain, stageAccess
 
     var errorDescription: String? {
         switch self {
+        case .stageAccess: return "Проверьте доступ Basic к тестовому стенду."
         case .uncertain: return "Сервер не подтвердил завершение. Проверьте результат перед новой загрузкой."
         case .offline: return "Проверьте интернет и повторите попытку."
         case .unauthorized: return "Сеанс завершён. Войдите снова."
@@ -234,12 +235,24 @@ actor StageTransport: Transport {
         guard StagePermit.allows(url), url.path.hasPrefix("/api/"),
               request.value(forHTTPHeaderField:"Origin") == ServiceEnvironment.staging.origin,
               request.value(forHTTPHeaderField:"Authorization") == nil else { throw Failure.blocked }
-        if !checked { try await check() }
+        if !checked {
+            do { try await check() }
+            catch Failure.blocked {
+                // A failed proxy recheck is not a forbidden membership response.
+                basic = nil
+                throw Failure.stageAccess
+            }
+        }
         try Task.checkCancellation()
         let active = generation
         let result = try await transport.execute(authorize(request))
         guard active == generation else { throw CancellationError() }
-        if result.basic { checked = false }
+        if result.basic {
+            basic = nil
+            checked = false
+            generation = UUID()
+            throw Failure.stageAccess
+        }
         if let location = result.location {
             guard result.status == 302, request.httpMethod == "GET" else { throw Failure.blocked }
             _ = try Client.storageURL(location,environment:.staging)

@@ -128,6 +128,17 @@ struct SpaceRoute: Equatable {
 enum Incoming: Equatable {
     case space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
 
+    // For an unsigned simulator without associated domains. Use the same parser
+    // and account screens as a Universal Link. Never navigate to the supplied URL.
+    static func stageAccountLink(_ value: String) -> Incoming? {
+        guard value.utf8.count <= 1024, let url = URL(string: value),
+              StagePermit.allows(url), let link = parse(url, environment: .staging) else { return nil }
+        switch link {
+        case .verify, .reset, .join: return link
+        default: return nil
+        }
+    }
+
     static func push(_ value: String, environment: ServiceEnvironment) -> Incoming? {
         guard value == "/space" || value.hasPrefix("/space?"),
               let url = URL(string: environment.origin + value),

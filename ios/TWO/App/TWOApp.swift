@@ -9,18 +9,26 @@ struct TWOApp: App {
     @State private var suspendTask: Task<Void, Never>?
     @State private var connection = Connectivity()
 
-    #if TWO_STAGING
-    @State private var approved = false
-    #endif
-
     var body: some Scene {
         WindowGroup {
-            #if TWO_STAGING
-            if approved { content }
-            else { StageEntry(approved: $approved).environment(store).preferredColorScheme(.light) }
-            #else
-            content
-            #endif
+            // Store a cold-start link in memory while the staging barrier is visible.
+            // Only Root presents destinations after admission and session restoration.
+            Group {
+                #if TWO_STAGING
+                if store.stageApproved { content }
+                else { StageEntry().environment(store).preferredColorScheme(.light) }
+                #else
+                content
+                #endif
+            }
+            .onOpenURL { url in
+                if let link = Incoming.parse(url, environment: store.environment) { store.receive(link) }
+            }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL, let link = Incoming.parse(url, environment: store.environment) {
+                    store.receive(link)
+                }
+            }
         }
     }
 
@@ -45,14 +53,6 @@ struct TWOApp: App {
                 Platform.connect(store)
                 if store.access == .starting { await store.restore() }
                 connection.start(store)
-            }
-            .onOpenURL { url in
-                if let link = Incoming.parse(url, environment: store.environment) { store.receive(link) }
-            }
-            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                if let url = activity.webpageURL, let link = Incoming.parse(url, environment: store.environment) {
-                    store.receive(link)
-                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
                 if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {
@@ -96,7 +96,6 @@ struct TWOApp: App {
 // This view is compiled out of Mock and Production. No secret Xcode launch arguments.
 private struct StageEntry: View {
     @Environment(Store.self) private var store
-    @Binding var approved: Bool
     @State private var name = ""
     @State private var secret = ""
     @State private var busy = false
@@ -107,7 +106,7 @@ private struct StageEntry: View {
                 Text("stage.only-two.ru")
                 Text("Только для согласованного прогона с тестовыми данными.")
                 SecureField("Логин Basic", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("Пароль Basic, если нужен", text: $secret)
+                SecureField("Пароль Basic", text: $secret)
             }
             if error { Text("Проверка стенда не пройдена. Проверьте конфигурацию и доступ.") }
             Button("Проверить стенд") {
@@ -115,9 +114,7 @@ private struct StageEntry: View {
                 Task {
                     defer { name = ""; secret = ""; busy = false }
                     do {
-                        guard let gate = store.client.transport as? StageTransport else { throw Failure.blocked }
-                        try await gate.checkBasic(name: name, password: secret)
-                        approved = true
+                        try await store.approveStage(name: name, password: secret)
                     } catch { self.error = true }
                 }
             }.disabled(busy || name.isEmpty || secret.isEmpty)
@@ -154,7 +151,7 @@ struct Root: View {
         .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
         .onChange(of: store.access) { _, _ in navigate() }
         .onChange(of: store.canNavigate && phase == .active) { _,ready in if ready { navigate() } }
-        .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked },
+        .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked && store.access != .starting && store.access != .unavailable },
                                     set: { if !$0 { store.pendingLink = nil } })) {
             if let link = store.pendingLink { AccountLink(link: link) }
         }
