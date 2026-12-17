@@ -150,7 +150,7 @@ struct Home: View {
             if let events = data.nextEvents, !events.isEmpty {
                 ForEach(Array(events.prefix(4).enumerated()), id: \.offset) { _, event in
                     Button {
-                        nav.go(SpaceRoute(tab: .calendar, eventDate: event.allDay == true ? String(event.startsAt.prefix(10)) : event.startsAt, eventID: event.id))
+                        nav.go(event.calendarRoute)
                     } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
                 }

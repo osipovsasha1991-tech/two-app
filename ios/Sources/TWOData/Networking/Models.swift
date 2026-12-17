@@ -87,6 +87,13 @@ struct Summary: Codable {
         let daysUntil: Int?
         var relativeDate: String?
         let allDay: Bool?
+        var seriesOccurrenceStart: String?
+
+        // The displayed date can move. The original slot still identifies the occurrence.
+        var calendarRoute: SpaceRoute {
+            SpaceRoute(tab: .calendar, eventDate: allDay == true ? String(startsAt.prefix(10)) : startsAt,
+                       eventID: id, eventAnchor: seriesOccurrenceStart)
+        }
     }
     struct TaskItem: Codable, Identifiable { let id, title: String; let dueDate, category, assignee, currency: String?; let priority, price: Value? }
     struct Memory: Codable, Identifiable { let id, url: String; let caption, taken_at: String? }

@@ -195,7 +195,11 @@ struct CalendarScreen: View {
                 Text("Ещё в этом месяце").editorial(.title3)
                 ForEach(items, id: \.key) { event in
                     Button {
-                        if let day = event.start { nav.date = day; nav.eventID = event.id }
+                        if let day = event.start {
+                            nav.date = day
+                            nav.eventID = event.id
+                            nav.eventAnchor = event.anchor
+                        }
                     } label: {
                         Row(icon: "calendar", title: event.title,
                             detail: Dates.label(event.allDay == true ? String(event.occurrenceStart.prefix(10)) : event.occurrenceStart,

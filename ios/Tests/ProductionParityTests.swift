@@ -114,22 +114,45 @@ final class ProductionParityTests: XCTestCase {
         XCTAssertThrowsError(try new.payload(list:list))
     }
 
+    func testSummaryKeepsOriginalSlotWhenAnotherOccurrenceFallsOnMovedDay() throws {
+        let moments = try JSONDecoder().decode([Summary.Moment].self, from: Data("""
+        [
+          {"id":"series","title":"Перенос","startsAt":"2026-04-04T11:00:00.000Z",
+           "seriesOccurrenceStart":"2026-03-08T13:00:00.000Z","allDay":false},
+          {"id":"series","title":"План","startsAt":"2026-04-04T13:00:00.000Z",
+           "seriesOccurrenceStart":"2026-04-04T13:00:00.000Z","allDay":false},
+          {"id":"day","title":"Дата","startsAt":"2026-04-04T00:00:00.000Z","allDay":true}
+        ]
+        """.utf8))
+        let moved = moments[0].calendarRoute
+        XCTAssertEqual(moved.tab, .calendar)
+        XCTAssertEqual(moved.eventID, moments[1].calendarRoute.eventID)
+        XCTAssertEqual(moved.eventDate, "2026-04-04T11:00:00.000Z")
+        XCTAssertEqual(moved.eventAnchor, "2026-03-08T13:00:00.000Z")
+        XCTAssertEqual(moments[1].calendarRoute.eventAnchor, "2026-04-04T13:00:00.000Z")
+        XCTAssertEqual(moments[2].calendarRoute.eventDate, "2026-04-04")
+        XCTAssertNil(moments[2].calendarRoute.eventAnchor)
+    }
+
     func testConfirmedSettlementOnlyAndOpaqueCursor() throws {
         let id = UUID().uuidString.lowercased()
         for key in ["",",\"id\":null",",\"id\":\"bad\"",",\"id\":\"\(id)\""] {
             let row = """
-            {"fromUserId":"a","toUserId":"b","amount":"0.1234","currency":"RUB","settledOn":"2026-03-12"\(key)}
+            {"fromUserId":"a","toUserId":"b","amount":"0.1234","currency":"RUB","settledOn":"2026-03-12","note":"Тестовый расчёт"\(key)}
             """
             let data = try JSONDecoder().decode(Ledger.Settlement.self,from:Data(row.utf8))
             XCTAssertEqual(data.deletionID,key.contains(id) ? id : nil)
             XCTAssertEqual(data.amount.text,"0.1234")
+            XCTAssertEqual(data.note,"Тестовый расчёт")
         }
         for prefix in ["t|","a|42|"] {
-            let raw = prefix+"2026-02-20T23:59:59.999765+03:00|"+id
-            let request = try Client.request(origin:.mock,path:Resource.photos.path,query:["cursor":raw],method:.get,
-                                             body:nil,type:nil,credentials:nil)
-            let parts = try XCTUnwrap(URLComponents(url:try XCTUnwrap(request.url),resolvingAgainstBaseURL:false))
-            XCTAssertEqual(parts.queryItems?.first?.value,raw)
+            for stamp in ["2026-02-20T23:59:59.999765+03:00", "2026-02-20T20:59:59.999765Z"] {
+                let raw = prefix + stamp + "|" + id
+                let request = try Client.request(origin:.mock,path:Resource.photos.path,query:["cursor":raw],method:.get,
+                                                 body:nil,type:nil,credentials:nil)
+                let parts = try XCTUnwrap(URLComponents(url:try XCTUnwrap(request.url),resolvingAgainstBaseURL:false))
+                XCTAssertEqual(parts.queryItems?.first?.value,raw)
+            }
         }
     }
 
