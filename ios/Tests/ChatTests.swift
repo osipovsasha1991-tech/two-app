@@ -157,8 +157,8 @@ private actor PairLab: Transport {
 
 final class ChatTests:XCTestCase {
     private func uuid() -> String { UUID().uuidString.lowercased() }
-    private func client(_ lab:PairLab,_ name:String = "A") async throws -> ChatAPI {
-        let client = Client(environment:.mock,transport:lab,vault:MemoryVault())
+    private func client(_ lab:PairLab,_ name:String = "A",vault:MemoryVault = MemoryVault()) async throws -> ChatAPI {
+        let client = Client(environment:.mock,transport:lab,vault:vault)
         _ = try await client.write(.login,body:Login(email:name+"@example.invalid",password:"test"),as:Acknowledged.self)
         let repo = Repository(client:client,cache:OfflineCache())
         return ChatAPI(repo:repo,scope:try await repo.attach().value.scope)
@@ -252,6 +252,70 @@ final class ChatTests:XCTestCase {
         XCTAssertEqual(other.messages.last?.id,reply.id)
         try await owner.logout()
         XCTAssertNil(owner.workspace)
+    }
+
+    func testShoppingBeforeCardAndReopenWithRetainedSession() async throws {
+        let lab = PairLab()
+        let vault = MemoryVault()
+        let a = try await client(lab, vault:vault), b = try await client(lab, "B")
+        let name = "Покупки " + uuid()
+        try await a.repo.change(.shopping, fields:["name":.s(name)])
+        let lists: NamedLists = try await a.repo.get(.shopping)
+        let list = try XCTUnwrap(lists.lists.first { $0.name == name })
+        for title in ["Чай", "Лимон", "Мёд"] {
+            var draft = ProductDraft(nil)
+            draft.title = title
+            try await a.repo.change(.entries, fields:draft.payload(list:list))
+        }
+        let initial = try await a.repo.products(list).entries
+        let ids = Set(initial.map(\.id))
+        XCTAssertEqual(ids.count, 3)
+        let itemID = try XCTUnwrap(initial.first { $0.title == "Лимон" }?.id)
+        for (index, reader) in [b,a,b].enumerated() {
+            let home: NamedLists = try await reader.repo.get(.shopping)
+            XCTAssertEqual(home.lists.filter { $0.name == name }.map(\.id), [list.id])
+            let summary = try XCTUnwrap(home.onHome.first { $0.id == list.id })
+            XCTAssertEqual(summary.itemCount, 3)
+            XCTAssertEqual(summary.purchasedCount, index == 1 ? 1 : 0)
+            let rows = try await reader.repo.products(list).entries
+            XCTAssertEqual(rows.count, 3)
+            XCTAssertEqual(Set(rows.map(\.id)), ids)
+            XCTAssertEqual(rows.filter { $0.completedAt != nil }.map(\.id), index == 1 ? [itemID] : [])
+            if index < 2 {
+                let item = try XCTUnwrap(rows.first { $0.id == itemID })
+                try await reader.repo.change(.entries, .patch, fields:ProductDraft(item).payload(list:list,toggle:true))
+            }
+        }
+        let chat = try await a.current()
+        let ref = CardRef(.shopping, list.id)
+        let sent = try await a.send(chat, Outgoing(clientID:uuid(),text:"",card:ref))
+        let page = try await b.page(chat)
+        let received = try XCTUnwrap(page.messages.first { $0.id == sent.id })
+        XCTAssertEqual(received.card, ref)
+        let card = try await b.resolve(chat,[ref])
+        XCTAssertEqual(card[ref]?.target, .shoppingList(list.id))
+        let reply = try await b.send(chat, Outgoing(clientID:uuid(),text:"Добавлю чай",reply:received.id))
+        let rows = try await b.repo.products(list).entries
+        var edit = ProductDraft(try XCTUnwrap(rows.first { $0.id == itemID }))
+        edit.title = "Лайм"
+        try await b.repo.change(.entries, .patch, fields:edit.payload(list:list))
+
+        // Recreate the client, repository and cache. Retain only A's synthetic vault.
+        await a.repo.suspend()
+        let fresh = Client(environment:.mock, transport:lab, vault:vault)
+        let repo = Repository(client:fresh, cache:OfflineCache())
+        let restored = ChatAPI(repo:repo, scope:try await repo.attach().value.scope)
+        XCTAssertEqual(restored.scope, a.scope)
+        let reopened = try await restored.page(chat)
+        XCTAssertEqual(reopened.messages.filter { $0.id == sent.id }.map(\.card), [ref])
+        XCTAssertEqual(reopened.messages.filter { $0.id == reply.id }.map(\.replyId), [sent.id])
+        let target = try await restored.resolve(chat,[ref])
+        XCTAssertEqual(target[ref]?.target, .shoppingList(list.id))
+        XCTAssertEqual(target[ref]?.info, "Куплено 0 из 3")
+        let updated = try await restored.repo.products(list).entries
+        XCTAssertEqual(updated.count, 3)
+        XCTAssertEqual(Set(updated.map(\.id)), ids)
+        XCTAssertEqual(updated.first { $0.id == itemID }?.title, "Лайм")
     }
 
     func testPartnerCannotReadPrivatePhotoBytesThumbnailMetadataOrCard() async throws {
