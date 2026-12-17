@@ -247,7 +247,7 @@ struct ChatHistory {
 }
 
 enum ChatRules {
-    static let reactions = ["❤️","💚","👍","😍","😂","🔥","🥰","😢","😮","👏","🙏","🎉"]
+    static let reactions = ["❤️","👍","😍","😂","🔥","🥰","😢","😮","👏","💚","🙏","🎉"]
     static func sequence(_ value: String) -> Bool {
         value.range(of:#"^(0|[1-9][0-9]{0,17})$"#,options:.regularExpression) != nil
     }

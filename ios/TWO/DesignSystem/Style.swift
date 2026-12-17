@@ -267,13 +267,8 @@ struct Editor<Content: View>: View {
                 }
                 if action == "Сохранить" {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(action: submit) {
-                            Image(systemName: "checkmark")
-                                .opacity(saving ? 0 : 1)
-                                .overlay { if saving { ProgressView() } }
-                        }
-                        .accessibilityLabel(saving ? "Сохранение" : action)
-                        .disabled(!valid || saving).accessibilityIdentifier("editor.done")
+                        Button(saving ? "Сохранение" : action, systemImage: saving ? "hourglass" : "checkmark", action: submit)
+                            .disabled(!valid || saving).accessibilityIdentifier("editor.done")
                     }
                 }
             }

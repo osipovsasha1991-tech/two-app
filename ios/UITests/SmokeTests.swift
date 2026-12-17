@@ -315,7 +315,9 @@ final class SmokeTests: XCTestCase {
         capture("empty-recipes")
         tap(app,"entry.new")
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout:6))
-        XCTAssertFalse(element(app,"editor.done").isEnabled)
+        let save = app.buttons["editor.done"]
+        XCTAssertTrue(save.waitForExistence(timeout: 6))
+        XCTAssertFalse(save.isEnabled)
         capture("large-text-form")
         tap(app,"editor.cancel")
     }
@@ -771,7 +773,13 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"chat.file").waitForExistence(timeout:10))
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "Парк")).count,1)
         app.staticTexts["Парк"].firstMatch.press(forDuration:1)
-        tapMenu(app,"Реакция"); tapMenu(app,"💚")
+        tapMenu(app,"Реакция")
+        let green = app.buttons["chat.react.💚"]
+        XCTAssertTrue(green.waitForExistence(timeout: 6))
+        XCTAssertTrue(green.isHittable)
+        XCTAssertGreaterThanOrEqual(green.frame.height + 0.01, 44)
+        XCTAssertGreaterThanOrEqual(green.frame.width + 0.01, 44)
+        green.tap()
         let reaction = element(app, "chat.reaction")
         XCTAssertTrue(reaction.waitForExistence(timeout: 8))
         XCTAssertEqual(reaction.label, "💚")

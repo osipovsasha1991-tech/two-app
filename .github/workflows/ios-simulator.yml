@@ -103,6 +103,8 @@ jobs:
           fi
 
       - name: Select and start an available iPhone
+        # A stalled CoreSimulator service must not consume the whole test budget.
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           xcrun simctl list runtimes available --json > "$OUT/runtimes.json"

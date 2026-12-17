@@ -109,6 +109,43 @@ private struct ChatBounds: PreferenceKey {
     }
 }
 
+private struct ReactionPicker: View {
+    let item: ChatMessage
+    let choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 44)), count: 4), spacing: 10) {
+                    ForEach(ChatRules.reactions, id: \.self) { symbol in
+                        let selected = item.reactions.contains { $0.mine && $0.symbol == symbol }
+                        Button {
+                            choose(selected ? "" : symbol)
+                        } label: {
+                            Text(symbol).font(.title2)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(selected ? Ink.wash : Ink.surface, in: RoundedRectangle(cornerRadius: 16))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("chat.react." + symbol)
+                    }
+                }
+                if item.reactions.contains(where: \.mine) {
+                    Button("Убрать реакцию") { choose("") }.buttonStyle(TextAction())
+                }
+            }
+            .padding(.horizontal, Ink.gutter).paper()
+            .navigationTitle("Реакция").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.light)
+    }
+}
+
 private struct ChatRoom: View {
     let api:ChatAPI
     let id:String
@@ -129,6 +166,7 @@ private struct ChatRoom: View {
     @State private var choosing = false
     @State private var searching = false
     @State private var hiding = false
+    @State private var reacting:ChatMessage?
     @State private var editing:ChatMessage?
     @State private var deleting:ChatMessage?
     @State private var editText = ""
@@ -143,7 +181,7 @@ private struct ChatRoom: View {
     @State private var typing = ChatTyping()
     private var archive:Bool { history.page?.archived == true }
     private var watching:Bool {
-        onScreen && phase == .active && !choosing && !searching && preview == nil && audio == nil && group == nil && editing == nil && !hiding && deleting == nil
+        onScreen && phase == .active && !choosing && !searching && preview == nil && audio == nil && group == nil && editing == nil && reacting == nil && !hiding && deleting == nil
     }
 
     var body: some View {
@@ -187,6 +225,12 @@ private struct ChatRoom: View {
             ChatSearch(api:api,id:id) { target in
                 searching = false
                 Task { await locate(target) }
+            }
+        }
+        .sheet(item:$reacting) { item in
+            ReactionPicker(item:item) { symbol in
+                reacting = nil
+                action(item,"reaction",symbol)
             }
         }
         .sheet(item:$editing) { item in
@@ -353,12 +397,7 @@ private struct ChatRoom: View {
 
     @ViewBuilder private func actions(_ msg:ChatMessage) -> some View {
         Button("Ответить",systemImage:"arrowshape.turn.up.left") { draft.reply = msg }.disabled(draft.frozen)
-        Menu("Реакция") {
-            ForEach(ChatRules.reactions,id:\.self) { symbol in
-                Button(symbol) { action(msg,"reaction",msg.reactions.contains { $0.mine && $0.symbol == symbol } ? "" : symbol) }
-            }
-            if msg.reactions.contains(where:\.mine) { Button("Убрать реакцию") { action(msg,"reaction") } }
-        }
+        Button("Реакция",systemImage:"face.smiling") { reacting = msg }.disabled(working)
         if msg.mine { Button("Изменить") { editText = msg.text; editing = msg } }
         Button(msg.pinned ? "Открепить" : "Закрепить") { action(msg,msg.pinned ? "unpin" : "pin") }
         if !msg.text.isEmpty {
@@ -478,6 +517,7 @@ private struct ChatRoom: View {
     }
 
     private func stop() {
+        reacting = nil
         if let preview { try? FileManager.default.removeItem(at:preview); self.preview = nil }
         sending?.cancel()
         if typing.change(nonempty:false) != nil && !archive { Task { try? await api.typing(id,active:false) } }
