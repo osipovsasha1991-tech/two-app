@@ -71,8 +71,7 @@ struct People: View {
                                 }
                                 if let moment = result.value.nextEvents?.first(where:{ $0.category == "relationship" }) {
                                     Button {
-                                        let key = moment.allDay == true ? String(moment.startsAt.prefix(10)) : moment.startsAt
-                                        nav.go(SpaceRoute(tab:.calendar,eventDate:key,eventID:moment.id))
+                                        nav.go(moment.calendarRoute)
                                     } label: {
                                         Row(icon:"calendar",title:moment.title,detail:moment.label(at:tick.date)).minimumTapTarget()
                                     }

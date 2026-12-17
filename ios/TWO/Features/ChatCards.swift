@@ -83,12 +83,15 @@ struct CardPicker: View {
                         ForEach(CardKind.allCases,id:\.self) { kind in Text(kind.title).tag(Optional(kind)) }
                     }.pickerStyle(.menu).onChange(of:category) { _,_ in Task { await load() } }.disabled(loading)
                     HStack {
-                        TextField("Найти в TWO",text:$query).onSubmit { Task { await load() } }
+                        TextField("Найти в TWO",text:$query)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("card.query")
+                            .onSubmit { Task { await load() } }
                         Button("Найти") { Task { await load() } }.frame(minHeight:44)
                     }.disabled(loading)
                     if !loading {
                         Text(options.isEmpty ? "Нет общих объектов по этому запросу" : "До 24 результатов · только доступное обоим")
-                            .font(.caption).foregroundStyle(Ink.detail)
+                            .font(.caption).foregroundStyle(Ink.detail).accessibilityIdentifier("card.results")
                     }
                     ForEach(options) { item in
                         Button { Task { await preview(item.ref) } } label: { CardSummary(item:item) }

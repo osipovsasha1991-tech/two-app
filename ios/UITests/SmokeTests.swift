@@ -22,15 +22,28 @@ final class SmokeTests: XCTestCase {
         return app
     }
 
-    @MainActor private func signIn(_ app: XCUIApplication) {
+    @MainActor private func focus(_ field: XCUIElement, in app: XCUIApplication,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(field.waitForExistence(timeout: 4) && field.isEnabled, file: file, line: line)
+        field.tap()
+        // A simulator can have an attached hardware keyboard. If the software keyboard
+        // is opening, let its accessibility tree settle before dispatching real input.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 4)
+    }
+
+    @MainActor private func signIn(_ app: XCUIApplication, offline: Bool = false) {
         let email = app.textFields["auth.email"]
-        email.tap()
+        focus(email, in: app)
         email.typeText("anna@example.invalid")
         XCTAssertEqual(email.value as? String, "anna@example.invalid")
         let password = app.secureTextFields["auth.password"]
-        XCTAssertTrue(password.waitForExistence(timeout: 4))
-        password.tap()
+        focus(password, in: app)
         password.typeText("12345678\n")
+        // Auth completion and the requested destination are independent observations.
+        if !offline {
+            let signedIn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: email)
+            requireState(XCTWaiter.wait(for: [signedIn], timeout: 15) == .completed, app, "login-transition")
+        }
     }
 
     @MainActor private func screens(_ theme: String) {
@@ -484,11 +497,14 @@ final class SmokeTests: XCTestCase {
             let close = element(app,action)
             requireState(close.waitForExistence(timeout:6) && close.isHittable,app,"edit-" + phase)
             close.tap()
+            // Observe the completed transition as a whole within the same 8 + 4 s budget.
             let cancel = element(app,"editor.cancel")
-            let gone = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:cancel)
-            requireState(XCTWaiter.wait(for:[gone],timeout:8) == .completed,app,"dismiss-" + phase)
             let button = element(app,"profile.preferences")
-            requireState(button.waitForExistence(timeout:4) && button.isHittable,app,"link-" + phase)
+            let gone = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:cancel)
+            let root = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true"),object:button)
+            let result = XCTWaiter.wait(for:[gone,root],timeout:12)
+            requireState(result == .completed && !cancel.exists,app,"dismiss-" + phase)
+            requireState(button.exists && button.isHittable,app,"link-" + phase)
             let frame = button.frame
             requireState(frame.width >= 44 && frame.height >= 44,app,"target-" + phase)
             let start = ProcessInfo.processInfo.systemUptime
@@ -544,9 +560,6 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--open-album-photo"])
         XCTAssertFalse(element(app,"photo.close").exists)
         signIn(app)
-        let signedIn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
-                                                  object: app.textFields["auth.email"])
-        requireState(XCTWaiter.wait(for: [signedIn], timeout: 15) == .completed, app, "link-login")
         let close = app.buttons["photo.close"].firstMatch
         requireState(close.waitForExistence(timeout: 15) && close.isHittable, app, "linked-photo")
         XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout:8))
@@ -748,6 +761,7 @@ final class SmokeTests: XCTestCase {
     @MainActor func testLongChatSearchAndAttachments() {
         let app = launch(["--chat","--long-chat","--chat-file","--open-chat"])
         signIn(app)
+        XCTAssertTrue(element(app, "chat.menu").waitForExistence(timeout: 6))
         let field = element(app,"chat.text")
         XCTAssertTrue(field.waitForExistence(timeout:15))
         capture("51-chat-long")
@@ -797,14 +811,16 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.chat")
         tap(app,"chat.plus")
         tapMenu(app,"Из TWO")
-        let query = app.textFields["Найти в TWO"]
-        XCTAssertTrue(query.waitForExistence(timeout:8))
-        query.tap(); query.typeText("Для дома")
+        let query = app.textFields["card.query"]
+        XCTAssertTrue(element(app, "card.results").waitForExistence(timeout: 8))
+        focus(query, in: app)
+        query.typeText("Для дома")
+        XCTAssertEqual(query.value as? String, "Для дома")
         tap(app,"Найти")
         tap(app,"card.option.shopping")
         let note = element(app,"card.comment")
         XCTAssertTrue(note.waitForExistence(timeout:6))
-        note.tap(); note.typeText("Завтра")
+        focus(note, in: app); note.typeText("Завтра")
         tap(app,"card.send")
         XCTAssertTrue(app.staticTexts["Завтра"].waitForExistence(timeout:10))
         tap(app,"chat.card.shopping")
@@ -896,7 +912,7 @@ final class SmokeTests: XCTestCase {
 
     @MainActor func testOfflineSignIn() {
         let app = launch(["--offline"])
-        signIn(app)
+        signIn(app, offline: true)
         XCTAssertTrue(app.staticTexts["Проверьте интернет и повторите попытку."].waitForExistence(timeout: 10))
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         capture("offline")
