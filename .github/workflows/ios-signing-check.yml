@@ -1,0 +1,80 @@
+name: TWO iOS signing compatibility
+on:
+  push:
+    branches: [codex/two-ios-1-0]
+    paths: ['.github/workflows/ios-signing-check.yml', 'ios/OwnerTools/**']
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'osipovsasha1991-tech/two-app' &&
+      github.actor == github.repository_owner &&
+      startsWith(github.event.head_commit.message, '[ios-signing-check] ')
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - name: Fetch only the signing tests and tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: ios/OwnerTools
+          persist-credentials: false
+      - name: Run internal upload guard and IPA audit tests without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ios/OwnerTools
+          python3 -IB test_signed.py
+          python3 -IB test_owner_release.py
+      - name: Check Xcode internal-only export and uploader availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          xcrun --find altool
+          xcodebuild -help 2>&1 | grep 'testFlightInternalTestingOnly'
+      - name: Import a synthetic PKCS12 with the same options used on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/two-synthetic.XXXXXXXX")"
+          cd "$work"
+          cleanup() {
+            if [[ -f test.keychain-db ]]; then
+              security delete-keychain "$work/test.keychain-db" || true
+            fi
+            rm -f fixture.key fixture.cer fixture.p12 test.keychain-db
+            cd "$RUNNER_TEMP"
+            rmdir "$work" || true
+          }
+          trap cleanup EXIT
+          tool="$(brew --prefix openssl@3)/bin/openssl"
+          "$tool" version
+          pass="$("$tool" rand -hex 24)"
+          security create-keychain -p "$pass" "$work/test.keychain-db"
+          security unlock-keychain -p "$pass" "$work/test.keychain-db"
+          # This self-signed one-day test identity never leaves the runner.
+          "$tool" req -new -x509 -sha256 -newkey rsa:2048 -days 1 -nodes \
+            -keyout fixture.key -out fixture.cer -subj '/CN=TWO Local Compatibility Test' 2>/dev/null
+          export_fixture() {
+            "$tool" pkcs12 -export -in fixture.cer -inkey fixture.key -iter 100000 \
+              -out fixture.p12 -passout stdin "$@" <<<"$pass"
+          }
+          import_fixture() {
+            security import fixture.p12 -k "$work/test.keychain-db" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
+          }
+          export_fixture
+          if import_fixture; then
+            echo "PKCS12 default import OK"
+          else
+            # Detect older Keychain import behavior, without changing release settings.
+            export_fixture -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+            import_fixture
+            echo "::warning::PKCS12 default failed. Compatibility format imported. Adjust Windows export before use."
+            exit 1
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$work/test.keychain-db" >/dev/null
+          security find-certificate -c 'TWO Local Compatibility Test' "$work/test.keychain-db" >/dev/null
