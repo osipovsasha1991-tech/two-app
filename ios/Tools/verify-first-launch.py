@@ -5,8 +5,12 @@ import re
 import sys
 
 
-NAMES = {"Cold": "staging-gate.png", "Repeat": "staging-repeat.png"}
-LABEL = re.compile(r"(?<![a-zA-Z0-9])TWOStage(Cold|Repeat)(?![a-zA-Z0-9])")
+NAMES = {
+    "LoginCold": "staging-login.png",
+    "Register": "staging-register.png",
+    "LoginRepeat": "staging-repeat.png",
+}
+LABEL = re.compile(r"(?<![a-zA-Z0-9])TWOStage(LoginCold|Register|LoginRepeat)(?![a-zA-Z0-9])")
 
 
 def ax_startup_failure(log):
@@ -38,7 +42,7 @@ def screenshot(folder, phase):
     groups = json.loads(manifest.read_text())
     matches, files = [], []
     for group in groups:
-        test = group.get("testIdentifier", "StagingLaunchTests/testFirstLaunchTwice")
+        test = group.get("testIdentifier", "")
         files.extend(item.get("exportedFileName") for item in group["attachments"])
         if not re.search(r"(?:^|[./])StagingLaunchTests/testFirstLaunchTwice(?:\(\))?$", test):
             continue
@@ -63,7 +67,7 @@ def verify(summary, folder, out):
     if out.is_symlink():
         sys.exit("Unsafe staging output directory.")
     out.mkdir(parents=True, exist_ok=True)
-    for name in (*NAMES.values(), "staging-launch.txt"):
+    for name in (*NAMES.values(), "staging-launch.txt", "staging-gate.png"):
         (out / name).unlink(missing_ok=True)
     if not passed(json.loads(summary.read_text())):
         sys.exit("Expected exactly one successful Staging launch test.")
@@ -77,7 +81,8 @@ def verify(summary, folder, out):
         else:
             print(f"::warning::No unique verified {phase} screenshot available.", file=sys.stderr)
     (out / "staging-launch.txt").write_text(
-        "TWO Stage setup verified on two launches without credentials (1/1 XCUITest).\n"
+        "TWO Stage sign-in and navigation to registration verified on two launches "
+        "without credentials or form submission (1/1 XCUITest).\n"
     )
 
 

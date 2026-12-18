@@ -103,7 +103,7 @@ extension Client {
             upload.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
             if let limit = ticket.maxBytes, file.bytes.count > limit { throw Failure.http(413) }
             guard try await session() == sessionBefore else { throw CancellationError() }
-            let response = try await send(upload, retry: false)
+            let response = try await send(upload, retry: false, fileFields: fields)
             if [401,403].contains(response.status) { throw Failure.input("Ссылка на загрузку отклонена. Получите новую повторной отправкой.") }
             guard (200..<300).contains(response.status) else { throw Failure.http(response.status) }
             try Task.checkCancellation()
@@ -136,10 +136,14 @@ extension Client {
         }
     }
 
+    static func isMediaPath(_ path: String) -> Bool {
+        path.range(of: #"^/api/(couples/(photos|trips/attachments)/[a-fA-F0-9-]{36}|profile/(avatar|wishlist/image))$"#,
+                   options: .regularExpression) != nil
+    }
+
     func media(_ path: String) async throws -> MediaFile {
         guard let c = URLComponents(string: path), c.host == nil, c.scheme == nil, c.fragment == nil,
-              c.path.range(of: #"^/api/(couples/(photos|trips/attachments)/[a-fA-F0-9-]{36}|profile/(avatar|wishlist/image))$"#,
-                           options: .regularExpression) != nil else { throw Failure.blocked }
+              Self.isMediaPath(c.path) else { throw Failure.blocked }
         var query = [String: String]()
         for item in c.queryItems ?? [] {
             guard ["variant", "userId", "itemId", "download"].contains(item.name) else { throw Failure.invalid }
@@ -150,7 +154,7 @@ extension Client {
         var response = try await raw(c.path, query: query)
         if response.status == 302, let location = response.location {
             let url = try Self.storageURL(location, environment:environment)
-            response = try await send(URLRequest(url: url, timeoutInterval: 45), retry: true)
+            response = try await send(URLRequest(url: url, timeoutInterval: 45), retry: true, fileFields: [:])
             if [401,403].contains(response.status) {
                 throw Failure.input("Ссылка на файл больше не действует. Обновите снимок или документ.")
             }

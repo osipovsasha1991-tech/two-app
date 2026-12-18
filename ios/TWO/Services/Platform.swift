@@ -9,13 +9,19 @@ enum Platform {
     static let initialStage = StageLaunch.start(ProcessInfo.processInfo.environment)
 
     static func makeStore() -> Store {
-        if case .configured(let launch) = initialStage { return makeStageStore(launch) }
-        return makeStageStore(nil)
-    }
-
-    static func makeStageStore(_ launch: StageLaunch?) -> Store {
-        let gate = StageTransport(permit: launch?.permit, transport: HTTPS())
-        let scope = launch?.scope ?? ".unconfigured"
+        let gate: any Transport
+        let scope: String
+        switch initialStage {
+        case .device:
+            gate = BetaTransport(transport: HTTPS())
+            scope = StageLaunch.betaScope
+        case .configured(let launch):
+            gate = StageTransport(permit: launch.permit, transport: HTTPS())
+            scope = launch.scope
+        case .blocked:
+            gate = StageTransport(permit: nil, transport: HTTPS())
+            scope = ".unconfigured"
+        }
         let vault = Keychain(host: ServiceEnvironment.staging.host + scope)
         let client = Client(environment: .staging, transport: gate, vault: vault)
         let file = URL.cachesDirectory.appendingPathComponent("two-staging" + scope + ".sealed")

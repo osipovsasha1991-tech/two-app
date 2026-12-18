@@ -208,9 +208,16 @@ struct PairScreen: View {
                                 Text("Есть активное приглашение. " + Dates.label(active.expiresAt, time: true))
                                 if let invitation {
                                     Text(invitation.code).font(.title2.monospaced()).textSelection(.enabled)
+                                    #if TWO_STAGING
+                                    // Safari can't open the protected PWA on a beta device.
+                                    ShareLink(item: invitation.code) {
+                                        Label("Поделиться кодом", systemImage: "square.and.arrow.up")
+                                    }
+                                    #else
                                     if let url = safeURL(invitation.link), url.host == store.environment.host {
                                         ShareLink(item: url) { Label("Пригласить партнёра", systemImage: "square.and.arrow.up") }
                                     }
+                                    #endif
                                 }
                                 DeleteButton(title: "Отозвать приглашение") {
                                     try await store.change(.invite,.delete)
@@ -230,12 +237,15 @@ struct PairScreen: View {
                 }
             }
             NavigationLink(value: Destination.dates) { Row(icon: "calendar", title: "Дата начала отношений").card() }
-            Kicker("Управление доступом")
-            VStack(alignment: .leading, spacing: 8) {
-            Text(solo ? "Удаление затронет все данные пространства." : "После выхода общие данные останутся у партнёра.")
-                .font(.subheadline).foregroundStyle(Ink.detail)
-            Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }.frame(minHeight: 44).foregroundStyle(Ink.danger).disabled(store.offline)
-            }.card()
+            if store.environment != .staging || store.stageApproved {
+                Kicker("Управление доступом")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(solo ? "Удаление затронет все данные пространства." : "После выхода общие данные останутся у партнёра.")
+                        .font(.subheadline).foregroundStyle(Ink.detail)
+                    Button(solo ? "Удалить пространство" : "Покинуть пространство", role: .destructive) { confirm = true }
+                        .frame(minHeight: 44).foregroundStyle(Ink.danger).disabled(store.offline)
+                }.card()
+            }
         }
         .onAppear { name = store.membership.couple?.name ?? "" }
         .navigationTitle("Пространство")

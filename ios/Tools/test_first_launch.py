@@ -25,8 +25,9 @@ class FirstLaunch(unittest.TestCase):
         self.attachments.mkdir()
         self.manifest = self.attachments / "manifest.json"
         self.items = [
-            dict(suggestedHumanReadableName="TWOStageCold.png_1_F4A.png", exportedFileName="A.png"),
-            dict(suggestedHumanReadableName="Frame - TWOStageRepeat.png", exportedFileName="B.png"),
+            dict(suggestedHumanReadableName="TWOStageLoginCold.png_1_F4A.png", exportedFileName="A.png"),
+            dict(suggestedHumanReadableName="Frame - TWOStageLoginRepeat.png", exportedFileName="B.png"),
+            dict(suggestedHumanReadableName="TWOStageRegister.png", exportedFileName="R.png"),
             dict(suggestedHumanReadableName="private-placeholder", exportedFileName="C.png"),
         ]
         for item in self.items:
@@ -59,10 +60,13 @@ class FirstLaunch(unittest.TestCase):
             self.assertFalse(check(log))
 
     def test_only_named_pngs(self):
+        self.out.mkdir()
+        (self.out / "staging-gate.png").write_bytes(PNG)
         self.check_cli()
         self.assertEqual(sorted(p.name for p in self.out.iterdir()),
-                         ["staging-gate.png", "staging-launch.txt", "staging-repeat.png"])
-        for name in ("staging-gate.png", "staging-repeat.png"):
+                         ["staging-launch.txt", "staging-login.png", "staging-register.png", "staging-repeat.png"])
+        self.assertIn("navigation to registration", (self.out / "staging-launch.txt").read_text())
+        for name in ("staging-login.png", "staging-register.png", "staging-repeat.png"):
             self.assertEqual((self.out / name).read_bytes(), PNG)
 
     def test_reject_invalid_summary_and_remove_stale_results(self):
@@ -78,11 +82,21 @@ class FirstLaunch(unittest.TestCase):
 
     def test_no_manifest_or_wrong_test(self):
         self.write_manifest("OtherTests/testFirstLaunchTwice()")
-        self.check_cli(warnings=2)
+        self.check_cli(warnings=3)
+        self.manifest.write_text(json.dumps([{"attachments": self.items}]))
+        self.check_cli(warnings=3)
         self.manifest.write_text("private-placeholder")
-        self.check_cli(warnings=2)
+        self.check_cli(warnings=3)
         self.manifest.unlink()
-        self.check_cli(dict(passedTests=1, failedTests=0, skippedTests=0), warnings=2)
+        self.check_cli(dict(passedTests=1, failedTests=0, skippedTests=0), warnings=3)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["staging-launch.txt"])
+
+    def test_old_screenshots_cannot_be_used_as_auth_evidence(self):
+        self.items[0]["suggestedHumanReadableName"] = "TWOStageCold.png"
+        self.items[1]["suggestedHumanReadableName"] = "TWOStageRepeat.png"
+        self.items[2]["isAssociatedWithFailure"] = True
+        self.write_manifest()
+        self.check_cli(warnings=3)
         self.assertEqual([p.name for p in self.out.iterdir()], ["staging-launch.txt"])
 
     def test_duplicate_and_invalid_images(self):
@@ -90,14 +104,14 @@ class FirstLaunch(unittest.TestCase):
         self.write_manifest()
         (self.attachments / "B.png").write_bytes(b"private-placeholder")
         self.check_cli(warnings=2)
-        self.assertEqual([p.name for p in self.out.iterdir()], ["staging-launch.txt"])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["staging-launch.txt", "staging-register.png"])
 
     def test_ambiguous_names_and_reused_exports(self):
         self.items[1]["exportedFileName"] = "A.png"
         self.write_manifest()
         self.check_cli(warnings=2)
-        self.items[1].update(exportedFileName="B.png", suggestedHumanReadableName="TWOStageRepeatOther.png")
-        self.items[0].update(suggestedHumanReadableName="TWOStageCold-TWOStageRepeat.png")
+        self.items[1].update(exportedFileName="B.png", suggestedHumanReadableName="TWOStageLoginRepeatOther.png")
+        self.items[0].update(suggestedHumanReadableName="TWOStageLoginCold-TWOStageRegister.png")
         self.write_manifest()
         self.check_cli(warnings=2)
 
@@ -109,7 +123,7 @@ class FirstLaunch(unittest.TestCase):
             self.items[0]["exportedFileName"] = path
             self.write_manifest()
             self.check_cli(warnings=1)
-            self.assertFalse((self.out / "staging-gate.png").exists())
+            self.assertFalse((self.out / "staging-login.png").exists())
         self.items[0].update(exportedFileName="A.png", isAssociatedWithFailure=True)
         self.write_manifest()
         self.check_cli(warnings=1)

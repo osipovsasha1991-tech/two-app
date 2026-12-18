@@ -11,11 +11,10 @@ struct TWOApp: App {
 
     var body: some Scene {
         WindowGroup {
-            // Store a cold-start link in memory while the staging barrier is visible.
-            // Only Root presents destinations after admission and session restoration.
+            // Hold incoming links in memory until Root restores the current session.
             Group {
                 #if TWO_STAGING
-                StagingWindow(store: $store) { content }
+                StagingWindow(store: store) { content }
                 #else
                 content
                 #endif
@@ -40,6 +39,7 @@ struct TWOApp: App {
             .environment(\.colorScheme, .light)
             .foregroundStyle(Ink.text)
             .privacySensitive()
+            #if !TWO_STAGING
             .overlay {
                 if scenePhase != .active {
                     ZStack {
@@ -48,6 +48,7 @@ struct TWOApp: App {
                     }.accessibilityHidden(true)
                 }
             }
+            #endif
             .task {
                 Platform.connect(store)
                 if store.access == .starting { await store.restore() }
@@ -92,117 +93,40 @@ struct TWOApp: App {
 }
 
 #if TWO_STAGING
-// Read the phase in this window's view hierarchy. The App-level aggregate
-// can be inactive when the first window is constructed. Keep the form mounted
-// behind the privacy cover so activation never requires another store update.
-private struct StagingWindow<Authorized: View>: View {
+// Use the window's phase for the privacy cover. The App-level aggregate
+// can still be inactive on the first frame of a cold launch.
+private struct StagingWindow<Content: View>: View {
     @Environment(\.scenePhase) private var phase
-    @Binding var store: Store
-    @State private var stageStart = Platform.initialStage
-    let authorized: () -> Authorized
+    let store: Store
+    let content: () -> Content
 
     var body: some View {
-        let active = phase == .active
-        if store.stageApproved {
-            authorized()
-        } else {
-            ZStack {
-                stageAccess
-                    .privacySensitive()
-                    .allowsHitTesting(active)
-                    .accessibilityHidden(!active)
-                if !active {
-                    Ink.paper.ignoresSafeArea()
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Экран защищён")
-                        .accessibilityIdentifier("stage.privacy.cover")
-                }
+        Group {
+            switch Platform.initialStage {
+            case .device: content()
+            case .blocked:
+                ContentUnavailableView("Параметры стенда не прошли проверку",
+                    systemImage: "lock.fill",
+                    description: Text("Проверьте параметры TWO_STAGE в схеме запуска. Подключение заблокировано."))
+                    .accessibilityIdentifier("stage.setup.blocked")
+            case .configured:
+                if store.stageApproved { content() }
+                else { StageEntry().environment(store) }
             }
-            .preferredColorScheme(.light)
-            .tint(Ink.leaf)
         }
-    }
-
-    @ViewBuilder private var stageAccess: some View {
-        switch stageStart {
-        case .blocked:
-            ContentUnavailableView("Параметры стенда не прошли проверку",
-                systemImage: "lock.fill",
-                description: Text("Проверьте параметры TWO_STAGE в схеме запуска. Подключение заблокировано."))
-                .accessibilityIdentifier("stage.setup.blocked")
-        case .device:
-            DeviceAdmission { launch in
-                let scoped = Platform.makeStageStore(launch)
-                // A cold URL may have arrived before we knew the run and slot.
-                scoped.pendingInvite = store.pendingInvite
-                scoped.pendingLink = store.pendingLink
-                scoped.pendingSpace = store.pendingSpace
-                store = scoped
-                stageStart = .configured(launch)
+        .allowsHitTesting(phase == .active)
+        .accessibilityHidden(phase != .active)
+        .overlay {
+            if phase != .active {
+                Ink.paper.ignoresSafeArea().accessibilityHidden(true)
             }
-        case .configured:
-            StageEntry().environment(store)
         }
+        .preferredColorScheme(.light)
+        .tint(Ink.leaf)
     }
 }
 
-// This screen is absent from Mock and Production. An operator must explicitly
-// confirm the exact isolated release. No network request is made on this screen.
-private struct DeviceAdmission: View {
-    let configure: (StageLaunch) -> Void
-    @State private var approval = ""
-    @State private var slot = ""
-    @State private var confirmed = false
-    @State private var invalid = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Ink.gap) {
-                Text("TWO Stage").editorial(.largeTitle).foregroundStyle(Ink.leaf)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(verbatim: ServiceEnvironment.staging.host).font(.headline)
-                        .accessibilityIdentifier("stage.setup.host")
-                    Text("Тестовая версия для двух участников. Используйте только тестовые данные.")
-                    Picker("Участник", selection: $slot) {
-                        Text("Выберите").tag("")
-                        Text("Участник A").tag("A")
-                        Text("Участник B").tag("B")
-                    }.pickerStyle(.segmented)
-                    FieldLabel(title: "Код допуска прогона") {
-                        SecureField("Вставьте код", text: $approval)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .accessibilityIdentifier("stage.setup.run")
-                    }
-                    Text("Вставьте код от владельца стенда. При повторном запуске используйте тот же код и того же участника.")
-                        .font(.footnote).foregroundStyle(Ink.detail)
-                }.card()
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Backend и PWA").font(.headline)
-                    Text(verbatim: StageLaunch.release).font(.footnote.monospaced())
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Перед выдачей кода владелец сверяет версию, проверяет изоляцию базы, хранилища и почты и отключение внешних push.")
-                        .font(.footnote).foregroundStyle(Ink.detail)
-                    Toggle("Я получил допуск к этой версии стенда и буду использовать только тестовые данные.", isOn: $confirmed)
-                }.card()
-                if invalid { Text("Проверьте код допуска и выбранного участника.").foregroundStyle(.red) }
-                Button("Перейти к проверке доступа") {
-                    do {
-                        let launch = try StageLaunch.device(approval: approval, slot: slot, confirmed: confirmed)
-                        approval = ""
-                        configure(launch)
-                    } catch { invalid = true }
-                }
-                .buttonStyle(ForestButton())
-                .disabled(!confirmed || approval.isEmpty || slot.isEmpty)
-                .accessibilityIdentifier("stage.setup.continue")
-            }
-            .padding(Ink.gutter)
-        }
-        .background(Ink.paper.ignoresSafeArea())
-        .scrollDismissesKeyboard(.interactively)
-    }
-}
-
+// Operator-only path for an explicitly configured Xcode scheme.
 private struct StageEntry: View {
     @Environment(Store.self) private var store
     @State private var name = ""

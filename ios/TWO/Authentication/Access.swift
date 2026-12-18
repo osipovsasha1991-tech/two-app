@@ -27,6 +27,10 @@ struct SignIn: View {
                             subtitle: introduction)
                     .padding(.top, focus == nil && step == .signIn ? 38 : 8)
                     .padding(.bottom, focus == nil && step == .signIn ? 10 : 0)
+                    #if TWO_STAGING
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(step == .register ? "beta.register" : "beta.heading")
+                    #endif
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Электронная почта") {
                         TextField("Адрес почты", text: $email)
@@ -71,7 +75,7 @@ struct SignIn: View {
                 NavigationLink("Конфиденциальность") { PrivacyPage() }
                     .buttonStyle(TextAction()).frame(maxWidth: .infinity)
                 #if TWO_STAGING
-                if step == .signIn {
+                if step == .signIn, store.stageApproved {
                     DisclosureGroup("Письмо или приглашение стенда") {
                         SecureField("Ссылка с тестового стенда", text: $stageLink)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
@@ -93,6 +97,10 @@ struct SignIn: View {
                     .foregroundStyle(Ink.detail).frame(maxWidth: .infinity)
                 #endif
             }
+            #if TWO_STAGING
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("beta.auth")
+            #endif
             .disabled(busy)
             .onSubmit {
                 if focus == 0 && step == .register { focus = 2 }
@@ -107,7 +115,11 @@ struct SignIn: View {
     private var introduction: String {
         switch step {
         case .signIn: return store.pendingInvite == nil ? "Ваши планы, фотографии и памятные даты в одном пространстве для двоих." : "Войдите, чтобы принять приглашение."
+        #if TWO_STAGING
+        case .register: return "Подтвердите почту по ссылке из письма. Затем вернитесь в TWO и войдите с паролем."
+        #else
         case .register: return "Сначала создайте личный аккаунт. Затем пригласите партнёра или введите его код."
+        #endif
         case .recover: return "Укажите адрес аккаунта. Мы отправим ссылку для смены пароля."
         case .resend: return "Запросите новое письмо и перейдите по ссылке в нём."
         }
@@ -137,7 +149,13 @@ struct SignIn: View {
         busy = true
         focus = nil
         defer { busy = false; password = "" }
+        #if TWO_STAGING
+        // Safari and the app have separate sessions. A partner's invitation
+        // stays in memory in TWO and is accepted only from Setup, never by mail.
+        let next = store.stageApproved ? (store.pendingInvite.map { "/join/" + $0 } ?? "/setup") : "/setup"
+        #else
         let next = store.pendingInvite.map { "/join/" + $0 } ?? "/setup"
+        #endif
         do {
             switch step {
             case .signIn:
@@ -151,6 +169,14 @@ struct SignIn: View {
                     problemField = 1
                     status = "Введите имя и пароль от 6 символов до 72 байт."; return
                 }
+                #if TWO_STAGING
+                if !store.stageApproved {
+                    try await store.client.registerBeta(email: address, password: password, displayName: name)
+                    select(.signIn)
+                    status = "Проверьте почту. Подтвердите адрес в браузере и вернитесь сюда, чтобы войти. Если аккаунт уже есть, войдите с паролем."
+                    return
+                }
+                #endif
                 let check = try await store.client.write(.check, body:["email":address], as:AccountCheck.self)
                 if check.accountExists {
                     select(.signIn)
@@ -163,14 +189,27 @@ struct SignIn: View {
                 status = "Проверьте почту и откройте ссылку подтверждения."
             case .recover, .resend:
                 let body: Fields = ["email":.s(address),"next":.s(next)]
-                _ = try await store.client.write(step == .recover ? .forgot : .resend, body: body, as: Acknowledged.self)
+                let recovering = step == .recover
+                _ = try await store.client.write(recovering ? .forgot : .resend, body: body, as: Acknowledged.self)
                 select(.signIn)
+                #if TWO_STAGING
+                status = recovering
+                    ? "Если аккаунт существует, придёт письмо. Смените пароль по ссылке в браузере и вернитесь сюда, чтобы войти."
+                    : "Если адрес ждёт подтверждения, придёт письмо. Подтвердите почту в браузере и вернитесь сюда, чтобы войти."
+                #else
                 status = "Если адрес подходит, на него придёт письмо."
+                #endif
             }
             #if TWO_MOCK
             status = "В демонстрации письма не отправляются."
             #endif
         } catch {
+            #if TWO_STAGING
+            if !store.stageApproved, error as? Failure == .verification {
+                status = "Подтвердите адрес по ссылке из письма и войдите снова. Чтобы получить новое письмо, нажмите «Подтвердить почту»."
+                return
+            }
+            #endif
             if error as? Failure == .verification { select(.resend) }
             problemField = hasPassword ? 1 : 0
             status = Failure.message(error)
@@ -226,11 +265,25 @@ struct Setup: View {
                 }.card()
                 VStack(alignment: .leading, spacing: 12) {
                     if store.pendingInvite == nil {
+                        #if TWO_STAGING
+                        FieldLabel(title: "Код или ссылка от партнёра") {
+                            TextField("Вставьте приглашение", text: $code)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .privacySensitive().accessibilityIdentifier("setup.code")
+                        }
+                        #else
                         FieldLabel(title: "Код от партнёра") {
                             TextField("Код приглашения", text: $code).textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled().accessibilityIdentifier("setup.code")
                         }
-                    } else { Label("У вас есть приглашение", systemImage: "envelope.open") }
+                        #endif
+                    } else {
+                        Label("У вас есть приглашение", systemImage: "envelope.open")
+                        #if TWO_STAGING
+                        Button("Ввести другое приглашение") { store.pendingInvite = nil }
+                            .buttonStyle(TextAction())
+                        #endif
+                    }
                     Button("Принять приглашение") { join(true) }.buttonStyle(SoftButton())
                         .disabled(code.isEmpty && store.pendingInvite == nil).accessibilityIdentifier("setup.join")
                 }.card()
@@ -244,7 +297,14 @@ struct Setup: View {
     private func join(_ invited: Bool) {
         Task {
             await store.perform {
+                #if TWO_STAGING
+                let input: Fields
+                if !invited { input = [:] }
+                else if let token = store.pendingInvite { input = ["token": .s(token)] }
+                else { input = try Incoming.betaInvitation(code) }
+                #else
                 let input: Fields = store.pendingInvite.map { ["token":.s($0)] } ?? ["code":.s(code)]
+                #endif
                 try await store.change(invited ? .join : .create, .post, invited ? input : ["name":.s(name)])
                 store.pendingInvite = nil
                 await store.restore()

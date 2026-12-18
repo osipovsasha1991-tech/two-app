@@ -129,6 +129,22 @@ struct SpaceRoute: Equatable {
 enum Incoming: Equatable {
     case space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
 
+    #if TWO_STAGING || SWIFT_PACKAGE
+    // No Associated Domains entitlement is required. Users can paste the original
+    // stage invitation in Setup after verifying their address in the browser.
+    static func betaInvitation(_ input: String) throws -> Fields {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.utf8.count == 12, value.range(of: "^[0-9A-Fa-f]{12}$", options: .regularExpression) != nil {
+            return ["code": .s(value.uppercased())]
+        }
+        if case .join(let key)? = stageAccountLink(value),
+           value == ServiceEnvironment.staging.origin + "/join/" + key, key.utf8.count == 64 {
+            return ["token": .s(key)]
+        }
+        throw Failure.input("Проверьте код или ссылку из приглашения партнёра.")
+    }
+    #endif
+
     // For an unsigned simulator without associated domains. Use the same parser
     // and account screens as a Universal Link. Never navigate to the supplied URL.
     static func stageAccountLink(_ value: String) -> Incoming? {

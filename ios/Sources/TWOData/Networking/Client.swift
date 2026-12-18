@@ -160,7 +160,7 @@ struct StageLaunch: Sendable {
         case device, blocked, configured(StageLaunch)
     }
 
-    static let release = "a5c6543a586a2d43551645dd97c05939662c19c5"
+    static let betaScope = ".beta.v2"
     let permit: StagePermit
     let slot: String
     var scope: String { "." + permit.run.uuidString + "." + slot }
@@ -177,15 +177,82 @@ struct StageLaunch: Sendable {
               let launch = try? Self(StagePermit.local(values), slot: slot) else { return .blocked }
         return .configured(launch)
     }
+}
 
-    // The operator supplies the entire run-bound assertion. A UUID alone
-    // cannot grant access. No embedded approval or variable endpoint.
-    static func device(approval: String, slot: String, confirmed: Bool) throws -> Self {
-        guard confirmed, let separator = approval.firstIndex(of: ":") else { throw Failure.blocked }
-        let run = String(approval[approval.index(after: separator)...])
-        let permit = try StagePermit(origin: ServiceEnvironment.staging.origin, run: run,
-                                     backend: release, pwa: release, isolation: approval)
-        return try Self(permit, slot: slot)
+// The beta marker selects the server's iOS policy. It is not a credential.
+// The session remains a host-only cookie in the separate beta vault.
+actor BetaTransport: Transport {
+    private let transport: any Transport
+    init(transport: any Transport) { self.transport = transport }
+    func cancel() async { await transport.cancel() }
+
+    func execute(_ request: URLRequest) async throws -> Reply {
+        guard let url = request.url, StagePermit.allows(url),
+              url.absoluteString.hasPrefix(ServiceEnvironment.staging.origin + "/api/"),
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              path.range(of: #"^/api/[a-zA-Z0-9-]+(?:/[a-zA-Z0-9-]+)*$"#, options: .regularExpression) != nil,
+              !path.hasPrefix("/api/internal/"),
+              ![Resource.check.path, Resource.deletion.path, Resource.leave.path].contains(path),
+              request.value(forHTTPHeaderField: "Origin") == ServiceEnvironment.staging.origin
+        else { throw Failure.blocked }
+        var api = request
+        api.setValue(nil, forHTTPHeaderField: "Authorization")
+        api.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+        api.setValue("1", forHTTPHeaderField: "X-TWO-Beta")
+        let reply = try await transport.execute(api)
+        // A proxy challenge is not an expired TWO session. Keep the cookie for a retry.
+        if reply.basic { throw Failure.unavailable }
+        if (300..<400).contains(reply.status) || reply.location != nil {
+            // The media API returns a signed ticket in Location. HTTPS never follows
+            // redirects. Client.media validates the ticket and builds a new GET.
+            guard reply.status == 302, api.httpMethod == "GET", let location = reply.location,
+                  api.value(forHTTPHeaderField: "Cookie") != nil,
+                  Client.isMediaPath(path), Self.isSignedDownload(location)
+            else { throw Failure.blocked }
+        }
+        return reply
+    }
+
+    private static func isSignedDownload(_ address: String) -> Bool {
+        guard let url = try? Client.storageURL(address, environment: .staging),
+              url.path.hasPrefix("/two-test-integration/"),
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        else { return false }
+        let signatures = query.filter { $0.name == "X-Amz-Signature" }
+        return signatures.count == 1 && validSignature(signatures.first?.value)
+            && query.contains { $0.name == "X-Amz-Algorithm" && $0.value == "AWS4-HMAC-SHA256" }
+    }
+
+    private static func validSignature(_ value: String?) -> Bool {
+        value?.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
+    }
+
+    // S3 receives only a signed request for a test object, never API headers.
+    func file(_ request: URLRequest, fields: [String: String]) async throws -> Reply {
+        guard let url = request.url else { throw Failure.blocked }
+        _ = try Client.storageURL(url.absoluteString, environment: .staging)
+        var file = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                              timeoutInterval: request.timeoutInterval)
+        switch request.httpMethod {
+        case "GET":
+            guard fields.isEmpty, Self.isSignedDownload(url.absoluteString) else { throw Failure.blocked }
+        case "POST":
+            guard ["/two-test-integration", "/two-test-integration/"].contains(url.path), url.query == nil,
+                  fields["bucket"] == "two-test-integration",
+                  fields["X-Amz-Algorithm"] == "AWS4-HMAC-SHA256",
+                  Self.validSignature(fields["X-Amz-Signature"]),
+                  fields["Policy"]?.isEmpty == false, fields["key"]?.isEmpty == false,
+                  let type = request.value(forHTTPHeaderField: "Content-Type"),
+                  type.hasPrefix("multipart/form-data; boundary="), let body = request.httpBody
+            else { throw Failure.blocked }
+            file.httpMethod = "POST"
+            file.setValue(type, forHTTPHeaderField: "Content-Type")
+            file.httpBody = body
+        default: throw Failure.blocked
+        }
+        let reply = try await transport.execute(file)
+        guard !(300..<400).contains(reply.status) else { throw Failure.blocked }
+        return reply
     }
 }
 #endif
@@ -350,13 +417,22 @@ actor Client {
         return request
     }
 
-    func send(_ request: URLRequest, retry: Bool) async throws -> Reply {
+    func send(_ request: URLRequest, retry: Bool, fileFields: [String: String]? = nil) async throws -> Reply {
         let started = epoch
         for attempt in 0...1 {
             try Task.checkCancellation()
             guard epoch == started else { throw CancellationError() }
             do {
+                #if TWO_STAGING || SWIFT_PACKAGE
+                let reply: Reply
+                if let fileFields, let beta = transport as? BetaTransport {
+                    reply = try await beta.file(request, fields: fileFields)
+                } else {
+                    reply = try await transport.execute(request)
+                }
+                #else
                 let reply = try await transport.execute(request)
+                #endif
                 try Task.checkCancellation()
                 guard epoch == started else { throw CancellationError() }
                 if !retry || attempt > 0 || ![502, 503, 504].contains(reply.status) { return reply }
@@ -438,6 +514,25 @@ actor Client {
         }
         return reply
     }
+
+    #if TWO_STAGING || SWIFT_PACKAGE
+    func registerBeta(email: String, password: String, displayName: String) async throws {
+        guard environment == .staging, transport is BetaTransport else { throw Failure.blocked }
+        // The server intentionally returns one neutral response for new and existing
+        // addresses. Do not query account existence, store a session or send an invite.
+        let body = Registration(email: email, password: password,
+                                displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                next: "/setup")
+        do {
+            let response = try await write(.register, body: body, as: Acknowledged.self)
+            guard response.success == true else { throw Failure.invalid }
+        } catch Failure.conflict {
+            throw Failure.input("Все места в тестировании заняты. Если у вас уже есть аккаунт, войдите с паролем.")
+        } catch Failure.http(503) {
+            throw Failure.input("Регистрация временно недоступна. Попробуйте позже.")
+        }
+    }
+    #endif
 
     func get<T: Decodable>(_ resource: Resource, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
         try await decode(raw(resource.path, query: query), as: T.self)

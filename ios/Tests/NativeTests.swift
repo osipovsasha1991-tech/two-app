@@ -1356,7 +1356,7 @@ final class StagingTests: XCTestCase {
     }
 
     func testStageLaunchFailsClosedOnPartialOrIncorrectEnvironment() throws {
-        guard case .device = StageLaunch.start(["LANG": "ru"]) else { return XCTFail("Expected device setup") }
+        guard case .device = StageLaunch.start(["LANG": "ru"]) else { return XCTFail("Expected beta launch") }
         var values = metadata()
         values["TWO_STAGE_SLOT"] = "B"
         guard case .configured(let launch) = StageLaunch.start(values) else { return XCTFail("Valid Xcode metadata") }
@@ -1370,28 +1370,25 @@ final class StagingTests: XCTestCase {
         guard case .blocked = StageLaunch.start(values) else { return XCTFail("Wrong origin") }
     }
 
-    func testDeviceAdmissionRequiresApprovalAndSeparateScopes() throws {
-        let run = UUID().uuidString.lowercased()
-        let approval = "approved-isolated-db-bucket-mail:" + run
-        for invalid in ["", run, "unknown:" + run, approval + " ", approval + ":B", "approved-isolated-db-bucket-mail:abc"] {
-            XCTAssertThrowsError(try StageLaunch.device(approval: invalid, slot: "A", confirmed: true))
-        }
-        XCTAssertThrowsError(try StageLaunch.device(approval: approval, slot: "A", confirmed: false))
-        for slot in ["", "C", "A.B", "a"] {
-            XCTAssertThrowsError(try StageLaunch.device(approval: approval, slot: slot, confirmed: true))
-        }
-        let first = try StageLaunch.device(approval: approval, slot: "A", confirmed: true)
-        let second = try StageLaunch.device(approval: approval, slot: "B", confirmed: true)
-        XCTAssertEqual(first.permit.run, UUID(uuidString: run))
-        XCTAssertEqual(first.permit.backend, StageLaunch.release)
-        XCTAssertEqual(first.permit.pwa, first.permit.backend)
+    func testBetaAndExplicitXcodeScopesAreIsolated() throws {
+        var values = metadata()
+        values["TWO_STAGE_SLOT"] = "A"
+        guard case .configured(let first) = StageLaunch.start(values) else { return XCTFail() }
+        values["TWO_STAGE_SLOT"] = "B"
+        guard case .configured(let second) = StageLaunch.start(values) else { return XCTFail() }
         XCTAssertEqual(first.scope, "." + first.permit.run.uuidString + ".A")
         XCTAssertNotEqual(first.scope, second.scope)
+        XCTAssertFalse([first.scope, second.scope, ".unconfigured", ""].contains(StageLaunch.betaScope))
+        for slot in ["", "C", "A.B", "a"] {
+            values["TWO_STAGE_SLOT"] = slot
+            guard case .blocked = StageLaunch.start(values) else { return XCTFail() }
+        }
     }
 
-    @MainActor func testDeviceAdmissionUsesOnlyTheStagingGate() async throws {
-        let approval = try XCTUnwrap(metadata()["TWO_STAGE_APPROVAL"])
-        let launch = try StageLaunch.device(approval: approval, slot: "A", confirmed: true)
+    @MainActor func testExplicitXcodeLaunchUsesOnlyTheStagingGate() async throws {
+        var values = metadata()
+        values["TWO_STAGE_SLOT"] = "A"
+        guard case .configured(let launch) = StageLaunch.start(values) else { return XCTFail() }
         let driver = GateRecorder()
         let gate = StageTransport(permit: launch.permit, transport: driver)
         let client = Client(environment: .staging, transport: gate, vault: MemoryVault())
@@ -1795,4 +1792,192 @@ final class DecodeTests: XCTestCase {
         XCTAssertEqual(thumbnail.height,405)
     }
     #endif
+}
+
+private actor BetaRecorder: Transport {
+    private(set) var requests = [URLRequest]()
+    private var replies: [Reply]
+    init(_ replies: [Reply]) { self.replies = replies }
+    func cancel() {}
+    func execute(_ request: URLRequest) throws -> Reply {
+        requests.append(request)
+        guard !replies.isEmpty else { throw Failure.invalid }
+        return replies.removeFirst()
+    }
+}
+
+final class BetaLaunchTests: XCTestCase {
+    private let origin = ServiceEnvironment.staging.origin
+    private let cookie = String(repeating: "d", count: 64)
+    private let invitation = String(repeating: "e", count: 64)
+    private let bucket = "https://s3.twcstorage.ru/two-test-integration/"
+    private var signed: String {
+        bucket + "photos/sample?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=" + String(repeating: "a", count: 64)
+    }
+
+    @MainActor func testColdLaunchRegistrationBrowserReturnAndLogin() async throws {
+        guard case .device = StageLaunch.start([:]) else { return XCTFail() }
+        let ack = Data(#"{"success":true}"#.utf8)
+        let driver = BetaRecorder([
+            Reply(status: 202, data: ack),
+            Reply(status: 200, data: ack,
+                  cookie: "two_session=" + cookie + "; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax"),
+            Reply(status: 200, data: Data(#"{"user":{"id":"a","email":"a@example.invalid"}}"#.utf8)),
+            Reply(status: 200, data: Data(#"{"couple":null,"members":[]}"#.utf8))
+        ])
+        let vault = MemoryVault()
+        let client = Client(environment: .staging, transport: BetaTransport(transport: driver), vault: vault)
+        let store = Store(repository: Repository(client: client, cache: OfflineCache()))
+        store.receive(.join(invitation))
+        await store.restore()
+        XCTAssertEqual(store.access, .signedOut)
+        let cold = await driver.requests
+        XCTAssertTrue(cold.isEmpty)
+        try await client.registerBeta(email: "a@example.invalid", password: "example", displayName: " A ")
+        await store.background()
+        await store.restore()
+        XCTAssertEqual(store.access, .signedOut)
+        let afterMail = await driver.requests
+        XCTAssertEqual(afterMail.map { $0.url?.path }, ["/api/auth/register"])
+        XCTAssertNil(afterMail.first?.url?.query)
+        let payload = try JSONDecoder().decode(Fields.self, from: XCTUnwrap(afterMail.first?.httpBody))
+        XCTAssertEqual(payload["displayName"], "A")
+        XCTAssertEqual(payload["next"], "/setup")
+        try await store.signIn(email: "a@example.invalid", password: "example")
+        XCTAssertEqual(store.pendingInvite, invitation)
+        XCTAssertEqual(store.access, .setup)
+        let calls = await driver.requests
+        XCTAssertEqual(calls.map { $0.url?.path }, ["/api/auth/register", "/api/auth/login", "/api/auth/me", "/api/couples/mine"])
+        XCTAssertEqual(calls.map(\.httpMethod), ["POST", "POST", "GET", "GET"])
+        XCTAssertEqual(calls.map { $0.value(forHTTPHeaderField: "Cookie") },
+                       [nil, nil, "two_session=" + cookie, "two_session=" + cookie])
+        for call in calls {
+            XCTAssertEqual(call.value(forHTTPHeaderField: "X-TWO-Beta"), "1")
+            XCTAssertNil(call.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertEqual(call.value(forHTTPHeaderField: "Origin"), origin)
+        }
+    }
+
+    @MainActor func testBetaMailAndUnverifiedLoginDoNotCreateASession() async throws {
+        let ack = Data(#"{"success":true}"#.utf8)
+        let driver = BetaRecorder([
+            Reply(status: 409, data: Data()),
+            Reply(status: 503, data: Data()),
+            Reply(status: 403, data: Data(#"{"emailVerificationRequired":true}"#.utf8)),
+            Reply(status: 200, data: ack),
+            Reply(status: 200, data: ack)
+        ])
+        let vault = MemoryVault()
+        let client = Client(environment: .staging, transport: BetaTransport(transport: driver), vault: vault)
+        let store = Store(repository: Repository(client: client, cache: OfflineCache()))
+        await store.restore()
+        for hint in ["места", "временно"] {
+            do {
+                try await client.registerBeta(email: "a@example.invalid", password: "example", displayName: "A")
+                XCTFail()
+            } catch Failure.input(let message) { XCTAssertTrue(message.contains(hint)) }
+        }
+        do { try await store.signIn(email: "a@example.invalid", password: "example"); XCTFail() }
+        catch Failure.verification {}
+        for resource in [Resource.resend, .forgot] {
+            _ = try await client.write(resource, body: ["email": "a@example.invalid", "next": "/setup"], as: Acknowledged.self)
+        }
+        let session = await vault.read()
+        let calls = await driver.requests
+        XCTAssertNil(session)
+        XCTAssertEqual(store.access, .signedOut)
+        XCTAssertEqual(calls.map { $0.url?.path }, ["/api/auth/register", "/api/auth/register", "/api/auth/login",
+                                                   "/api/auth/resend-verification", "/api/auth/forgot-password"])
+        XCTAssertTrue(calls.allSatisfy {
+            $0.httpMethod == "POST" && $0.value(forHTTPHeaderField: "X-TWO-Beta") == "1"
+                && $0.value(forHTTPHeaderField: "Cookie") == nil && $0.value(forHTTPHeaderField: "Authorization") == nil
+        })
+    }
+
+    func testBetaDoesNotExposeCredentialsOrAcceptRedirects() async throws {
+        let driver = BetaRecorder([
+            Reply(status: 200, data: Data()),
+            Reply(status: 302, data: Data(), location: origin + "/api/auth/login"),
+            Reply(status: 307, data: Data(), location: signed),
+            Reply(status: 401, data: Data(), basic: true)
+        ])
+        let beta = BetaTransport(transport: driver)
+        var api = try Client.request(origin: .staging, path: Resource.login.path, query: [:],
+                                     method: .post, body: Data(), type: nil, credentials: nil)
+        api.setValue("fixture", forHTTPHeaderField: "Authorization")
+        api.setValue("fixture", forHTTPHeaderField: "Proxy-Authorization")
+        api.setValue("0", forHTTPHeaderField: "X-TWO-Beta")
+        _ = try await beta.execute(api)
+        for _ in 0..<2 {
+            do { _ = try await beta.execute(api); XCTFail() } catch Failure.blocked {}
+        }
+        do { _ = try await beta.execute(api); XCTFail() } catch Failure.unavailable {}
+        for address in ["https://only-two.ru/api/auth/login", "https://stage.only-two.ru:443/api/auth/login",
+                        "http://stage.only-two.ru/api/auth/login", "https://a@stage.only-two.ru/api/auth/login",
+                        origin + "/api/%2e%2e/internal", origin + "/api/auth/login#x", origin + "/space",
+                        origin + "/api/auth/check-email", origin + "/api/internal/test",
+                        origin + "/api/couples/leave", origin + "/api/auth/delete-account", signed] {
+            var bad = api
+            bad.url = try XCTUnwrap(URL(string: address))
+            do { _ = try await beta.execute(bad); XCTFail() } catch Failure.blocked {}
+        }
+        api.setValue(ServiceEnvironment.production.origin, forHTTPHeaderField: "Origin")
+        do { _ = try await beta.execute(api); XCTFail() } catch Failure.blocked {}
+        let calls = await driver.requests
+        XCTAssertEqual(calls.count, 4)
+        for call in calls {
+            XCTAssertEqual(call.url?.host, "stage.only-two.ru")
+            XCTAssertNil(call.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(call.value(forHTTPHeaderField: "Proxy-Authorization"))
+            XCTAssertEqual(call.value(forHTTPHeaderField: "X-TWO-Beta"), "1")
+        }
+    }
+
+    func testBetaFilesOnlyUseSignedTestBucketWithoutAPIHeaders() async throws {
+        let driver = BetaRecorder([
+            Reply(status: 302, data: Data(), location: signed),
+            Reply(status: 200, data: Data([1]), type: "image/png"),
+            Reply(status: 204, data: Data()),
+            Reply(status: 302, data: Data(), location: signed)
+        ])
+        let beta = BetaTransport(transport: driver)
+        let vault = MemoryVault()
+        await vault.write(Credentials(value: cookie, expires: Date().addingTimeInterval(3600)))
+        let client = Client(environment: .staging, transport: beta, vault: vault)
+        _ = try await client.media("/api/profile/avatar")
+        for bad in [bucket + "photos/unsigned", signed.replacingOccurrences(of: "two-test-integration", with: "other")] {
+            let request = URLRequest(url: try XCTUnwrap(URL(string: bad)))
+            do { _ = try await beta.file(request, fields: [:]); XCTFail() } catch Failure.blocked {}
+        }
+        var upload = URLRequest(url: try XCTUnwrap(URL(string: bucket)))
+        upload.httpMethod = "POST"
+        upload.httpBody = Data([1])
+        upload.setValue("multipart/form-data; boundary=example", forHTTPHeaderField: "Content-Type")
+        upload.setValue("fixture", forHTTPHeaderField: "Authorization")
+        upload.setValue("fixture", forHTTPHeaderField: "Cookie")
+        upload.setValue("1", forHTTPHeaderField: "X-TWO-Beta")
+        let fields = ["X-Amz-Algorithm": "AWS4-HMAC-SHA256", "X-Amz-Signature": String(repeating: "f", count: 64),
+                      "bucket": "two-test-integration", "Policy": "example", "key": "photos/sample"]
+        do { _ = try await beta.file(upload, fields: [:]); XCTFail() } catch Failure.blocked {}
+        _ = try await beta.file(upload, fields: fields)
+        do { _ = try await beta.file(upload, fields: fields); XCTFail() } catch Failure.blocked {}
+        let calls = await driver.requests
+        XCTAssertEqual(calls.map(\.httpMethod), ["GET", "GET", "POST", "POST"])
+        for request in calls.dropFirst() {
+            XCTAssertEqual(request.url?.host, "s3.twcstorage.ru")
+            for name in ["Origin", "Authorization", "Cookie", "X-TWO-Beta", "X-Two-Time-Zone", "X-Two-Account"] {
+                XCTAssertNil(request.value(forHTTPHeaderField: name))
+            }
+        }
+    }
+
+    func testBetaInvitationAcceptsOnlyPartnerCodeOrStageLink() throws {
+        XCTAssertEqual(try Incoming.betaInvitation(" abcdef123456 "), ["code": "ABCDEF123456"])
+        XCTAssertEqual(try Incoming.betaInvitation(origin + "/join/" + invitation), ["token": .s(invitation)])
+        for bad in ["", "ABCDEF12345Z", invitation, ServiceEnvironment.production.origin + "/join/" + invitation,
+                    origin + "/join/" + invitation + "?x=y", origin + "/auth/verify-email?token=" + invitation,
+                    "two-staging://space?token=" + invitation] {
+            XCTAssertThrowsError(try Incoming.betaInvitation(bad))
+        }
+    }
 }

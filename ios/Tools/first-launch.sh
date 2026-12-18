@@ -44,7 +44,7 @@ settings=(-project TWO.xcodeproj -scheme TWO-Staging -configuration Staging
           -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData"
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=
           ONLY_ACTIVE_ARCH=YES)
-echo "Building TWO Stage and the admission screen test for $model on $runtime"
+echo "Building TWO Stage and the sign-in and registration test for $model on $runtime"
 xcodebuild -quiet "${settings[@]}" build-for-testing
 bundle=ru.only-two.app.staging
 app="$work/DerivedData/Build/Products/Staging-iphonesimulator/TWO.app"
@@ -59,7 +59,7 @@ xcrun simctl bootstatus "$device" -b >/dev/null
 # On a newly created phone the system AX daemon can miss the XCTest runner's
 # initial handshake. Only repeat an aborted handshake, never a started test.
 for attempt in 1 2; do
-  result="$work/Admission-$attempt.xcresult"
+  result="$work/Auth-$attempt.xcresult"
   log="$work/test-$attempt.log"
   if env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
       DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \

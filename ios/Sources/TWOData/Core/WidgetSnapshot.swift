@@ -41,7 +41,9 @@ struct WidgetSnapshot: Codable, Sendable {
 
     #if os(iOS)
     private static var file: URL? {
-        #if TWO_STAGING || DEBUG
+        #if TWO_STAGING
+        let name = "native-beta-v2-dates.json"
+        #elseif DEBUG
         let name = "native-stage-dates.json"
         #else
         let name = "native-two-dates.json"

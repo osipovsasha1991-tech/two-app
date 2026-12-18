@@ -72,6 +72,7 @@ jobs:
 
       - &check-tools
         name: Check Xcode, Swift and simulator SDK
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
@@ -415,7 +416,7 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && inputs.suite == 'quick') ||
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     concurrency:
-      group: two-staging-launch-${{ github.ref }}-${{ inputs.intel }}-${{ inputs.macos15 }}
+      group: two-staging-beta-launch-${{ github.ref }}-${{ inputs.intel }}-${{ inputs.macos15 }}
       cancel-in-progress: false
     runs-on: *runner
     timeout-minutes: 60
@@ -430,7 +431,7 @@ jobs:
       - *select-iphone
       - name: Verify test count and screenshot export rules
         run: python3 Tools/test_first_launch.py
-      - name: Check the real Staging admission form on two launches without credentials
+      - name: Check Staging sign-in and registration on two launches without credentials
         timeout-minutes: 48
         run: |
           set -euo pipefail
@@ -441,7 +442,8 @@ jobs:
         with:
           name: TWO-staging-launch-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ios/results/staging/staging-gate.png
+            ios/results/staging/staging-login.png
+            ios/results/staging/staging-register.png
             ios/results/staging/staging-repeat.png
             ios/results/staging/staging-launch.txt
           if-no-files-found: error
