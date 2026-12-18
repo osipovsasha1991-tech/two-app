@@ -1,5 +1,7 @@
 """One reviewed TWO Stage 1.0.0 (2) upload on a disposable GitHub-hosted Intel Mac.
 
+The TestFlight scheme connects to only-two.ru using the existing beta identities.
+
 The standard export is eligible for external testing. It is not restricted by Apple
 to internal testing. This tool cannot submit a review or assign testers. The owner
 must separately check automatic distribution, approve Beta App Review and invite
@@ -18,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "ede80e70f6ff591ce1081c58ed02343160e9efbb"
+SOURCE = "c7cee02d006e554769c49c4b31f3ec80126bcb79"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
@@ -83,11 +85,19 @@ def check_profile(identifier, signed, profile, team, leaf, now):
         }.intersection(rights))
 
 
-def check_bundle(identifier, info, signed, profile, team, leaf, now):
+def check_info(identifier, info):
+    """Apply the same product policy to the archive and each freshly extracted signed bundle."""
     check(info.get("CFBundleIdentifier") == identifier and info.get("CFBundleVersion") == "2"
           and info.get("CFBundleShortVersionString") == "1.0.0")
-    if identifier == WIDGET:
+    if identifier == APP:
+        check(info.get("TWOServiceHost") == "only-two.ru" and info.get("CFBundleDisplayName") == "TWO Stage")
+    else:
+        check(identifier == WIDGET)
         check(info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension")
+
+
+def check_bundle(identifier, info, signed, profile, team, leaf, now):
+    check_info(identifier, info)
     check_profile(identifier, signed, profile, team, leaf, now)
 
 
@@ -140,16 +150,51 @@ def audit_ipa(ipa, work, team, fingerprint):
 
 
 def build_ipa(src, ios, work, selectors):
+    """Use the pinned export policy and manual profiles with the dedicated TestFlight target settings."""
     check(selectors["TWO_APP_PROFILE"].casefold() != selectors["TWO_WIDGET_PROFILE"].casefold())
-    build, options = src["build"], src["export_options"]
-    expected = dict(options(selectors), testFlightInternalTestingOnly=False)
+    for directory in ("TWO/Resources", "Widgets"):
+        rights = plistlib.loads((ios / directory / "Staging.entitlements").read_bytes())
+        check(rights == {"com.apple.security.application-groups": ["group." + APP]})
+    expected = dict(src["export_options"](selectors), testFlightInternalTestingOnly=False)
     check(expected["method"] == "app-store-connect" and expected["destination"] == "export"
           and expected["signingStyle"] == "manual" and expected["manageAppVersionAndBuildNumber"] is False
           and expected["uploadSymbols"] is False)
-    build.__globals__["export_options"] = lambda v: dict(options(v), testFlightInternalTestingOnly=False)
-    ipa = build(ios, work, selectors)
-    actual = plistlib.loads((work / "ExportOptions.plist").read_bytes())
+
+    # Keep the two verified profile names and identity out of command arguments.
+    config = work / "Signing.xcconfig"
+    config.write_text(
+        "CODE_SIGN_STYLE = Manual\n"
+        f"DEVELOPMENT_TEAM = {selectors['TWO_TEAM_ID']}\n"
+        f"CODE_SIGN_IDENTITY = {selectors['TWO_DISTRIBUTION_SHA1']}\n"
+        f"TWO_APP_PROFILE = {selectors['TWO_APP_PROFILE']}\n"
+        f"TWO_WIDGET_PROFILE = {selectors['TWO_WIDGET_PROFILE']}\n",
+        encoding="ascii",
+    )
+    archive = work / "TWO-TestFlight.xcarchive"
+    options = work / "ExportOptions.plist"
+    output = work / "Export"
+
+    def xcodebuild(*args):
+        env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME") if key in os.environ}
+        env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR=str(work) + "/")
+        subprocess.run(["/usr/bin/xcodebuild", *args], cwd=work, env=env, check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    xcodebuild("archive", "-project", ios / "TWO.xcodeproj", "-scheme", "TWO-TestFlight",
+               "-configuration", "TestFlight", "-destination", "generic/platform=iOS",
+               "-disableAutomaticPackageResolution", "-skipPackageUpdates",
+               "-derivedDataPath", work / "DerivedData", "-archivePath", archive, "-xcconfig", config)
+    app = archive / "Products/Applications/TWO.app"
+    for bundle, identifier in ((app, APP), (app / "PlugIns/TwoWidgets.appex", WIDGET)):
+        check_info(identifier, plistlib.loads((bundle / "Info.plist").read_bytes()))
+        check((bundle / "embedded.mobileprovision").is_file())
+
+    options.write_bytes(plistlib.dumps(expected))
+    xcodebuild("-exportArchive", "-archivePath", archive, "-exportOptionsPlist", options,
+               "-exportPath", output)
+    actual = plistlib.loads(options.read_bytes())
     check(actual == expected and actual["testFlightInternalTestingOnly"] is False)
+    ipa, = output.glob("*.ipa")
     return ipa
 
 

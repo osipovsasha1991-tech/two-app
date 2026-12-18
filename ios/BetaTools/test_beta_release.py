@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "beta-release.py"))["main"].__globals__
 APP, WIDGET = G["APP"], G["WIDGET"]
-TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "ede80e70f6ff591ce1081c58ed02343160e9efbb"
+TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "c7cee02d006e554769c49c4b31f3ec80126bcb79"
 FINGERPRINT = hashlib.sha1(LEAF).hexdigest()
 PRINCIPAL = "osipovsasha1991-tech"
 VALUES = dict.fromkeys(G["REQUIRED"], "synthetic-placeholder")
@@ -127,12 +127,18 @@ class BetaTests(unittest.TestCase):
 
     def archive(self, args):
         config = (self.work / "Signing.xcconfig").read_text()
+        self.assertIn("CODE_SIGN_STYLE = Manual\n", config)
+        self.assertIn("DEVELOPMENT_TEAM = " + TEAM + "\n", config)
         self.assertIn("CODE_SIGN_IDENTITY = " + FINGERPRINT.upper(), config)
         self.assertIn("TWO_APP_PROFILE = TWO App\n", config)
         self.assertIn("TWO_WIDGET_PROFILE = TWO Widget\n", config)
         self.assertEqual(len(list(self.home.rglob("*.mobileprovision"))), 2)
-        self.assertIn("TWO-Staging", args)
-        self.assertIn("Staging", args)
+        for flag, value in (("-scheme", "TWO-TestFlight"), ("-configuration", "TestFlight"),
+                            ("-destination", "generic/platform=iOS")):
+            self.assertEqual(args.count(flag), 1)
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertIn("-disableAutomaticPackageResolution", args)
+        self.assertIn("-skipPackageUpdates", args)
         self.assertNotIn("-allowProvisioningUpdates", args)
         app = args[args.index("-archivePath") + 1] / "Products/Applications/TWO.app"
         self.bundles = [(app, APP), (app / "PlugIns/TwoWidgets.appex", WIDGET)]
@@ -142,6 +148,9 @@ class BetaTests(unittest.TestCase):
                     "CFBundleExecutable": bundle.stem}
             if identifier == WIDGET:
                 info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
+            else:
+                info["TWOServiceHost"] = "stage.only-two.ru" if self.failure == "archive host" else "only-two.ru"
+                info["CFBundleDisplayName"] = "TWO Stage"
             (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
             (bundle / bundle.stem).write_bytes(struct.pack("<4I", 0xFEEDFACF, 0x0100000C, 0, 2))
             (bundle / "embedded.mobileprovision").write_bytes(self.blobs[identifier])
@@ -153,7 +162,11 @@ class BetaTests(unittest.TestCase):
         self.assertEqual((opts["method"], opts["destination"]), ("app-store-connect", "export"))
         self.assertEqual(opts["provisioningProfiles"], {APP: "TWO App", WIDGET: "TWO Widget"})
         self.assertEqual(opts["signingCertificate"], FINGERPRINT.upper())
+        self.assertEqual(opts["teamID"], TEAM)
+        self.assertEqual(opts["signingStyle"], "manual")
         self.assertIs(opts["manageAppVersionAndBuildNumber"], False)
+        self.assertIs(opts["uploadSymbols"], False)
+        self.assertNotIn("-allowProvisioningUpdates", args)
         if self.failure == "options":
             path.write_bytes(plistlib.dumps(dict(opts, testFlightInternalTestingOnly=True)))
         directory = args[args.index("-exportPath") + 1]
@@ -165,6 +178,13 @@ class BetaTests(unittest.TestCase):
                     info["CFBundleVersion"] = "1"
                 if self.failure == "widget type" and identifier == WIDGET:
                     info["NSExtension"] = {}
+                if self.failure == "IPA host" and identifier == APP:
+                    if self.ipa_host is None:
+                        del info["TWOServiceHost"]
+                    else:
+                        info["TWOServiceHost"] = self.ipa_host
+                if self.failure == "IPA name" and identifier == APP:
+                    info["CFBundleDisplayName"] = "TWO"
                 base = "Payload/" + bundle.relative_to(self.bundles[0][0].parent).as_posix()
                 archive.writestr(base + "/Info.plist", plistlib.dumps(info))
                 archive.writestr(base + "/" + bundle.stem, (bundle / bundle.stem).read_bytes())
@@ -261,11 +281,47 @@ class BetaTests(unittest.TestCase):
         self.assertEqual(self.events.count("keychain"), self.events.count("removed"))
 
     def test_one_upload_after_independent_audit_and_cleanup(self):
+        self.assertEqual((APP, WIDGET), ("ru.only-two.app.staging", "ru.only-two.app.staging.widgets"))
         self.simulate()
         self.assertEqual(self.events.count("smime"), 2)
         self.assertEqual(self.events.count("verify-cert"), 2)
         self.assertEqual(self.events.count("cms"), 4)
         self.assertEqual(self.events[-6:], ["deep", "removed", "altool", "--validate-app", "altool", "--upload-app"])
+
+    def test_archive_must_use_live_host_before_export(self):
+        self.simulate("archive host")
+        self.assertIn("archive", self.events)
+        self.assertNotIn("-exportArchive", self.events)
+        self.assertNotIn("altool", self.events)
+
+    def test_exported_app_must_retain_exact_live_host_and_name(self):
+        for value in (None, "", "stage.only-two.ru", "only-two.ru.", "only-two.ru.example",
+                      "https://only-two.ru", "only-two.ru:443", "$(TWO_SERVICE_HOST)", ["only-two.ru"]):
+            with self.subTest(value=value):
+                self.events.clear()
+                self.work = Path(tempfile.mkdtemp(dir=self.tmp))
+                self.ipa_host = value
+                self.simulate("IPA host")
+                self.assertIn("-exportArchive", self.events)
+                self.assertIn("verify-cert", self.events)
+                self.assertNotIn("altool", self.events)
+        self.events.clear()
+        self.work = Path(tempfile.mkdtemp(dir=self.tmp))
+        self.simulate("IPA name")
+        self.assertIn("verify-cert", self.events)
+        self.assertNotIn("altool", self.events)
+
+    def test_both_targets_retain_only_the_beta_app_group(self):
+        for directory in ("TWO/Resources", "Widgets"):
+            with self.subTest(directory=directory):
+                self.events.clear()
+                path = self.root / "ios" / directory / "Staging.entitlements"
+                original = path.read_bytes()
+                path.write_bytes(plistlib.dumps({"com.apple.security.application-groups": ["group.ru.only-two.app"]}))
+                self.simulate("app group")
+                self.assertNotIn("archive", self.events)
+                self.assertNotIn("altool", self.events)
+                path.write_bytes(original)
 
     def test_failures_stop_without_retry(self):
         for failure in ("source", "dirty", "pin", "options", APP, WIDGET, "widget type", "embedded", "signer",
