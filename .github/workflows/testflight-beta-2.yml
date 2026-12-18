@@ -10,8 +10,8 @@ concurrency:
   group: two-ios-owner-testflight
   cancel-in-progress: false
 env:
-  APPROVED_SOURCE: d5315bdc2eeed209ef731e6c43f8ccdf900a4753
-  TOOLS: 87bd84e9e0d0064564b27ab8fe167b7a65c67218
+  APPROVED_SOURCE: 9e5f5df3e89902e4d534d8e682cec32fd5d86c99
+  TOOLS: ed6269abe7f9920a51d7937afc62ae48e5d38b55
 jobs:
   beta:
     if: >-
@@ -31,7 +31,8 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
           base="repos/$GITHUB_REPOSITORY"
           gh api "$base/git/ref/heads/codex/two-ios-1-0" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha'
-          gh api "$base/actions/runs/50387949057" | jq -e --arg sha "$TOOLS" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/ios-beta-preflight.yml"'
+          gh api "$base/actions/runs/50395396075" | jq -e --arg sha "$APPROVED_SOURCE" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/guest-check.yml"'
+          gh api "$base/actions/runs/50396339990" | jq -e --arg sha "$TOOLS" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/ios-beta-preflight.yml"'
           gh api "$base/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --arg owner "$GITHUB_REPOSITORY_OWNER" 'length == 1 and .[0].state == "approved" and .[0].user.login == $owner and .[0].environments[0].id == 31319197260'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -54,7 +55,7 @@ jobs:
           set -euo pipefail
           test "$OWNER_TOOLS_TREE" = 15d9a155570ab5e58c9b19e257eb402315c5435b
           test "$(git -C checked-tools rev-parse HEAD:ios/OwnerTools)" = "$OWNER_TOOLS_TREE"
-          test "$(git -C checked-tools rev-parse HEAD:ios/BetaTools)" = 7c64da0dc2cbe31847afcf79f9b050cd5f08911a
+          test "$(git -C checked-tools rev-parse HEAD:ios/BetaTools)" = 62cca3f4bbd9d9a0cfaad730e513b7e497830e6c
           sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
           xcodebuild -version
           test "$(git -C source rev-parse HEAD)" = "$APPROVED_SOURCE"
