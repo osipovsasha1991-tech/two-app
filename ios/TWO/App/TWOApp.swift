@@ -4,44 +4,83 @@ import StoreKit
 
 @MainActor private struct GuestEntry: View {
     @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var phase
     @State private var problem: String?
     @State private var working = false
+    @State private var canRefresh = false
 
     var body: some View {
-        Group {
+        VStack {
             if let problem {
-                RetryView(message: problem) { await enter() }
-                    .accessibilityIdentifier("guest.retry")
+                ContentUnavailableView {
+                    Label("Гостевой вход", systemImage: "person.crop.circle")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    VStack(spacing: 16) {
+                        Button("Повторить") { Task { await enter() } }
+                            .buttonStyle(ForestButton()).accessibilityIdentifier("guest.retry")
+                        if canRefresh {
+                            Button("Подтвердить через App Store") { Task { await enter(refresh: true) } }
+                            Text("Apple может запросить подтверждение учётной записи. Пароль TWO не нужен.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: 310)
+                }
             } else {
                 ProgressView("Открываем TWO…")
             }
-        }.task { await enter() }
+        }
+        .task { if phase == .active { await enter() } }
+        .onChange(of: phase) { _, phase in
+            if phase == .active && problem == nil && !working { Task { await enter() } }
+        }
     }
 
-    private func enter() async {
-        guard !working else { return }
+    private func enter(refresh: Bool = false) async {
+        guard !working, store.access == .signedOut else { return }
         working = true
         defer { working = false }
         problem = nil
+        canRefresh = false
         #if targetEnvironment(simulator)
         problem = "Для гостевого входа установите TWO через TestFlight на iPhone."
         #else
+        var stage = "Apple"
         do {
-            let result = try await AppTransaction.shared
+            let result: VerificationResult<AppTransaction>
+            if refresh {
+                result = try await AppTransaction.refresh()
+            } else {
+                result = try await guestReceipt { try await AppTransaction.shared }
+            }
             guard case .verified(let transaction) = result, transaction.environment == .sandbox,
-                  transaction.bundleID == "ru.only-two.app.staging",
-                  let device = AppStore.deviceVerificationID else { throw Failure.blocked }
+                  transaction.bundleID == "ru.only-two.app.staging" else { throw Failure.blocked }
+            stage = "Device"
+            guard let device = AppStore.deviceVerificationID else { throw Failure.blocked }
+            stage = "Keychain"
             let key = try await GuestIdentity.shared.load()
             try Task.checkCancellation()
+            stage = "TWO"
             try await store.openGuest(transaction: result.jwsRepresentation,
                                       device: device.uuidString.lowercased(), key: key)
         } catch {
             if Task.isCancelled { return }
-            switch error as? Failure {
-            case .blocked, .missing:
-                problem = "Не удалось подтвердить тестовый доступ. Проверьте обновления TWO в TestFlight."
-            case .rateLimit, .offline: problem = Failure.message(error)
-            default: problem = "Не удалось открыть гостевой профиль. Повторите попытку."
+            canRefresh = stage == "Apple" || (stage == "TWO" && error as? Failure == .blocked)
+            if stage == "Apple" {
+                problem = "App Store не подтвердил установку. Повторите попытку или обновите подтверждение через App Store. (Apple \((error as NSError).code))"
+            } else if stage == "Device" {
+                problem = "Apple пока не подтвердила этот iPhone. Откройте TestFlight и вернитесь в TWO. (Device)"
+            } else if stage == "Keychain" || error as? Failure == .locked {
+                problem = "Не удалось открыть хранилище iPhone. Разблокируйте устройство и повторите попытку. (Keychain)"
+            } else {
+                switch error as? Failure {
+                case .blocked: problem = "TWO не удалось проверить установку из TestFlight. (TWO 403)"
+                case .http(let code): problem = "Сервер TWO не открыл гостевой профиль. (TWO \(code))"
+                case .invalid: problem = "Не удалось прочитать ответ сервера. (TWO Response)"
+                case .missing: problem = "Гостевой вход сейчас недоступен. (TWO 404)"
+                default: problem = Failure.message(error) + " (TWO)"
+                }
             }
         }
         #endif

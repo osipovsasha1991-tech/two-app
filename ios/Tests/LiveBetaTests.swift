@@ -24,7 +24,8 @@ private actor GuestTransport: Transport {
 }
 
 final class LiveBetaTests: XCTestCase {
-    func testVehicleReminderKeepsItsCalendarDestination() throws {
+)
+edit("Tests/LiveBetaTests.swift","    func testVehicleReminder",KeepsItsCalendarDestination() throws {
         let data = Data(#"{"id":"notice","kind":"event","title":"ТО","body":"Скоро","target_date":"2027-01-03","vehicle_event_id":"auto-vehicle-1-service-2027-01-03"}"#.utf8)
         let note = try JSONDecoder().decode(Notice.self,from:data)
         XCTAssertEqual(note.route,SpaceRoute(tab:.calendar,eventDate:"2027-01-03",eventID:"auto-vehicle-1-service-2027-01-03"))

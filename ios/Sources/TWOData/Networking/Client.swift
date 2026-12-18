@@ -3,7 +3,21 @@ import Foundation
 import FoundationNetworking
 #endif
 
-enum Failure: Error, Equatable, LocalizedError {
+#if TWO_GUEST || SWIFT_PACKAGE
+// Retry only a silent StoreKit read. Never automatically prompt for an Apple ID.
+@MainActor func guestReceipt<T: Sendable>(delay: UInt64 = 900_000_000,
+                                          load: @MainActor () async throws -> T) async throws -> T {
+    do { return try await load() }
+    catch is CancellationError { throw CancellationError() }
+    catch {
+        try Task.checkCancellation()
+        try await Task.sleep(nanoseconds: delay)
+        return try await load()
+    }
+}
+#endif
+
+enum Failure: Erro, Equatable, LocalizedError {
     case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
     case http(Int), input(String), uncertain, stageAccess
 
