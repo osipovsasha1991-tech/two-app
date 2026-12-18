@@ -13,8 +13,8 @@ struct TWOApp: App {
         WindowGroup {
             // Hold incoming links in memory until Root restores the current session.
             Group {
-                #if TWO_STAGING
-                StagingWindow(store: store) { content }
+                #if TWO_STAGING || TWO_LIVE_BETA
+                BetaWindow(store: store) { content }
                 #else
                 content
                 #endif
@@ -39,7 +39,7 @@ struct TWOApp: App {
             .environment(\.colorScheme, .light)
             .foregroundStyle(Ink.text)
             .privacySensitive()
-            #if !TWO_STAGING
+            #if !TWO_STAGING && !TWO_LIVE_BETA
             .overlay {
                 if scenePhase != .active {
                     ZStack {
@@ -92,16 +92,19 @@ struct TWOApp: App {
     }
 }
 
-#if TWO_STAGING
+#if TWO_STAGING || TWO_LIVE_BETA
 // Use the window's phase for the privacy cover. The App-level aggregate
 // can still be inactive on the first frame of a cold launch.
-private struct StagingWindow<Content: View>: View {
+private struct BetaWindow<Content: View>: View {
     @Environment(\.scenePhase) private var phase
     let store: Store
     let content: () -> Content
 
     var body: some View {
         Group {
+            #if TWO_LIVE_BETA
+            content()
+            #else
             switch Platform.initialStage {
             case .device: content()
             case .blocked:
@@ -113,6 +116,7 @@ private struct StagingWindow<Content: View>: View {
                 if store.stageApproved { content() }
                 else { StageEntry().environment(store) }
             }
+            #endif
         }
         .allowsHitTesting(phase == .active)
         .accessibilityHidden(phase != .active)
@@ -126,6 +130,9 @@ private struct StagingWindow<Content: View>: View {
     }
 }
 
+#endif
+
+#if TWO_STAGING
 // Operator-only path for an explicitly configured Xcode scheme.
 private struct StageEntry: View {
     @Environment(Store.self) private var store

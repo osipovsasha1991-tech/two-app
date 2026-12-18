@@ -2,8 +2,9 @@
 # Use the selected iPhone only as a model/runtime reference. Never clone its data.
 set -euo pipefail
 umask 077
-if [[ $# != 2 || -z "$2" ]]; then
-  echo "Usage: bash Tools/first-launch.sh IPHONE_SIMULATOR_UDID OUTPUT_DIRECTORY" >&2
+configuration=${3:-Staging}
+if [[ $# -lt 2 || $# -gt 3 || -z "${2:-}" || ! "$configuration" =~ ^(Staging|TestFlight)$ ]]; then
+  echo "Usage: bash Tools/first-launch.sh IPHONE_SIMULATOR_UDID OUTPUT_DIRECTORY [Staging|TestFlight]" >&2
   exit 2
 fi
 mkdir -p "$2"
@@ -42,16 +43,19 @@ device=$created
 # Reuse this exact build for the test. Only the simulator's active architecture is needed.
 # Let Xcode apply the simulator's ad-hoc signature so Security.framework can
 # query an empty Keychain. No team, distribution identity or profile is used.
-settings=(-project TWO.xcodeproj -scheme TWO-Staging -configuration Staging
+settings=(-project TWO.xcodeproj -scheme "TWO-$configuration" -configuration "$configuration"
           -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData"
           CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           ONLY_ACTIVE_ARCH=YES)
 echo "Building TWO Stage and the sign-in and registration test for $model on $runtime"
 xcodebuild -quiet "${settings[@]}" build-for-testing
 bundle=ru.only-two.app.staging
-app="$work/DerivedData/Build/Products/Staging-iphonesimulator/TWO.app"
+app="$work/DerivedData/Build/Products/${configuration}-iphonesimulator/TWO.app"
 widget="$app/PlugIns/TwoWidgets.appex"
 [[ -x "$app/TWO" && -x "$widget/TwoWidgets" ]]
+if [[ "$configuration" == TestFlight ]]; then
+  [[ "$(plutil -extract TWOServiceHost raw -o - "$app/Info.plist")" == only-two.ru ]]
+fi
 codesign --verify "$app"
 codesign --verify "$widget"
 [[ ! -e "$app/embedded.mobileprovision" && ! -e "$widget/embedded.mobileprovision" ]]

@@ -4,7 +4,12 @@ import XCTest
 final class StagingIdentityTests: XCTestCase {
     func testWidgetStorageAndKindsAreIsolated() {
         let stage = ServiceEnvironment.staging.widgetIdentity
+        #if TWO_LIVE_BETA
+        XCTAssertEqual(ServiceEnvironment.production.widgetIdentity, stage)
+        let production = WidgetIdentity.standard
+        #else
         let production = ServiceEnvironment.production.widgetIdentity
+        #endif
         XCTAssertEqual(ServiceEnvironment.current.widgetIdentity, WidgetIdentity.current)
         XCTAssertEqual(ServiceEnvironment.mock.widgetIdentity, production)
         XCTAssertEqual(stage.appGroup, "group.ru.only-two.app.staging")
@@ -27,7 +32,14 @@ final class StagingIdentityTests: XCTestCase {
             let route = Incoming.space(SpaceRoute(tab: calendar ? .calendar : .home))
             XCTAssertEqual(Incoming.parse(stage, environment: .staging), route)
             XCTAssertNil(Incoming.parse(standard, environment: .staging))
-            for environment in [ServiceEnvironment.production, .mock] {
+            #if TWO_LIVE_BETA
+            XCTAssertEqual(Incoming.parse(stage, environment: .production), route)
+            XCTAssertNil(Incoming.parse(standard, environment: .production))
+            let standardEnvironments = [ServiceEnvironment.mock]
+            #else
+            let standardEnvironments = [ServiceEnvironment.production, .mock]
+            #endif
+            for environment in standardEnvironments {
                 XCTAssertEqual(Incoming.parse(standard, environment: environment), route)
                 XCTAssertNil(Incoming.parse(stage, environment: environment))
             }

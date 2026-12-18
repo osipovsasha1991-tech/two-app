@@ -6,7 +6,7 @@ enum ServiceEnvironment: String, Sendable {
     static var current: Self {
         #if TWO_STAGING
         return .staging
-        #elseif TWO_PRODUCTION
+        #elseif TWO_PRODUCTION || TWO_LIVE_BETA
         return .production
         #else
         return .mock
@@ -22,7 +22,13 @@ enum ServiceEnvironment: String, Sendable {
     }
 
     var origin: String { "https://" + host }
-    var widgetIdentity: WidgetIdentity { self == .staging ? .staging : .standard }
+    var widgetIdentity: WidgetIdentity {
+        #if TWO_LIVE_BETA
+        // The TestFlight app keeps its existing app group and URL scheme.
+        if self == .production { return .staging }
+        #endif
+        return self == .staging ? .staging : .standard
+    }
 }
 
 enum SectionID: String, CaseIterable, Codable, Hashable {
@@ -129,16 +135,17 @@ struct SpaceRoute: Equatable {
 enum Incoming: Equatable {
     case space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
 
-    #if TWO_STAGING || SWIFT_PACKAGE
+    #if TWO_STAGING || TWO_LIVE_BETA || SWIFT_PACKAGE
     // No Associated Domains entitlement is required. Users can paste the original
-    // stage invitation in Setup after verifying their address in the browser.
-    static func betaInvitation(_ input: String) throws -> Fields {
+    // invitation in Setup after verifying their address in the browser.
+    static func betaInvitation(_ input: String, environment: ServiceEnvironment = .staging) throws -> Fields {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.utf8.count == 12, value.range(of: "^[0-9A-Fa-f]{12}$", options: .regularExpression) != nil {
             return ["code": .s(value.uppercased())]
         }
-        if case .join(let key)? = stageAccountLink(value),
-           value == ServiceEnvironment.staging.origin + "/join/" + key, key.utf8.count == 64 {
+        if environment != .mock, value.utf8.count <= 1024, let url = URL(string: value),
+           case .join(let key)? = parse(url, environment: environment),
+           value == environment.origin + "/join/" + key, key.utf8.count == 64 {
             return ["token": .s(key)]
         }
         throw Failure.input("Проверьте код или ссылку из приглашения партнёра.")

@@ -237,6 +237,7 @@ struct PairScreen: View {
                 }
             }
             NavigationLink(value: Destination.dates) { Row(icon: "calendar", title: "Дата начала отношений").card() }
+            #if !TWO_LIVE_BETA
             if store.environment != .staging || store.stageApproved {
                 Kicker("Управление доступом")
                 VStack(alignment: .leading, spacing: 8) {
@@ -246,6 +247,7 @@ struct PairScreen: View {
                         .frame(minHeight: 44).foregroundStyle(Ink.danger).disabled(store.offline)
                 }.card()
             }
+            #endif
         }
         .onAppear { name = store.membership.couple?.name ?? "" }
         .navigationTitle("Пространство")

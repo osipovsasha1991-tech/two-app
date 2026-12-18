@@ -5,7 +5,7 @@ enum WidgetIdentity: String, Sendable {
     case standard = "ru.only-two.app"
     case staging = "ru.only-two.app.staging"
 
-    #if TWO_STAGING
+    #if TWO_STAGING || TWO_LIVE_BETA
     static let current: Self = .staging
     #else
     static let current: Self = .standard
@@ -41,7 +41,9 @@ struct WidgetSnapshot: Codable, Sendable {
 
     #if os(iOS)
     private static var file: URL? {
-        #if TWO_STAGING
+        #if TWO_LIVE_BETA
+        let name = "native-live-beta-v2-dates.json"
+        #elseif TWO_STAGING
         let name = "native-beta-v2-dates.json"
         #elseif DEBUG
         let name = "native-stage-dates.json"

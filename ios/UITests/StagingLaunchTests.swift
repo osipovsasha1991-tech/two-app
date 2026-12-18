@@ -1,7 +1,7 @@
-#if TWO_STAGING && targetEnvironment(simulator)
+#if (TWO_STAGING || TWO_LIVE_BETA) && targetEnvironment(simulator)
 import XCTest
 
-// Run the actual Staging app on a fresh simulator. Navigation between the two
+// Run the selected beta app on a fresh simulator. Navigation between the two
 // forms is local. Never type credentials or submit a form to the server.
 final class StagingLaunchTests: XCTestCase {
     @MainActor func testFirstLaunchTwice() {
@@ -65,6 +65,12 @@ final class StagingLaunchTests: XCTestCase {
         }
         XCTAssertTrue(email.isHittable, "\(phase): email field is covered")
         XCTAssertTrue(email.isEnabled)
+        #if TWO_LIVE_BETA
+        let notice = registering
+            ? "Аккаунт общий с only-two.ru. Подтвердите адрес в браузере и вернитесь сюда, чтобы войти."
+            : "Войдите с аккаунтом only-two.ru. Изменения будут видны и в веб-версии."
+        XCTAssertTrue(app.staticTexts[notice].waitForExistence(timeout: 10), "Missing shared account notice")
+        #endif
         if registering {
             let name = app.textFields["auth.name"]
             XCTAssertTrue(name.exists && name.isEnabled, "\(phase): missing registration name field")

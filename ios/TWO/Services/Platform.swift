@@ -30,6 +30,11 @@ enum Platform {
     #else
     static func makeStore() -> Store {
         let environment = ServiceEnvironment.current
+        #if TWO_LIVE_BETA
+        precondition(environment == .production && environment.host == "only-two.ru" &&
+                     environment.widgetIdentity == .staging &&
+                     (Bundle.main.object(forInfoDictionaryKey: "TWOServiceHost") as? String) == environment.host)
+        #endif
         #if TWO_MOCK
         let args = ProcessInfo.processInfo.arguments
         let large = args.contains("--memory-session")
@@ -273,7 +278,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     // Installed only when an authenticated APNs registration and revocation API exists.
     var registerDevice: ((Data) async throws -> Void)?
     func requestPush() async throws {
-        #if TWO_STAGING
+        #if TWO_STAGING || TWO_LIVE_BETA
         throw Failure.unavailable
         #else
         guard registerDevice != nil else { throw Failure.unavailable }

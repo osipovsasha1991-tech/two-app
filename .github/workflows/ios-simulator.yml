@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: Mock UI tests, plus offline Staging launch and unsigned archive in quick
+        description: Mock UI tests, plus offline TestFlight launch and unsigned archive in quick
         type: choice
         options: [quick, diagnostic, full]
         default: quick
@@ -110,6 +110,8 @@ jobs:
             2>&1 | tee -a "$OUT/resolve.log"
           swift test 2>&1 | tee "$OUT/unit.log"
           if [[ "$SLOT" == pro-max ]]; then
+            swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests 2>&1 | tee "$OUT/live.log"
+            grep -q 'Executed 3 tests, with 0 failures' "$OUT/live.log"
             # Compile the standalone tool, but never activate its network modes in CI.
             bash Tools/stage-check.sh --plan 2>&1 | tee "$OUT/acceptance-dry.log"
           fi
@@ -155,7 +157,7 @@ jobs:
               print("Available iOS 17 phones:", len(optional))
           PY
 
-      - name: Validate an unsigned Staging archive for generic iOS
+      - name: Validate an unsigned TestFlight archive for generic iOS
         if: ${{ env.SUITE == 'quick' && matrix.device == 'pro-max' }}
         timeout-minutes: 30
         run: |
@@ -168,13 +170,14 @@ jobs:
           echo "Source $GITHUB_SHA · ${ImageOS:-macos} ${ImageVersion:-unknown} · $(xcodebuild -version | sed -n '1p') · iOS $(cat "$OUT/device-sdk.txt")" >> "$GITHUB_STEP_SUMMARY"
           work=$(mktemp -d "$RUNNER_TEMP/two-staging.XXXXXXXX")
           trap 'rm -rf "$work"' EXIT
-          archive="$work/TWO-Staging.xcarchive"
-          xcodebuild -quiet -project "$PROJECT" -scheme TWO-Staging -configuration Staging \
+          archive="$work/TWO-TestFlight.xcarchive"
+          xcodebuild -quiet -project "$PROJECT" -scheme TWO-TestFlight -configuration TestFlight \
             -destination 'generic/platform=iOS' -derivedDataPath "$work/DerivedData" \
             -archivePath "$archive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
           python3 Tools/verify-staging-archive.py "$archive"
-          echo "Unsigned Staging archive and embedded widget verified." >> "$GITHUB_STEP_SUMMARY"
+          test "$(plutil -extract TWOServiceHost raw -o - "$archive/Products/Applications/TWO.app/Info.plist")" = only-two.ru
+          echo "Unsigned TestFlight archive and embedded widget verified." >> "$GITHUB_STEP_SUMMARY"
 
       # The quick suite boots after building to avoid resource contention on Intel.
       - name: Begin simulator startup while Xcode builds
@@ -433,11 +436,11 @@ jobs:
       - *select-iphone
       - name: Verify test count and screenshot export rules
         run: python3 Tools/test_first_launch.py
-      - name: Check Staging sign-in and registration on two launches without credentials
+      - name: Check TestFlight sign-in and registration on two launches without credentials
         timeout-minutes: 48
         run: |
           set -euo pipefail
-          bash Tools/first-launch.sh "$UDID" "$OUT/staging"
+          bash Tools/first-launch.sh "$UDID" "$OUT/staging" TestFlight
           cat "$OUT/staging/staging-launch.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Save verified offline first launch evidence
         uses: actions/upload-artifact@v7.0.2

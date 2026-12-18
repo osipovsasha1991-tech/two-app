@@ -19,7 +19,7 @@ enum NativeTrace {
     static func record(_ event: Event, tab: SectionID? = nil, depth: Int = -1,
                        revision: Int = -1, count: Int = -1) {
         #if canImport(OSLog)
-        #if TWO_PRODUCTION
+        #if TWO_PRODUCTION || TWO_LIVE_BETA
         return
         #else
         let section = tab?.rawValue ?? "none"
