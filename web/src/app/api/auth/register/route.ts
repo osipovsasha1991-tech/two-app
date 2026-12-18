@@ -76,7 +76,9 @@ export async function POST(request: Request) {
     registrationStage = "database_connect";
     client = await db.connect();
     registrationStage = "transaction_begin_context";
-    await client.query("BEGIN");
+    // The seat count must see the latest commit after waiting on the advisory lock.
+    if (beta) await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    else await client.query("BEGIN");
     transactionOpen = true;
 
     if (beta && !await hasBetaSeat(client, process.env)) {

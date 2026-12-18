@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   admittedBetaUser, BETA_LIMIT, betaMail, betaMailbox, betaRequest, betaRouteAllowed,
-  betaSmtp, betaTokenInput, hasBetaSeat, isBetaEnabled, isReviewer, reserveBetaEmail,
+  betaSmtp, betaTransportOptions, betaTokenInput, hasBetaSeat, isBetaEnabled, isReviewer, reserveBetaEmail,
 } from "../src/lib/staging-beta-core.mjs";
 import { assertStagingSmtpConfig } from "../src/lib/staging-config-core.mjs";
 import { createMailSender } from "../src/lib/staging-mail-core.mjs";
@@ -268,4 +268,18 @@ test("beta messages are single-recipient plain text with a purpose-bound fragmen
     assert.throws(() => betaMail(stage, email, purpose, token + "&reset=" + token));
   }
   for (const purpose of ["session", "invite", "verify#reset"]) assert.throws(() => betaMail(stage, email, purpose, token));
+});
+
+test("operator SMTP check and delivery share the same verified TLS transport", () => {
+  const options = betaTransportOptions({ ...stage, STAGING_BETA_SMTP_HOST: "smtp.timeweb.ru" });
+  assert.equal(options.host, "smtp.timeweb.ru");
+  assert.equal(options.port, 465);
+  assert.equal(options.secure, true);
+  assert.equal(options.tls.rejectUnauthorized, true);
+  assert.equal(options.tls.minVersion, "TLSv1.2");
+  assert.equal(options.disableFileAccess && options.disableUrlAccess, true);
+  assert.equal(options.auth.user, stage.STAGING_BETA_SMTP_USER);
+  assert.equal(options.auth.pass, stage.STAGING_BETA_SMTP_PASSWORD);
+  assert.equal(betaTransportOptions({ ...stage, STAGING_BETA_ENABLED: "0" }), null);
+  assert.equal(betaTransportOptions({ ...stage, STAGING_BETA_SMTP_HOST: stage.STAGING_SMTP_HOST }), null);
 });

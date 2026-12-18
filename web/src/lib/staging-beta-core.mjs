@@ -103,6 +103,19 @@ export function betaSmtp(env) {
   return { host, user, pass, sender };
 }
 
+// Shared by the real delivery path and the operator's verify-only command.
+export function betaTransportOptions(env) {
+  const config = betaSmtp(env);
+  if (!config) return null;
+  return {
+    host: config.host, port: 465, secure: true,
+    auth: { user: config.user, pass: config.pass },
+    tls: { rejectUnauthorized: true, minVersion: /** @type {const} */ ("TLSv1.2") },
+    connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 15000,
+    disableFileAccess: true, disableUrlAccess: true,
+  };
+}
+
 // Shared across registration, resend and recovery, including clients with no
 // trusted IP header. consumeRateLimit hashes its key in PostgreSQL.
 export async function reserveBetaEmail(consume, email) {

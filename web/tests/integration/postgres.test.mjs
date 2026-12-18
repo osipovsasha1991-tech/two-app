@@ -1,3 +1,4 @@
+import { hasBetaSeat } from "../../src/lib/staging-beta-core.mjs";
 import { exerciseLocalCleanup } from "./local-cleanup.mjs";
 import { inspect } from "../../scripts/messenger-preflight.mjs";
 import assert from "node:assert/strict";
@@ -105,6 +106,46 @@ async function joinUsingInvite(pool, userId, inviteHash) {
     if (rolledBack && error?.code === "23514" && error?.message === "A TWO space can have at most two members") return false;
     throw error;
   } finally { client.release(destroy); }
+}
+
+// Two real PostgreSQL transactions compete for the last beta place. Keep
+// fixtures in a fresh schema on the local disposable target, never in public.
+async function exerciseBetaCapacity(pool, runtimePool, role) {
+  const name = "beta_test_" + randomBytes(10).toString("hex");
+  const env = {
+    TWO_DEPLOYMENT_ENV: "staging", APP_URL: "https://stage.only-two.ru", DB_NAME: "two_stage",
+    STAGING_BETA_ENABLED: "1", STAGING_SMTP_ALLOWED_RECIPIENTS: '["apple@example.invalid"]',
+  };
+  await pool.query(`CREATE SCHEMA ${name}`);
+  try {
+    await pool.query(`CREATE TABLE ${name}.users (email text NOT NULL UNIQUE)`);
+    await pool.query(`GRANT USAGE ON SCHEMA ${name} TO ${role}`);
+    await pool.query(`GRANT SELECT, INSERT ON ${name}.users TO ${role}`);
+    await pool.query(`INSERT INTO ${name}.users VALUES ('apple@example.invalid')`);
+    await pool.query(`INSERT INTO ${name}.users SELECT n || '@two.invalid' FROM generate_series(1,19) AS n`);
+    async function apply(email) {
+      const client = await runtimePool.connect();
+      let done = false;
+      try {
+        await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        await client.query(`SET LOCAL search_path TO ${name}, pg_catalog`);
+        await client.query("SET LOCAL lock_timeout = '10s'");
+        const allowed = await hasBetaSeat(client, env);
+        if (allowed) await client.query("INSERT INTO users (email) VALUES ($1)", [email]);
+        await client.query(allowed ? "COMMIT" : "ROLLBACK");
+        done = true;
+        return allowed;
+      } finally { client.release(!done); }
+    }
+    const results = await Promise.allSettled([apply("a@two.invalid"), apply("b@two.invalid")]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    assert.equal(results.filter(result => result.value).length, 1);
+    assert.equal(await apply("c@two.invalid"), false);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM ${name}.users`)).rows[0].n, 21);
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS ${name}.users`);
+    await pool.query(`DROP SCHEMA ${name}`);
+  }
 }
 
 test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, and outbox", {
@@ -288,6 +329,10 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     assert.equal(runtimeIdentity.rows[0]?.can_assume_migrator, false, "runtime role must not assume the migration role");
     assert.equal(runtimeIdentity.rows[0]?.can_read_migration_journal, false, "runtime role must not read the migration ledger");
     assert.equal(runtimeIdentity.rows[0]?.owns_tables, false, "runtime role must not own application tables");
+
+    if (target.host === "postgres" && target.database === "two_local_test") {
+      await exerciseBetaCapacity(pool, runtimePool, runtimeRole);
+    }
 
     for (const id of fixtureUsers) await pool.query("INSERT INTO users (id, email, password_hash, email_verified_at) VALUES ($1, $2, 'integration-only', NOW())", [id, `${id}@integration.invalid`]);
     fixtureUsersCreated = true;
