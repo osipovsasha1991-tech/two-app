@@ -60,6 +60,8 @@ codesign --verify "$widget"
 
 echo "Booting fresh simulator for two independent launches"
 xcrun simctl bootstatus "$device" -b >/dev/null
+# Wait for SpringBoard to answer a UI query before starting the XCTest runner.
+xcrun simctl ui "$device" appearance >/dev/null
 # Keep operator settings and SIMCTL_CHILD_* out of both the runner and the app.
 # On a newly created phone the system AX daemon can miss the XCTest runner's
 # initial handshake. Only repeat an aborted handshake, never a started test.

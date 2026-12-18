@@ -59,6 +59,17 @@ class FirstLaunch(unittest.TestCase):
                     "error: -[TWOUITests.StagingLaunchTests testFirstLaunchTwice]\n" + handshake):
             self.assertFalse(check(log))
 
+    def test_xctfuture_accessibility_boot_timeout(self):
+        check = runpy.run_path(str(SCRIPT))["ax_startup_failure"]
+        error = ('[Default] Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture '
+                 'Code=1000 "Timed out while loading Accessibility." UserInfo={...}')
+        self.assertTrue(check("Starting runner\n" + error + "\nTesting failed"))
+        for log in (error.replace("1000", "1001"), error.replace("Accessibility", "app"),
+                    error.replace("Code=1000 ", "Code=1000\n"),
+                    error + "\nTWO_STAGE Cold launching", "Test case 'First' started\n" + error,
+                    "XCTAssertEqual failed\n" + error, error + "\nExecuted 1 test"):
+            self.assertFalse(check(log))
+
     def test_only_named_pngs(self):
         self.out.mkdir()
         (self.out / "staging-gate.png").write_bytes(PNG)

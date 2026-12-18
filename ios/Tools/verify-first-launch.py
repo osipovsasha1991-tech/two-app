@@ -14,12 +14,19 @@ LABEL = re.compile(r"(?<![a-zA-Z0-9])TWOStage(LoginCold|Register|LoginRepeat)(?!
 
 
 def ax_startup_failure(log):
-    return (
-        "Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 " in log
-        and "Timed out waiting for AX loaded notification" in log
-        and not any(marker in log for marker in (
-            "Test Case ", "Test case ", "TWO_STAGE ", "error: -[", "Executed 1 test", "XCTAssert"
-        ))
+    if any(marker in log for marker in (
+        "Test Case ", "Test case ", "TWO_STAGE ", "error: -[", "Executed 1 test", "XCTAssert"
+    )):
+        return False
+    # Xcode can report the same pre-test handshake timeout from either layer.
+    # Keep the error domain, code and reason together on a single runner line.
+    errors = (
+        'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification',
+        'com.apple.dt.XCTest.XCTFuture Code=1000 "Timed out while loading Accessibility."',
+    )
+    return any(
+        "Failed to initialize for UI testing: Error Domain=" + error in line
+        for line in log.splitlines() for error in errors
     )
 
 
