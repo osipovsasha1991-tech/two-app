@@ -1,0 +1,90 @@
+name: TWO Stage private beta signing checks
+on:
+  push:
+    branches: [codex/two-ios-1-0]
+    paths: ['.github/workflows/ios-beta-preflight.yml', 'ios/BetaTools/**']
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'osipovsasha1991-tech/two-app' &&
+      github.ref == 'refs/heads/codex/two-ios-1-0' && github.run_attempt == 1 &&
+      github.actor == github.repository_owner &&
+      startsWith(github.event.head_commit.message, '[ios-beta-preflight] ')
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - name: Fetch only the signing tests and tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: |
+            ios/OwnerTools
+            ios/BetaTools
+            ios/Tools
+          persist-credentials: false
+      - name: Run private beta and IPA audit tests without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:ios/OwnerTools)" = 15d9a155570ab5e58c9b19e257eb402315c5435b
+          test "$(git rev-parse HEAD:ios/BetaTools)" = a1da0d32ae00fc73509c3af83769c79ffebd9446
+          python3 -IB ios/BetaTools/test_beta_release.py
+          cd ios/OwnerTools
+          python3 -IB test_signed.py
+          python3 -IB test_owner_release.py
+      - name: Check Xcode beta export and uploader availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          version="$(xcodebuild -version)"
+          echo "$version"
+          [[ "$version" = "Xcode 26.6"$'\n'* ]]
+          test -x /usr/local/opt/openssl@3/bin/openssl
+          xcrun --find altool
+          xcodebuild -help 2>&1 | grep 'testFlightInternalTestingOnly'
+      - name: Import a synthetic PKCS12 with the same options used on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/two-synthetic.XXXXXXXX")"
+          tools="$PWD/ios/OwnerTools"
+          cd "$work"
+          cleanup() {
+            if [[ -f test.keychain-db ]]; then
+              security delete-keychain "$work/test.keychain-db" || true
+            fi
+            rm -f fixture.key fixture.cer fixture.p12 test.keychain-db
+            cd "$RUNNER_TEMP"
+            rmdir "$work" || true
+          }
+          trap cleanup EXIT
+          tool="$(brew --prefix openssl@3)/bin/openssl"
+          "$tool" version
+          pass="$("$tool" rand -hex 24)"
+          security create-keychain -p "$pass" "$work/test.keychain-db"
+          security unlock-keychain -p "$pass" "$work/test.keychain-db"
+          # This self-signed one-day test identity never leaves the runner.
+          "$tool" req -new -x509 -sha256 -newkey rsa:2048 -days 1 -nodes \
+            -keyout fixture.key -out fixture.cer -subj '/CN=TWO Local Compatibility Test' 2>/dev/null
+          "$tool" pkcs12 -export -in fixture.cer -inkey fixture.key -iter 100000 \
+            -out fixture.p12 -passout stdin <<<"$pass"
+          rm -f fixture.key fixture.cer
+          FIXTURE_PASSWORD="$pass" python3 -IB - "$tools" <<'PYTHON'
+          import base64, os, runpy, sys
+          from pathlib import Path
+          lib = runpy.run_path(str(Path(sys.argv[1]) / "owner-release.py"))
+          work = Path.cwd()
+          fixture = work / "fixture.p12"
+          settings = {"IOS_DIST_P12_BASE64": base64.b64encode(fixture.read_bytes()),
+                      "IOS_DIST_P12_PASSWORD": os.environ.pop("FIXTURE_PASSWORD")}
+          fixture.unlink()
+          lib["import_identity"](work, settings, work / "test.keychain-db")
+          assert not any((work / name).exists() for name in ("source.p12", "wrapped.pem", "for-import.p12"))
+          print("Keychain import and transfer cleanup OK")
+          PYTHON
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$work/test.keychain-db" >/dev/null
+          security find-certificate -c 'TWO Local Compatibility Test' "$work/test.keychain-db" >/dev/null
