@@ -35,10 +35,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel }}-${{ inputs.macos15 }}
-  cancel-in-progress: false
-
 jobs:
   simulator:
     if: >-
@@ -52,6 +48,9 @@ jobs:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
+    concurrency:
+      group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel }}-${{ inputs.macos15 }}-${{ matrix.device }}
+      cancel-in-progress: false
     # Independent hosts preserve the original UI and job budgets.
     timeout-minutes: ${{ inputs.intel && 240 || 160 }}
     defaults: &ios-defaults
@@ -174,8 +173,9 @@ jobs:
           python3 Tools/verify-staging-archive.py "$archive"
           echo "Unsigned Staging archive and embedded widget verified." >> "$GITHUB_STEP_SUMMARY"
 
+      # The quick suite boots after building to avoid resource contention on Intel.
       - name: Begin simulator startup while Xcode builds
-        if: ${{ !cancelled() && env.UDID != '' }}
+        if: ${{ !cancelled() && env.UDID != '' && env.SUITE != 'quick' }}
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -188,6 +188,7 @@ jobs:
           set -euo pipefail
           # Collect independent compiler diagnostics in a single failed build when supported.
           options=(-showBuildTimingSummary)
+          if [[ "$SUITE" == quick ]]; then options+=(ONLY_ACTIVE_ARCH=YES); fi
           xcodebuild -help > "$RUNNER_TEMP/xcodebuild-help.log" 2>&1
           if grep -Fq -- "-continueBuildingAfterErrors" "$RUNNER_TEMP/xcodebuild-help.log"; then
             options+=(-continueBuildingAfterErrors)
@@ -206,7 +207,7 @@ jobs:
       - name: Wait for SpringBoard, install and launch the Mock app twice
         id: launch
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
@@ -410,6 +411,9 @@ jobs:
       github.ref == 'refs/heads/codex/two-ios-1-0' &&
       ((github.event_name == 'workflow_dispatch' && inputs.suite == 'quick') ||
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
+    concurrency:
+      group: two-staging-launch-${{ github.ref }}-${{ inputs.intel }}-${{ inputs.macos15 }}
+      cancel-in-progress: false
     runs-on: *runner
     timeout-minutes: 60
     defaults: *ios-defaults

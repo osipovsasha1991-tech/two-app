@@ -5,9 +5,6 @@ struct TWOApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = Platform.makeStore()
-    #if TWO_STAGING
-    @State private var stageStart = Platform.initialStage
-    #endif
     @State private var navigator = Navigator()
     @State private var suspendTask: Task<Void, Never>?
     @State private var connection = Connectivity()
@@ -18,16 +15,7 @@ struct TWOApp: App {
             // Only Root presents destinations after admission and session restoration.
             Group {
                 #if TWO_STAGING
-                if store.stageApproved { content }
-                else {
-                    stageAccess
-                        .preferredColorScheme(.light)
-                        .tint(Ink.leaf)
-                        .privacySensitive()
-                        .overlay {
-                            if scenePhase != .active { Ink.paper.ignoresSafeArea() }
-                        }
-                }
+                StagingWindow(store: $store) { content }
                 #else
                 content
                 #endif
@@ -42,29 +30,6 @@ struct TWOApp: App {
             }
         }
     }
-
-    #if TWO_STAGING
-    @ViewBuilder private var stageAccess: some View {
-        switch stageStart {
-        case .blocked:
-            ContentUnavailableView("Параметры стенда не прошли проверку",
-                systemImage: "lock.fill",
-                description: Text("Проверьте параметры TWO_STAGE в схеме запуска. Подключение заблокировано."))
-        case .device:
-            DeviceAdmission { launch in
-                let scoped = Platform.makeStageStore(launch)
-                // A cold URL may have arrived before we knew the run and slot.
-                scoped.pendingInvite = store.pendingInvite
-                scoped.pendingLink = store.pendingLink
-                scoped.pendingSpace = store.pendingSpace
-                store = scoped
-                stageStart = .configured(launch)
-            }
-        case .configured:
-            StageEntry().environment(store)
-        }
-    }
-    #endif
 
     private var content: some View {
         Root()
@@ -127,6 +92,60 @@ struct TWOApp: App {
 }
 
 #if TWO_STAGING
+// Read the phase in this window's view hierarchy. The App-level aggregate
+// can be inactive when the first window is constructed. Keep the form mounted
+// behind the privacy cover so activation never requires another store update.
+private struct StagingWindow<Authorized: View>: View {
+    @Environment(\.scenePhase) private var phase
+    @Binding var store: Store
+    @State private var stageStart = Platform.initialStage
+    let authorized: () -> Authorized
+
+    var body: some View {
+        let active = phase == .active
+        if store.stageApproved {
+            authorized()
+        } else {
+            ZStack {
+                stageAccess
+                    .privacySensitive()
+                    .allowsHitTesting(active)
+                    .accessibilityHidden(!active)
+                if !active {
+                    Ink.paper.ignoresSafeArea()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Экран защищён")
+                        .accessibilityIdentifier("stage.privacy.cover")
+                }
+            }
+            .preferredColorScheme(.light)
+            .tint(Ink.leaf)
+        }
+    }
+
+    @ViewBuilder private var stageAccess: some View {
+        switch stageStart {
+        case .blocked:
+            ContentUnavailableView("Параметры стенда не прошли проверку",
+                systemImage: "lock.fill",
+                description: Text("Проверьте параметры TWO_STAGE в схеме запуска. Подключение заблокировано."))
+                .accessibilityIdentifier("stage.setup.blocked")
+        case .device:
+            DeviceAdmission { launch in
+                let scoped = Platform.makeStageStore(launch)
+                // A cold URL may have arrived before we knew the run and slot.
+                scoped.pendingInvite = store.pendingInvite
+                scoped.pendingLink = store.pendingLink
+                scoped.pendingSpace = store.pendingSpace
+                store = scoped
+                stageStart = .configured(launch)
+            }
+        case .configured:
+            StageEntry().environment(store)
+        }
+    }
+}
+
 // This screen is absent from Mock and Production. An operator must explicitly
 // confirm the exact isolated release. No network request is made on this screen.
 private struct DeviceAdmission: View {
@@ -137,27 +156,32 @@ private struct DeviceAdmission: View {
     @State private var invalid = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(verbatim: "stage.only-two.ru").font(.headline)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Ink.gap) {
+                Text("TWO Stage").editorial(.largeTitle).foregroundStyle(Ink.leaf)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: ServiceEnvironment.staging.host).font(.headline)
+                        .accessibilityIdentifier("stage.setup.host")
                     Text("Тестовая версия для двух участников. Используйте только тестовые данные.")
                     Picker("Участник", selection: $slot) {
                         Text("Выберите").tag("")
                         Text("Участник A").tag("A")
                         Text("Участник B").tag("B")
-                    }.pickerStyle(.menu)
-                    SecureField("Код допуска прогона", text: $approval)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .accessibilityIdentifier("stage.setup.run")
-                } footer: {
+                    }.pickerStyle(.segmented)
+                    FieldLabel(title: "Код допуска прогона") {
+                        SecureField("Вставьте код", text: $approval)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .accessibilityIdentifier("stage.setup.run")
+                    }
                     Text("Вставьте значение TWO_STAGE_APPROVAL. При повторном запуске используйте тот же код и того же участника.")
-                }
-                Section("Проверка стенда") {
+                        .font(.footnote).foregroundStyle(Ink.detail)
+                }.card()
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Backend и PWA").font(.headline)
                     Text(verbatim: StageLaunch.release).font(.footnote.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Я сверил версию, изоляцию базы, хранилища и почты. Внешние push отключены.", isOn: $confirmed)
-                }
+                }.card()
                 if invalid { Text("Проверьте код допуска и выбранного участника.").foregroundStyle(.red) }
                 Button("Перейти к проверке доступа") {
                     do {
@@ -166,11 +190,14 @@ private struct DeviceAdmission: View {
                         configure(launch)
                     } catch { invalid = true }
                 }
+                .buttonStyle(ForestButton())
                 .disabled(!confirmed || approval.isEmpty || slot.isEmpty)
                 .accessibilityIdentifier("stage.setup.continue")
             }
-            .navigationTitle("TWO Stage")
+            .padding(Ink.gutter)
         }
+        .background(Ink.paper.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -186,6 +213,7 @@ private struct StageEntry: View {
                 Text("stage.only-two.ru")
                 Text("Только для согласованного прогона с тестовыми данными.")
                 SecureField("Логин Basic", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("stage.basic.user")
                 SecureField("Пароль Basic", text: $secret)
             }
             if error { Text("Проверка стенда не пройдена. Проверьте конфигурацию и доступ.") }

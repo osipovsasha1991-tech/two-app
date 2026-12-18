@@ -18,10 +18,18 @@ final class StagingLaunchTests: XCTestCase {
             // Both the admission form and Basic Auth display the host. Only
             // the admission form has this secure field. A covered field fails.
             let field = app.secureTextFields["stage.setup.run"]
+            let host = app.staticTexts["stage.setup.host"]
             guard field.waitForExistence(timeout: 90) else {
-                let blocked = app.staticTexts["Параметры стенда не прошли проверку"].exists
-                let host = app.staticTexts["stage.only-two.ru"].exists
-                XCTFail("\(phase): missing admission field, blocked=\(blocked), hostVisible=\(host), state=\(app.state.rawValue)")
+                // Emit only known states and counts. Never dump a GUI tree,
+                // screenshots of an unknown screen, field contents or settings.
+                let ui = app.descendants(matching: .any)
+                let covered = ui["stage.privacy.cover"].exists
+                let blocked = ui["stage.setup.blocked"].exists
+                let basic = ui["stage.basic.user"].exists
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                print("TWO_STAGE cover=\(covered) blocked=\(blocked) basic=\(basic) host=\(host.exists) run=\(ui["stage.setup.run"].exists)")
+                print("TWO_STAGE windows=\(app.windows.count) labels=\(app.staticTexts.count) secure=\(app.secureTextFields.count) alerts=\(app.alerts.count) systemAlerts=\(springboard.alerts.count)")
+                XCTFail("\(phase): missing admission field, state=\(app.state.rawValue)")
                 return
             }
             let deadline = Date().addingTimeInterval(30)
@@ -30,7 +38,9 @@ final class StagingLaunchTests: XCTestCase {
             }
             XCTAssertTrue(field.isHittable, "\(phase): admission field is covered")
             XCTAssertTrue(field.isEnabled, "\(phase): admission field is disabled")
-            XCTAssertTrue(app.staticTexts["stage.only-two.ru"].exists, "\(phase): unexpected host")
+            XCTAssertTrue(host.exists, "\(phase): missing host")
+            XCTAssertEqual(host.label, "stage.only-two.ru", "\(phase): unexpected host")
+            XCTAssertFalse(app.buttons["stage.setup.continue"].isEnabled, "\(phase): unapproved entry is enabled")
             XCTAssertEqual(app.state, .runningForeground)
             let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
             shot.name = "TWOStage\(phase).png"
