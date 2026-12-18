@@ -1,0 +1,77 @@
+name: TWO Stage owner readiness
+on:
+  push:
+    branches: [codex/two-ios-1-0]
+    paths:
+      - .github/workflows/ios-owner-readiness.yml
+      - ios/OwnerApproval/check.txt
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-source:
+    if: >-
+      github.repository == 'osipovsasha1991-tech/two-app' &&
+      github.ref == 'refs/heads/codex/two-ios-1-0' &&
+      github.actor == github.repository_owner && github.run_attempt == 1 &&
+      github.event_name == 'push' &&
+      (startsWith(github.event.head_commit.message, '[two-owner-setup] ') ||
+       startsWith(github.event.head_commit.message, '[two-owner-check] ') ||
+       startsWith(github.event.head_commit.message, '[two-owner-only] '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both approved sources and their successful jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_run() {
+            local run_id=$1 sha=$2 file=$3
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
+              jq -e --arg sha "$sha" --arg file "$file" --arg repo "$GITHUB_REPOSITORY" '
+                .head_sha == $sha and .conclusion == "success" and .event == "push" and
+                .head_repository.full_name == $repo and .head_branch == "codex/two-ios-1-0" and
+                .path == (".github/workflows/" + $file)' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/$file.jobs"
+          }
+          check_run 50317058712 af1afdb8cee520d65c876129a4f55c22a088322c ios-simulator.yml
+          check_run 50345242492 f44604c6bb45888a111d1b3bfec493e6c84cbeb9 ios-signing-check.yml
+          jq -se '
+            def passed($index; $job; $step):
+              any(.[$index].jobs[];
+                .name == $job and .conclusion == "success" and
+                any(.steps[]; .name == $step and .conclusion == "success"));
+            passed(0; "simulator (pro-max)"; "Resolve packages and run Foundation XCTest") and
+            passed(0; "simulator (pro-max)"; "Validate an unsigned Staging archive for generic iOS") and
+            passed(0; "simulator (pro-max)"; "Run XCUITest on synthetic data") and
+            passed(0; "staging-launch"; "Check the real Staging admission form on two launches without credentials") and
+            passed(1; "preflight"; "Run internal upload guard and IPA audit tests without credentials") and
+            passed(1; "preflight"; "Check Xcode internal-only export and uploader availability") and
+            passed(1; "preflight"; "Import a synthetic PKCS12 with the same options used on Windows")
+          ' "$RUNNER_TEMP/ios-simulator.yml.jobs" "$RUNNER_TEMP/ios-signing-check.yml.jobs" >/dev/null
+          echo "Verified the app and macOS signing tools. No signing files accessed."
+
+  # Only an explicitly marked probe requests a deployment review. Never references a secret.
+  owner-approval:
+    needs: verify-source
+    if: startsWith(github.event.head_commit.message, '[two-owner-check] ')
+    environment: TWO-iOS-Owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Check both environment variables after the owner's review
+        shell: bash
+        env:
+          TEAM: ${{ vars.TWO_TEAM_ID }}
+          TREE: ${{ vars.OWNER_TOOLS_TREE }}
+        run: |
+          set -euo pipefail
+          [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]
+          test "$TREE" = 15d9a155570ab5e58c9b19e257eb402315c5435b
+          echo 'Environment variables verified. No signing files or API keys requested.'
