@@ -224,6 +224,8 @@ test("short messages share a row with an accessible time button, even at 320px",
     await expect(bubble).not.toContainText("•••");
   }
   await expect(history.locator("#msg-24 button")).toHaveAccessibleDescription(/Прочитано/);
+  await expect(history.locator("#msg-24 .chat-seen [aria-hidden]")).toHaveText(/^✓✓$/);
+  await expect(history.locator("#msg-20 .chat-seen [aria-hidden]")).toHaveText(/^✓✓$/);
   await expect(history.locator("#msg-19 button, #msg-20 p")).toHaveCount(0);
   await expect(history.locator("#msg-20 a")).toHaveAttribute("href", "/space?tab=memories&photo=" + id);
   await expect(page.getByRole("button", { name: "Меню переписки" })).toHaveText("•••");

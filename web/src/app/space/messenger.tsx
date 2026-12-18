@@ -458,7 +458,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   function status(m:Msg){
     const read=BigInt(chat!.peerSeen)>=BigInt(m.seq),received=BigInt(chat!.peerDelivered)>=BigInt(m.seq);
     const label=read?"Прочитано":received?"Доставлено":"Принято сервером";
-    return <span className={read?"chat-seen":""} title={label}><span aria-hidden>{read?"✓✓ ·":received?"✓✓":"✓"}</span><span className="sr-only">{label}</span></span>;
+    return <span className={read?"chat-seen":""} title={label}><span aria-hidden>{read||received?"✓✓":"✓"}</span><span className="sr-only">{label}</span></span>;
   }
 
   const alert=offline?<p role="status">Нет сети. Введённый текст останется до закрытия страницы.</p>:error?<p role="alert">{error} <button onClick={()=>reset(n=>n+1)}>Повторить</button></p>:null;
