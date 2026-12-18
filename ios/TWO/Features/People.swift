@@ -601,6 +601,8 @@ struct SettingsScreen: View {
             Section("Аккаунт") {
                 #if TWO_GUEST
                 Text("Гостевой профиль на этом iPhone")
+                NavigationLink { VehicleList() } label: { Label("Автомобиль", systemImage: "car") }
+                    .accessibilityIdentifier("settings.vehicles")
                 #else
                 Text(store.workspace?.user.email ?? "")
                 Button("Сменить пароль") { password = true }.accessibilityIdentifier("settings.password")
@@ -719,3 +721,233 @@ struct PrivacyPage: View {
         }.navigationTitle("Конфиденциальность").navigationBarTitleDisplayMode(.inline)
     }
 }
+
+#if TWO_GUEST
+private struct VehicleRecord: Decodable, Identifiable {
+    struct Plan: Decodable {
+        let startDate, endDate, date: String?
+        let cost: Decimal?
+    }
+    let id, make, model, scope: String
+    let revision: Int
+    let isOwner: Bool
+    let osago, kasko, service: Plan?
+    var title: String { make + " " + model }
+    var expenses: [Decimal] { [osago?.cost, kasko?.cost, service?.cost].compactMap { $0 } }
+}
+
+struct VehicleList: View {
+    var selectedID: String? = nil
+    @State private var opened = false
+    private struct Result: Decodable { let vehicles: [VehicleRecord] }
+    @Environment(Store.self) private var store
+    @State private var records: [VehicleRecord]?
+    @State private var problem: String?
+    @State private var editing: VehicleRecord?
+    @State private var adding = false
+    @State private var loadID = UUID()
+
+    var body: some View {
+        List {
+            if let problem {
+                Section {
+                    Text(problem)
+                    Button("Повторить") { Task { await load() } }
+                }
+            } else if records == nil { ProgressView() }
+            if let records {
+                ForEach(records) { car in
+                    Section {
+                        Label(car.title, systemImage: "car.fill").font(.headline)
+                        Text(car.scope == "couple" ? "Видно партнёру" : "Только мне").font(.footnote)
+                        plan("ОСАГО", car.osago)
+                        plan("КАСКО", car.kasko)
+                        plan("ТО", car.service)
+                        if !car.expenses.isEmpty {
+                            LabeledContent("План расходов", value: car.expenses.reduce(Decimal.zero,+).formatted(.currency(code:"RUB")))
+                                .font(.headline)
+                        }
+                        Button("Изменить") { editing = car }
+                    }
+                }
+                Section {
+                    Button { adding = true } label: { Label("Добавить автомобиль",systemImage:"plus.circle") }
+                        .disabled(store.offline)
+                } footer: {
+                    Text("Даты окончания полисов и ТО появятся в календаре. Напоминания в TWO приходят за неделю, за день и в саму дату. План расходов не создаёт платежей.")
+                }
+            }
+        }
+        .navigationTitle("Автомобиль")
+        .task(id:store.revision) { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented:$adding) { VehicleEditor(car:nil) }
+        .sheet(item:$editing) { car in VehicleEditor(car:car) }
+    }
+
+    @ViewBuilder private func plan(_ label:String, _ plan:VehicleRecord.Plan?) -> some View {
+        if let plan {
+            VStack(alignment:.leading,spacing:4) {
+                HStack {
+                    Text(label)
+                    Spacer()
+                    if let price = plan.cost { Text(price.formatted(.currency(code:"RUB"))) }
+                }
+                let dates = [plan.startDate,plan.endDate,plan.date].compactMap { $0 }.map { Dates.label($0) }
+                Text(dates.joined(separator:" — ")).font(.footnote).foregroundStyle(Ink.detail)
+            }
+        }
+    }
+
+    private func load() async {
+        let id = UUID()
+        loadID = id
+        problem = nil
+        do {
+            let response = try await store.client.raw("/api/vehicles")
+            let list = try JSONDecoder().decode(Result.self,from:response.data)
+            guard !Task.isCancelled, loadID == id else { return }
+            records = list.vehicles
+            if !opened, let selectedID {
+                opened = true
+                editing = list.vehicles.first { $0.id == selectedID }
+                if editing == nil { problem = "Этот автомобиль больше недоступен." }
+            }
+        } catch {
+            guard !Task.isCancelled, loadID == id else { return }
+            records = nil
+            problem = Failure.message(error)
+            await store.handle(error)
+        }
+    }
+}
+
+private struct VehiclePlanDraft {
+    var enabled: Bool
+    var start, end: Date
+    var price: String
+
+    init(_ plan:VehicleRecord.Plan?) {
+        enabled = plan != nil
+        start = Dates.parse(plan?.startDate) ?? Date()
+        end = Dates.parse(plan?.date ?? plan?.endDate) ?? Date()
+        price = plan?.cost.map { NSDecimalNumber(decimal:$0).stringValue.replacingOccurrences(of:".",with:",") } ?? ""
+    }
+
+    func value(policy:Bool) throws -> Value {
+        guard enabled else { return .null }
+        var result: Fields = ["cost":.null]
+        if policy {
+            guard Dates.day(start) <= Dates.day(end) else { throw Failure.input("Проверьте даты начала и окончания полиса.") }
+            result["startDate"] = .s(Dates.day(start))
+        }
+        result[policy ? "endDate" : "date"] = .s(Dates.day(end))
+        let number = price.filter { !$0.isWhitespace }.replacingOccurrences(of:",",with:".")
+        if !number.isEmpty {
+            guard number.range(of:#"^[0-9]{1,9}(\.[0-9]{1,2})?$"#,options:.regularExpression) != nil,
+                  let amount = Double(number) else { throw Failure.input("Введите сумму в рублях с точностью до копейки.") }
+            result["cost"] = .number(amount)
+        }
+        return .object(result)
+    }
+}
+
+private struct VehicleEditor: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let car: VehicleRecord?
+    @State private var make: String
+    @State private var model: String
+    @State private var shared: Bool
+    @State private var osago: VehiclePlanDraft
+    @State private var kasko: VehiclePlanDraft
+    @State private var service: VehiclePlanDraft
+    @State private var requestID = UUID().uuidString.lowercased()
+    @State private var confirm = false
+    @State private var problem: String?
+    @State private var saving = false
+
+    init(car:VehicleRecord?) {
+        self.car = car
+        _make = State(initialValue:car?.make ?? "")
+        _model = State(initialValue:car?.model ?? "")
+        _shared = State(initialValue:car?.scope == "couple")
+        _osago = State(initialValue:VehiclePlanDraft(car?.osago))
+        _kasko = State(initialValue:VehiclePlanDraft(car?.kasko))
+        _service = State(initialValue:VehiclePlanDraft(car?.service))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Марка",text:$make)
+                    TextField("Модель",text:$model)
+                    Toggle("Показывать партнёру",isOn:$shared).disabled(car?.isOwner == false)
+                } footer: {
+                    Text(shared ? "Оба участника могут менять и удалять запись. Ограничить доступ может только автор." : "Данные и расходы доступны только вам.")
+                }
+                fields("ОСАГО",$osago,true)
+                fields("КАСКО",$kasko,true)
+                fields("Техобслуживание",$service,false)
+                if car != nil {
+                    Button("Удалить автомобиль",role:.destructive) { confirm = true }
+                }
+            }
+            .navigationTitle(car?.title ?? "Новый автомобиль")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) { Button("Сохранить") { Task { await save(false) } } }
+            }
+            .disabled(saving).interactiveDismissDisabled(saving)
+            .confirmationDialog("Удалить автомобиль и его напоминания?",isPresented:$confirm,titleVisibility:.visible) {
+                Button("Удалить",role:.destructive) { Task { await save(true) } }
+            } message: { Text(car?.scope == "couple" ? "Запись исчезнет у обоих участников." : "Даты исчезнут из календаря.") }
+            .alert("Не удалось сохранить",isPresented:Binding(get:{problem != nil},set:{if !$0 { problem = nil }})) {
+                Button("Понятно") { problem = nil }
+            } message: { Text(problem ?? "") }
+        }
+    }
+
+    private func fields(_ title:String,_ draft:Binding<VehiclePlanDraft>,_ policy:Bool) -> some View {
+        Section {
+            Toggle(title,isOn:draft.enabled)
+            if draft.wrappedValue.enabled {
+                if policy { DatePicker("Начало",selection:draft.start,displayedComponents:.date) }
+                DatePicker(policy ? "Окончание" : "Дата ТО",selection:draft.end,displayedComponents:.date)
+                TextField("Стоимость, ₽ (необязательно)",text:draft.price).keyboardType(.decimalPad)
+            }
+        }
+    }
+
+    private func save(_ deleting:Bool) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            var fields:Fields = [:]
+            if let car {
+                fields["id"] = .s(car.id)
+                fields["revision"] = .number(Double(car.revision))
+            } else { fields["requestId"] = .s(requestID) }
+            if !deleting {
+                let names = [make,model].map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+                guard names.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 60 }) else { throw Failure.input("Укажите марку и модель, до 60 символов.") }
+                fields["make"] = .s(names[0])
+                fields["model"] = .s(names[1])
+                fields["scope"] = .s(shared ? "couple" : "personal")
+                fields["osago"] = try osago.value(policy:true)
+                fields["kasko"] = try kasko.value(policy:true)
+                fields["service"] = try service.value(policy:false)
+            }
+            let body = try JSONEncoder().encode(fields)
+            let method:Method = deleting ? .delete : (car == nil ? .post : .patch)
+            try await store.mutation {
+                _ = try await store.client.raw("/api/vehicles",method:method,body:body)
+            }
+            dismiss()
+        } catch { problem = Failure.message(error) }
+    }
+}
+#endif

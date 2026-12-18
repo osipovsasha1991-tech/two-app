@@ -88,6 +88,7 @@ enum CalendarCategory {
         ("task", "Дела"), ("shopping", "Покупки"), ("other", "Другое")
     ]
     static func label(_ key: String?) -> String {
+        if key == "vehicle" { return "Автомобиль" }
         if key == "travel" { return "Путешествие" }
         if key == "plan" { return "Планы" }
         return choices.first { $0.0 == key }?.1 ?? "Событие"

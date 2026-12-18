@@ -128,6 +128,7 @@ struct Recurrence: Codable {
     }
 }
 struct Event: Codable, Identifiable {
+    var vehicleId: String? = nil
     let id, title, occurrenceStart: String
     let occurrenceId, occurrenceEnd, seriesOccurrenceStart, startsAt, endsAt, description, category: String?
     let timeZone, location, url, scope, visibility, tripId, linkedPhotoId, linkedEntryTitle: String?
@@ -500,6 +501,7 @@ struct InboxReply: Decodable {
     var messages:MessagePrefs?
 }
 struct Notice: Decodable, Identifiable {
+    var vehicle_event_id: String? = nil
     let id, kind, title, body: String
     let calendar_event_id, entry_id, target_date, read_at, created_at: String?
 }
@@ -592,7 +594,7 @@ extension Notice {
             return SpaceRoute(tab: .collection, destination: .lookup(id), entryID: id)
         }
         if calendar_event_id != nil || Dates.parse(target_date) != nil {
-            return SpaceRoute(tab: .calendar, eventDate: target_date, eventID: calendar_event_id)
+            return SpaceRoute(tab: .calendar, eventDate: target_date, eventID: vehicle_event_id ?? calendar_event_id)
         }
         if kind == "trip" { return SpaceRoute(tab:.collection, destination:.module(.trips)) }
         if kind == "task" { return SpaceRoute(tab:.collection, destination:.module(.task)) }

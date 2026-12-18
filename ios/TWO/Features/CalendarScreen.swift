@@ -137,11 +137,16 @@ struct CalendarScreen: View {
     private func eventCard(_ event: Event) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Kicker(event.automatic == true ? "Памятная дата" : CalendarCategory.label(event.category))
+                Kicker(event.automatic == true && event.category != "vehicle" ? "Памятная дата" : CalendarCategory.label(event.category))
                 Spacer()
                 PrivacyBadge(personal: event.visibility == "private")
             }
             Text(event.title).editorial()
+            #if TWO_GUEST
+            if event.category == "vehicle" {
+                NavigationLink { VehicleList(selectedID:event.vehicleId) } label: { Label("Автомобиль", systemImage: "car") }
+            }
+            #endif
             if event.automatic != true && event.visibility == "partner" {
                 let recurring = event.recurrence.map { $0.frequency != "none" } ?? false
                 ChatShare(CardRef(.event,event.id,anchor:recurring ? event.anchor : nil))
