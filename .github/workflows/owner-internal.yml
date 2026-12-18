@@ -124,6 +124,78 @@ jobs:
               if event == "exception" and issubclass(arg[0], Exception):
                   locations.append((name, frame.f_lineno))
               return observe
+          # Convert the two approved profile UUIDs to Xcode profile names only in the
+          # runner's disposable signing config and local export options. Keep the
+          # certificate fingerprint, approved inputs, archive and IPA checks intact.
+          import hashlib, plistlib, re, subprocess
+          run = subprocess.run
+          profiles = {
+              "TWO_APP_PROFILE": ("ru.only-two.app.staging", "e159895c255024759b6e04cd84a850a7b94ad28bf680706961fb1946c0e18e75"),
+              "TWO_WIDGET_PROFILE": ("ru.only-two.app.staging.widgets", "2f73609faf212a810986e84e67d4b9e541203dab90c2671a2975d81955e127ac"),
+          }
+          def adapt(work, archive):
+              if archive:
+                  target = work / "Signing.xcconfig"
+                  settings = dict(line.split(" = ", 1) for line in target.read_text().splitlines())
+                  if settings["CODE_SIGN_STYLE"] != "Manual":
+                      raise ValueError
+                  mapping, cert = settings, "CODE_SIGN_IDENTITY"
+              else:
+                  target = work / "ExportOptions.plist"
+                  settings = plistlib.loads(target.read_bytes())
+                  if settings["testFlightInternalTestingOnly"] is not True or settings["destination"] != "export":
+                      raise ValueError
+                  mapping, cert = settings["provisioningProfiles"], "signingCertificate"
+              if not re.fullmatch("[a-fA-F0-9]{40}", settings[cert]):
+                  raise ValueError
+              settings[cert] = settings[cert].upper()
+              names = set()
+              for slot, (bundle, digest) in profiles.items():
+                  data = (work / (bundle + ".mobileprovision")).read_bytes()
+                  if hashlib.sha256(data).hexdigest() != digest:
+                      raise ValueError
+                  info = plistlib.loads(data[data.index(b"<?xml"):data.index(b"</plist>")+8])
+                  key, name = (slot if archive else bundle), info["Name"]
+                  if (mapping[key].upper() != info["UUID"].upper() or name in names
+                          or not re.fullmatch(r"TWO [A-Za-z0-9 ]{1,100}", name)):
+                      raise ValueError
+                  mapping[key] = name
+                  names.add(name)
+              if archive:
+                  target.write_text("".join(f"{k} = {v}\n" for k, v in settings.items()), encoding="ascii")
+              else:
+                  target.write_bytes(plistlib.dumps(settings))
+
+          # Limit the diagnostics to fixed labels. Never print tool output or arguments.
+          def xcode(args, **kw):
+              if not isinstance(args, list) or args[:1] != ["/usr/bin/xcodebuild"] or args[1] not in ("archive", "-exportArchive"):
+                  return run(args, **kw)
+              archive = args[1] == "archive"
+              adapt(kw["cwd"], archive)
+              kw.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              try:
+                  result = run(args, **kw)
+              except subprocess.CalledProcessError as error:
+                  log = (error.output or b"").lower()
+                  labels = ("provisioning profile", "no profiles", "signing certificate", "no signing",
+                            "conflicting provisioning", "requires a development team", "signing identity",
+                            "app groups", "entitlement", "doesn't include", "doesn't match",
+                            "no account", "cannot be registered", "private key", "certificate chain",
+                            "errsec", "codesign failed", "code signing", "keychain", "user interaction",
+                            "untrusted", "expired", "does not support", "unsupported", "requires a provisioning",
+                            "permission denied", "sandbox:", "no space", "not found", "no such file",
+                            "missing required", "swiftcompile", "swift driver", "emitmodule", "macro",
+                            "asset catalog", "ibtool", "actool", "deployment target", "module cache",
+                            "embedded binary", "validation failed", "exportarchive", "failed to build",
+                            "unable to find", "could not resolve", "invalid value", "unknown option",
+                            "timed out", "failed to write", "two.app", "twowidgets", "extension")
+                  errors = [line for line in log.splitlines() if b"error:" in line or b"failed" in line or b"errsec" in line]
+                  for label, lines in [("failure", errors), ("context", log.splitlines()[-25:])]:
+                      print("Xcode", label, error.returncode, [s for s in labels if any(s.encode() in line for line in lines)])
+                  raise
+              print("Archive complete" if archive else "Internal export complete", flush=True)
+              return result
+          subprocess.run = xcode
           program = runpy.run_path(str(tool))
           sys.settrace(observe)
           code = program["main"](["--internal-only"])
