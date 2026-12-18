@@ -1,6 +1,6 @@
 """One reviewed TWO Stage 1.0.0 (2) upload on a disposable GitHub-hosted Intel Mac.
 
-The TestFlight scheme connects to only-two.ru using the existing beta identities.
+The TestFlight scheme connects to only-two.ru using device-bound guest identities.
 
 The standard export is eligible for external testing. It is not restricted by Apple
 to internal testing. This tool cannot submit a review or assign testers. The owner
@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "d5315bdc2eeed209ef731e6c43f8ccdf900a4753"
+SOURCE = "9e5f5df3e89902e4d534d8e682cec32fd5d86c99"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
