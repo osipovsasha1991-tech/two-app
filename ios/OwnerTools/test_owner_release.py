@@ -54,13 +54,55 @@ class OwnerRelease(unittest.TestCase):
         operations = []
         def keychain(folder, command, action, *rest, **kwargs):
             operations.append(action)
-            if action == "import":
+            if action == "pkcs12":
                 raise ValueError()
             return b'"/synthetic/login.keychain-db"'
         with patch.dict(G, call=keychain), tempfile.TemporaryDirectory() as work:
             with self.assertRaises(ValueError), m["imported"](Path(work), V):
                 self.fail("Signing must not start")
         self.assertEqual(operations[-2:], ["list-keychains", "delete-keychain"])
+
+    def test_import_never_exposes_user_password_or_plain_key(self):
+        for fail in ("unwrap", "plaintext", "wrap", "import", None):
+            seen = []
+            def fake(folder, tool, action, *args, extra=None):
+                self.assertNotIn(V["IOS_DIST_P12_PASSWORD"], args)
+                if action == "import":
+                    self.assertEqual(list(folder.iterdir()), [folder / "for-import.p12"])
+                    self.assertEqual((folder / "for-import.p12").read_bytes(), b"transfer")
+                    self.assertEqual(args[args.index("-P") + 1], seen[-1])
+                    if fail == "import":
+                        raise ValueError()
+                    return
+                self.assertEqual(action, "pkcs12")
+                dest = args[args.index("-out") + 1]
+                if "-export" not in args:
+                    self.assertIn("-aes256", args)
+                    self.assertEqual(extra["SOURCE_PASS"], V["IOS_DIST_P12_PASSWORD"])
+                    if fail == "unwrap":
+                        raise ValueError()
+                    seen.append(extra["WRAP_PASS"])
+                    dest.write_bytes(b"-----BEGIN CERTIFICATE-----" +
+                                     (b"-----BEGIN PRIVATE KEY-----" if fail == "plaintext"
+                                      else b"-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+                else:
+                    self.assertFalse((folder / "source.p12").exists())
+                    self.assertEqual(extra["WRAP_PASS"], seen[-1])
+                    self.assertNotEqual(extra["IMPORT_PASS"], seen[-1])
+                    self.assertEqual(args.count("PBE-SHA1-3DES"), 2)
+                    seen.append(extra["IMPORT_PASS"])
+                    if fail == "wrap":
+                        raise ValueError()
+                    dest.write_bytes(b"transfer")
+            with tempfile.TemporaryDirectory() as work, patch.dict(G, call=fake):
+                folder = Path(work)
+                if fail:
+                    with self.assertRaises(ValueError):
+                        m["import_identity"](folder, V, "test")
+                else:
+                    m["import_identity"](folder, V, "test")
+                    self.assertEqual(len(seen), 2)
+                self.assertEqual(list(folder.iterdir()), [])
 
     def simulate(self, block):
         operations = []

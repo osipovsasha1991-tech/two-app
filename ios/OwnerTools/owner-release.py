@@ -61,22 +61,56 @@ def decode(values, key):
     return value
 
 
+OPENSSL = "/usr/local/opt/openssl@3/bin/openssl"  # Intel macOS image, not system LibreSSL
+
+
+@contextlib.contextmanager
+def keychain_bundle(folder, values):
+    """Keep the Windows export intact. Only the temporary Keychain import uses legacy PBE."""
+    incoming = folder / "source.p12"
+    encrypted = folder / "wrapped.pem"
+    target = folder / "for-import.p12"
+    wrap, transient = secrets.token_hex(48), secrets.token_hex(48)
+    with contextlib.ExitStack() as cleanup:
+        for path in (incoming, encrypted, target):
+            with path.open("xb"):
+                cleanup.callback(path.unlink, missing_ok=True)
+            path.chmod(0o600)
+        incoming.write_bytes(decode(values, "IOS_DIST_P12_BASE64"))
+        # No unencrypted key files, user passphrases in argv or child output in CI logs.
+        call(folder, OPENSSL, "pkcs12", "-in", incoming, "-out", encrypted, "-aes256",
+             "-passin", "env:SOURCE_PASS", "-passout", "env:WRAP_PASS",
+             extra={"SOURCE_PASS": values["IOS_DIST_P12_PASSWORD"], "WRAP_PASS": wrap})
+        incoming.unlink()
+        data = encrypted.read_bytes()
+        check(data.count(b"-----BEGIN ENCRYPTED PRIVATE KEY-----") == 1
+              and data.count(b"-----BEGIN CERTIFICATE-----") == 1 and data.count(b"-----BEGIN ") == 2)
+        call(folder, OPENSSL, "pkcs12", "-export", "-in", encrypted, "-out", target,
+             "-passin", "env:WRAP_PASS", "-passout", "env:IMPORT_PASS",
+             "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1",
+             "-iter", "100000", extra={"WRAP_PASS": wrap, "IMPORT_PASS": transient})
+        encrypted.unlink()
+        yield target, transient
+
+
+def import_identity(folder, values, keychain):
+    with keychain_bundle(folder, values) as (p12, transfer_password):
+        call(folder, SEC, "import", p12, "-k", keychain, "-P", transfer_password,
+             "-T", "/usr/bin/codesign", "-T", SEC)
+
+
 @contextlib.contextmanager
 def imported(folder, values):
     """Use only the ephemeral runner. Restore the user's search list even on failure."""
     keychain = folder / "two.keychain-db"
     password = secrets.token_hex(32)
-    p12 = folder / "dist.p12"
-    p12.write_bytes(decode(values, "IOS_DIST_P12_BASE64"))
     original = shlex.split(call(folder, SEC, "list-keychains", "-d", "user").decode())
     check(original)
     call(folder, SEC, "create-keychain", "-p", password, keychain)
     try:
         call(folder, SEC, "set-keychain-settings", "-lut", "3600", keychain)
         call(folder, SEC, "unlock-keychain", "-p", password, keychain)
-        call(folder, SEC, "import", p12, "-k", keychain, "-P", values["IOS_DIST_P12_PASSWORD"],
-             "-T", "/usr/bin/codesign", "-T", SEC)
-        p12.unlink()
+        import_identity(folder, values, keychain)
         call(folder, SEC, "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
              "-s", "-k", password, keychain)
         call(folder, SEC, "list-keychains", "-d", "user", "-s", keychain, *original)

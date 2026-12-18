@@ -41,6 +41,7 @@ jobs:
           set -euo pipefail
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/two-synthetic.XXXXXXXX")"
+          tools="$PWD/ios/OwnerTools"
           cd "$work"
           cleanup() {
             if [[ -f test.keychain-db ]]; then
@@ -59,22 +60,21 @@ jobs:
           # This self-signed one-day test identity never leaves the runner.
           "$tool" req -new -x509 -sha256 -newkey rsa:2048 -days 1 -nodes \
             -keyout fixture.key -out fixture.cer -subj '/CN=TWO Local Compatibility Test' 2>/dev/null
-          export_fixture() {
-            "$tool" pkcs12 -export -in fixture.cer -inkey fixture.key -iter 100000 \
-              -out fixture.p12 -passout stdin "$@" <<<"$pass"
-          }
-          import_fixture() {
-            security import fixture.p12 -k "$work/test.keychain-db" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
-          }
-          export_fixture
-          if import_fixture; then
-            echo "PKCS12 default import OK"
-          else
-            # Detect older Keychain import behavior, without changing release settings.
-            export_fixture -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
-            import_fixture
-            echo "::warning::PKCS12 default failed. Compatibility format imported. Adjust Windows export before use."
-            exit 1
-          fi
+          "$tool" pkcs12 -export -in fixture.cer -inkey fixture.key -iter 100000 \
+            -out fixture.p12 -passout stdin <<<"$pass"
+          rm -f fixture.key fixture.cer
+          FIXTURE_PASSWORD="$pass" python3 -IB - "$tools" <<'PYTHON'
+          import base64, os, runpy, sys
+          from pathlib import Path
+          lib = runpy.run_path(str(Path(sys.argv[1]) / "owner-release.py"))
+          work = Path.cwd()
+          fixture = work / "fixture.p12"
+          settings = {"IOS_DIST_P12_BASE64": base64.b64encode(fixture.read_bytes()),
+                      "IOS_DIST_P12_PASSWORD": os.environ.pop("FIXTURE_PASSWORD")}
+          fixture.unlink()
+          lib["import_identity"](work, settings, work / "test.keychain-db")
+          assert not any((work / name).exists() for name in ("source.p12", "wrapped.pem", "for-import.p12"))
+          print("Keychain import and transfer cleanup OK")
+          PYTHON
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$work/test.keychain-db" >/dev/null
           security find-certificate -c 'TWO Local Compatibility Test' "$work/test.keychain-db" >/dev/null
