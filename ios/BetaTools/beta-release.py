@@ -1,6 +1,6 @@
-"""One reviewed TWO Stage 1.0.0 (3) upload on a disposable GitHub-hosted Intel Mac.
+"""One reviewed TWO Stage 1.0.0 (4) upload on a disposable GitHub-hosted Intel Mac.
 
-The TestFlight scheme connects to only-two.ru using device-bound guest identities.
+The TestFlight scheme connects to only-two.ru using the website email and password flow.
 
 The standard export is eligible for external testing. It is not restricted by Apple
 to internal testing. This tool cannot submit a review or assign testers. The owner
@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "2636c6ee10f73cf2256c1bf62152edbb0e64b2db"
+SOURCE = "5763f376cd97b1c0ad84b91425c03ae87f7b77c3"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
@@ -87,7 +87,7 @@ def check_profile(identifier, signed, profile, team, leaf, now):
 
 def check_info(identifier, info):
     """Apply the same product policy to the archive and each freshly extracted signed bundle."""
-    check(info.get("CFBundleIdentifier") == identifier and info.get("CFBundleVersion") == "3"
+    check(info.get("CFBundleIdentifier") == identifier and info.get("CFBundleVersion") == "4"
           and info.get("CFBundleShortVersionString") == "1.0.0")
     if identifier == APP:
         check(info.get("TWOServiceHost") == "only-two.ru" and info.get("CFBundleDisplayName") == "TWO Stage")
