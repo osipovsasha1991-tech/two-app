@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "ef9fb2203baa0c801ea4a0cfed2c7520709561c0"
+SOURCE = "7f49c1e0d126c7ef89d4d3b4cfa8488630bc833b"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
