@@ -40,9 +40,11 @@ created=$(xcrun simctl create "TWO Stage smoke" "$model" "$runtime")
 device=$created
 # Build before booting so the new phone does not sit idle through compilation.
 # Reuse this exact build for the test. Only the simulator's active architecture is needed.
+# Let Xcode apply the simulator's ad-hoc signature so Security.framework can
+# query an empty Keychain. No team, distribution identity or profile is used.
 settings=(-project TWO.xcodeproj -scheme TWO-Staging -configuration Staging
           -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData"
-          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=
+          CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           ONLY_ACTIVE_ARCH=YES)
 echo "Building TWO Stage and the sign-in and registration test for $model on $runtime"
 xcodebuild -quiet "${settings[@]}" build-for-testing
@@ -50,6 +52,9 @@ bundle=ru.only-two.app.staging
 app="$work/DerivedData/Build/Products/Staging-iphonesimulator/TWO.app"
 widget="$app/PlugIns/TwoWidgets.appex"
 [[ -x "$app/TWO" && -x "$widget/TwoWidgets" ]]
+codesign --verify "$app"
+codesign --verify "$widget"
+[[ ! -e "$app/embedded.mobileprovision" && ! -e "$widget/embedded.mobileprovision" ]]
 [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" == "$bundle" ]]
 [[ "$(plutil -extract CFBundleIdentifier raw -o - "$widget/Info.plist")" == "$bundle.widgets" ]]
 

@@ -15,15 +15,21 @@ final class StagingLaunchTests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 90),
                           "\(phase): TWO Stage did not reach the foreground")
-            let ui = app.descendants(matching: .any)
-            guard ui.matching(identifier: "beta.auth").firstMatch.waitForExistence(timeout: 90) else {
-                // Emit counts only. Avoid logging UI hierarchies, values or unknown screens.
+            // SwiftUI can flatten accessibility containers. Require usable
+            // controls on the real form, just as on the other launch paths.
+            let email = app.textFields["auth.email"]
+            guard email.waitForExistence(timeout: 90) else {
+                let ui = app.descendants(matching: .any)
                 let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let locked = app.buttons["Разблокировать"].exists
+                let retry = app.buttons["Повторить"].exists
+                let blocked = ui["stage.setup.blocked"].exists
+                print("TWO_STAGE locked=\(locked) retry=\(retry) blocked=\(blocked)")
+                print("TWO_STAGE texts=\(app.textFields.count) secure=\(app.secureTextFields.count) buttons=\(app.buttons.count)")
                 print("TWO_STAGE windows=\(app.windows.count) alerts=\(app.alerts.count) systemAlerts=\(springboard.alerts.count)")
                 XCTFail("\(phase): missing beta sign-in, state=\(app.state.rawValue)")
                 return
             }
-            XCTAssertFalse(ui.matching(identifier: "beta.register").firstMatch.exists)
             XCTAssertFalse(app.textFields["auth.name"].exists)
             checkForm(app, registering: false, phase: phase)
             capture(app, "Login\(phase)")
@@ -32,11 +38,8 @@ final class StagingLaunchTests: XCTestCase {
             reveal(mode, in: app)
             XCTAssertEqual(mode.label, "Создать аккаунт")
             mode.tap()
-            // The registration marker lives in the lazy header. A phone that
-            // needed a scroll to reach the action may have unloaded it.
-            let registration = ui.matching(identifier: "beta.register").firstMatch
-            let email = app.textFields["auth.email"]
-            if !registration.waitForExistence(timeout: 2) || !email.exists || !email.isHittable {
+            let registration = app.textFields["auth.name"]
+            if !registration.waitForExistence(timeout: 5) || !email.exists || !email.isHittable {
                 app.swipeDown()
             }
             XCTAssertTrue(registration.waitForExistence(timeout: 15), "\(phase): registration did not open")

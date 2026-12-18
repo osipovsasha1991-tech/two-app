@@ -50,7 +50,9 @@ jobs:
         device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
     concurrency:
       group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel }}-${{ inputs.macos15 }}-${{ matrix.device }}
-      cancel-in-progress: false
+      # A new quick push supersedes older quick pushes on this branch.
+      # Manual matrices and every signing job have independent groups.
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     # Independent hosts preserve the original UI and job budgets.
     timeout-minutes: ${{ inputs.intel && 240 || 160 }}
     defaults: &ios-defaults

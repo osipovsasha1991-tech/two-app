@@ -27,10 +27,6 @@ struct SignIn: View {
                             subtitle: introduction)
                     .padding(.top, focus == nil && step == .signIn ? 38 : 8)
                     .padding(.bottom, focus == nil && step == .signIn ? 10 : 0)
-                    #if TWO_STAGING
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(step == .register ? "beta.register" : "beta.heading")
-                    #endif
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Электронная почта") {
                         TextField("Адрес почты", text: $email)
@@ -97,10 +93,6 @@ struct SignIn: View {
                     .foregroundStyle(Ink.detail).frame(maxWidth: .infinity)
                 #endif
             }
-            #if TWO_STAGING
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("beta.auth")
-            #endif
             .disabled(busy)
             .onSubmit {
                 if focus == 0 && step == .register { focus = 2 }
