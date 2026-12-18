@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sessionDigest } from "@/lib/staging-beta";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cookies } from "next/headers";
@@ -43,7 +43,7 @@ async function setTransactionContext(client: PoolClient): Promise<void> {
   try {
     const cookieStore = await cookies();
     const token = cookieStore.get("two_session")?.value;
-    if (token) tokenHash = createHash("sha256").update(token).digest("hex");
+    if (token) tokenHash = await sessionDigest(token);
   } catch {
     // Background jobs and non-request server work have no request cookie.
   }

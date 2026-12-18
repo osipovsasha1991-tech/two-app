@@ -1,9 +1,12 @@
+import { betaMailbox, betaRequest, betaSmtp, reserveBetaEmail, admittedBetaUser } from "@/lib/staging-beta-core.mjs";
+import { linkDigest } from "@/lib/staging-beta";
+import { sendBetaAccountEmail } from "@/lib/staging-beta-mail";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { createToken, hashToken } from "@/lib/auth";
+import { createToken } from "@/lib/auth";
 import { sendEmail } from "@/lib/mailer";
 import { rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
-import { consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
+import { consumeRateLimit, consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 
 function neutralResponse() {
@@ -19,6 +22,7 @@ export async function POST(request: Request) {
     const body = await readBoundedJson(request, 16 * 1024);
     if (!body || typeof body !== "object") return neutralResponse();
 
+    const beta = betaRequest(process.env, request.headers);
     const email = normalizeEmail(typeof body.email === "string" ? body.email : "");
     const next = safeInternalPath(body.next, "/setup");
     if (!(await consumeRequestRateLimit(request, "verify-resend", { globalLimit: 1000, ipLimit: 30, identity: email, identityLimit: 3, windowSeconds: 3600 }))) return jsonTooManyRequests();
@@ -30,8 +34,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (beta) {
+      if (!betaMailbox(email)) return neutralResponse();
+      if (!betaSmtp(process.env)) return NextResponse.json({ error: "Почта временно недоступна." }, { status: 503 });
+      if (!await reserveBetaEmail(consumeRateLimit, email)) return jsonTooManyRequests();
+    }
     const userResult = await db.query(
-      `SELECT id, email_verified_at
+      `SELECT id, created_at, email_verified_at
        FROM users
        WHERE LOWER(email) = $1
        LIMIT 1`,
@@ -39,6 +48,7 @@ export async function POST(request: Request) {
     );
 
     const user = userResult.rows[0];
+    if (beta && !admittedBetaUser(process.env, email, user?.created_at)) return neutralResponse();
 
     // Не раскрываем, существует ли аккаунт с таким адресом.
     if (!user || user.email_verified_at) {
@@ -46,7 +56,7 @@ export async function POST(request: Request) {
     }
 
     const token = createToken();
-    const tokenHash = hashToken(token);
+    const tokenHash = linkDigest(beta, "verify", token);
 
     const client = await db.connect();
     let clientReleased = false;
@@ -76,7 +86,8 @@ export async function POST(request: Request) {
     verificationUrl.searchParams.set("token", token);
     verificationUrl.searchParams.set("next", next);
 
-    await sendEmail({
+    if (beta) await sendBetaAccountEmail(email, "verify", token);
+    else await sendEmail({
       to: email,
       subject: "Подтвердите регистрацию в TWO",
       html: `

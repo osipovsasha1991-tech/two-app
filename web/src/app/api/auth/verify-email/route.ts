@@ -1,3 +1,5 @@
+import { betaRequest } from "@/lib/staging-beta-core.mjs";
+import { linkDigest } from "@/lib/staging-beta";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/auth";
@@ -18,6 +20,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const beta = betaRequest(process.env, request.headers);
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   let token = "";
   try {
@@ -39,7 +42,7 @@ export async function POST(request: Request) {
     const found = await client.query(
       `SELECT user_id FROM email_verification_tokens
        WHERE token_hash = $1 AND expires_at > NOW() FOR UPDATE`,
-      [hashToken(token)]
+      [linkDigest(beta, "verify", token)]
     );
     if (!found.rows.length) {
       await client.query("ROLLBACK");
@@ -51,7 +54,7 @@ export async function POST(request: Request) {
     await client.query("DELETE FROM email_verification_tokens WHERE user_id = $1", [userId]);
     await client.query("COMMIT");
     transactionOpen = false;
-    await createSession(userId);
+    if (!beta) await createSession(userId);
     return NextResponse.json({ success: true });
   } catch {
     if (client && transactionOpen) {

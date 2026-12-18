@@ -1,10 +1,14 @@
+import { betaRequest } from "@/lib/staging-beta-core.mjs";
 
 import { NextResponse } from "next/server";
-import { deleteCurrentSession } from "@/lib/session";
+import { deleteCurrentSession, getCurrentUser } from "@/lib/session";
 import { isSameOriginRequest } from "@/lib/security";
 
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
+  if (betaRequest(process.env, request.headers) && !await getCurrentUser()) {
+    return NextResponse.json({ error: "Сессия истекла." }, { status: 401 });
+  }
   try {
     await deleteCurrentSession();
 

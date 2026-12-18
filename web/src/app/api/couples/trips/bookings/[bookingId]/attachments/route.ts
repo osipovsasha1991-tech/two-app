@@ -1,3 +1,4 @@
+import { betaRouteAllowed } from "@/lib/staging-beta-core.mjs";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
@@ -17,6 +18,7 @@ const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie", "X-Robot
 
 function stagingChallenge(request: Request) {
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging") return;
+  if (betaRouteAllowed(process.env, request.headers, request.method, new URL(request.url).pathname)) return;
   if (!isStagingBasicAuthorizationAllowed(request.headers.get("authorization") ?? "",
     process.env.STAGING_ACCESS_USER ?? "", process.env.STAGING_ACCESS_PASSWORD ?? "")) {
     return new Response("Staging access required.", { status: 401,

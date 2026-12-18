@@ -1,3 +1,5 @@
+import { betaRequest } from "@/lib/staging-beta-core.mjs";
+import { linkDigest } from "@/lib/staging-beta";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, hashToken } from "@/lib/auth";
@@ -6,6 +8,7 @@ import { consumeRateLimit, isSameOriginRequest, isValidPassword, jsonTooManyRequ
 import { readBoundedJson } from "@/lib/request-input.mjs";
 
 export async function POST(request: Request) {
+  const beta = betaRequest(process.env, request.headers);
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
   let client;
   let clientReleased = false;
@@ -20,7 +23,7 @@ export async function POST(request: Request) {
     const password =
       typeof body.password === "string" ? body.password : "";
 
-    if (!token || token.length > 200) {
+    if (!token || token.length > 200 || (beta && !/^[a-f0-9]{64}$/u.test(token))) {
       return NextResponse.json(
         { error: "Недействительная ссылка восстановления" },
         { status: 400 }
@@ -36,7 +39,7 @@ export async function POST(request: Request) {
     }
 
     const passwordHash = await hashPassword(password);
-    const tokenHash = hashToken(token);
+    const tokenHash = linkDigest(beta, "reset", token);
 
     client = await db.connect();
     await client.query("BEGIN");

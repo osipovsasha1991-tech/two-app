@@ -1,17 +1,19 @@
-import { cookies } from "next/headers";
+import { admittedBetaUser, betaRequest, isBetaEnabled } from "@/lib/staging-beta-core.mjs";
+import { sessionDigest } from "@/lib/staging-beta";
+import { cookies, headers } from "next/headers";
 import { db } from "@/lib/db";
-import { createToken, hashToken } from "@/lib/auth";
+import { createToken } from "@/lib/auth";
 
 const COOKIE_NAME = "two_session";
 const SESSION_DURATION_DAYS = 30;
 
 export async function createSession(userId: string): Promise<void> {
   const token = createToken();
-  const tokenHash = hashToken(token);
+  const tokenHash = await sessionDigest(token);
   const cookieStore = await cookies();
   const previousToken = cookieStore.get(COOKIE_NAME)?.value;
   if (previousToken) {
-    await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(previousToken)]);
+    await db.query("DELETE FROM sessions WHERE token_hash = $1", [await sessionDigest(previousToken)]);
   }
 
   const expiresAt = new Date();
@@ -40,12 +42,13 @@ export async function getCurrentUser() {
     return null;
   }
 
-  const tokenHash = hashToken(token);
+  const tokenHash = await sessionDigest(token);
 
   const result = await db.query(
     `SELECT
        users.id,
        users.email,
+       users.created_at AS account_created,
        profiles.display_name,
        profiles.avatar_url
      FROM sessions
@@ -58,13 +61,17 @@ export async function getCurrentUser() {
     [tokenHash]
   );
 
-  return result.rows[0] ?? null;
+  const account = result.rows[0];
+  if (!account) return null;
+  if (isBetaEnabled(process.env) && betaRequest(process.env, await headers()) &&
+      !admittedBetaUser(process.env, account.email, account.account_created)) return null;
+  return { id: account.id, email: account.email, display_name: account.display_name, avatar_url: account.avatar_url };
 }
 
 export async function getCurrentSessionTokenHash(): Promise<string | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(COOKIE_NAME)?.value;
-  return token ? hashToken(token) : null;
+  return token ? await sessionDigest(token) : null;
 }
 
 export async function deleteCurrentSession(): Promise<void> {
@@ -72,7 +79,7 @@ export async function deleteCurrentSession(): Promise<void> {
   const token = cookieStore.get(COOKIE_NAME)?.value;
 
   try {
-    if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
+    if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [await sessionDigest(token)]);
   } finally {
     cookieStore.delete(COOKIE_NAME);
   }

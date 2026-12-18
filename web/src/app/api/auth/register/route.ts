@@ -1,10 +1,13 @@
+import { betaMailbox, betaRequest, betaSmtp, reserveBetaEmail, hasBetaSeat } from "@/lib/staging-beta-core.mjs";
+import { linkDigest } from "@/lib/staging-beta";
+import { sendBetaAccountEmail } from "@/lib/staging-beta-mail";
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { hashPassword, createToken, hashToken } from "@/lib/auth";
+import { hashPassword, createToken } from "@/lib/auth";
 import { sendEmail } from "@/lib/mailer";
 import { createRegistrationAcknowledgement, logRegistrationFailure, logVerificationEmailFailure, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
-import { consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, isValidPassword, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
+import { consumeRateLimit, consumeRequestRateLimit, getApplicationOrigin, isSameOriginRequest, isValidEmail, isValidPassword, jsonTooManyRequests, normalizeEmail, safeInternalPath } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { isStagingRecipientAllowed, parseStagingEmailAllowlist } from "@/lib/staging-config-core.mjs";
 
@@ -20,6 +23,7 @@ export async function POST(request: Request) {
     const body = await readBoundedJson(request, 16 * 1024);
     if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте введённые данные." }, { status: 400 });
 
+    const beta = betaRequest(process.env, request.headers);
     const email = normalizeEmail(typeof body.email === "string" ? body.email : "");
 
     const password =
@@ -40,7 +44,7 @@ export async function POST(request: Request) {
 
     registrationStage = "rate_limit";
     if (!(await consumeRequestRateLimit(request, "register", { globalLimit: 1000, ipLimit: 30, identity: email, identityLimit: 5, windowSeconds: 3600 }))) return jsonTooManyRequests();
-    if (process.env.TWO_DEPLOYMENT_ENV === "staging" &&
+    if (!beta && process.env.TWO_DEPLOYMENT_ENV === "staging" &&
         !isStagingRecipientAllowed(email, parseStagingEmailAllowlist(process.env.STAGING_SMTP_ALLOWED_RECIPIENTS))) {
       return createRegistrationAcknowledgement();
     }
@@ -59,10 +63,15 @@ export async function POST(request: Request) {
       );
     }
 
+    if (beta) {
+      if (!betaMailbox(email)) return NextResponse.json({ error: "Укажите адрес действующей почты." }, { status: 400 });
+      if (!betaSmtp(process.env)) return NextResponse.json({ error: "Регистрация пока недоступна." }, { status: 503 });
+      if (!await reserveBetaEmail(consumeRateLimit, email)) return jsonTooManyRequests();
+    }
     registrationStage = "password_hash";
     const passwordHash = await hashPassword(password);
     const token = createToken();
-    const tokenHash = hashToken(token);
+    const tokenHash = linkDigest(beta, "verify", token);
 
     registrationStage = "database_connect";
     client = await db.connect();
@@ -70,6 +79,11 @@ export async function POST(request: Request) {
     await client.query("BEGIN");
     transactionOpen = true;
 
+    if (beta && !await hasBetaSeat(client, process.env)) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+      return NextResponse.json({ error: "Все места в тестировании заняты." }, { status: 409 });
+    }
     registrationStage = "insert_user";
     const userResult = await client.query(
       `INSERT INTO users (email, password_hash)
@@ -108,7 +122,8 @@ export async function POST(request: Request) {
     verificationUrl.searchParams.set("next", next);
 
     try {
-      await sendEmail({
+      if (beta) await sendBetaAccountEmail(email, "verify", token);
+      else await sendEmail({
         to: email,
         subject: "Подтвердите регистрацию в TWO",
         html: `

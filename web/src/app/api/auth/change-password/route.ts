@@ -1,3 +1,4 @@
+import { betaRequest, isReviewer } from "@/lib/staging-beta-core.mjs";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword, verifyPassword } from "@/lib/auth";
@@ -10,6 +11,9 @@ export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Запрос отклонён." }, { status: 403 });
 
   const user = await getCurrentUser();
+  if (user && betaRequest(process.env, request.headers) && isReviewer(process.env, user.email)) {
+    return NextResponse.json({ error: "Для проверочного аккаунта изменение пароля отключено." }, { status: 403 });
+  }
   if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
 
   if (

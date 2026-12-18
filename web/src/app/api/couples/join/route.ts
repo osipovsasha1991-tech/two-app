@@ -1,3 +1,4 @@
+import { admittedBetaUser, betaRequest, isReviewer } from "@/lib/staging-beta-core.mjs";
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
     await client.query("SELECT set_config('app.invitation_hash', $1, true)", [invitationHash]);
 
     const initialInvite = await client.query(
-      `SELECT couple_id
+      `SELECT couple_id, created_by
        FROM couple_invites
        WHERE ${invitationColumn} = $1
          AND expires_at > NOW()
@@ -99,6 +100,14 @@ export async function POST(request: Request) {
       );
     }
 
+    if (betaRequest(process.env, request.headers)) {
+      const owner = (await client.query("SELECT email, created_at FROM users WHERE id = $1", [initialInvite.rows[0].created_by])).rows[0];
+      if (!owner || !admittedBetaUser(process.env, owner.email, owner.created_at) ||
+          isReviewer(process.env, owner.email) || isReviewer(process.env, user.email)) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Приглашение недоступно." }, { status: 403 });
+      }
+    }
     const coupleId = initialInvite.rows[0].couple_id;
 
     await client.query("SELECT set_config('app.couple_id', $1, true)", [coupleId]);

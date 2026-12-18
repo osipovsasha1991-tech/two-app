@@ -1,3 +1,4 @@
+import { betaRouteAllowed } from "@/lib/staging-beta-core.mjs";
 import { NextResponse, type NextRequest } from "next/server";
 import { isNotificationWorkerRequestAuthorized, isStagingBasicAuthorizationAllowed, isStagingCleanupRequestAuthorized, isStagingHealthCheckRequest } from "@/lib/staging-config-core.mjs";
 
@@ -13,7 +14,11 @@ export function proxy(request: NextRequest) {
   const publicHealthCheck = isStagingHealthCheckRequest(request.method, request.nextUrl.pathname);
   const authorizedCleanup = isStagingCleanupRequestAuthorized(request.method, request.nextUrl.pathname, authorization, process.env.STORAGE_CLEANUP_SECRET ?? "");
   const authorizedNotificationWorker = isNotificationWorkerRequestAuthorized(request.method, request.nextUrl.pathname, authorization, process.env.NOTIFICATION_WORKER_SECRET ?? "");
-  if (!publicHealthCheck && !authorizedCleanup && !authorizedNotificationWorker && !isStagingBasicAuthorizationAllowed(
+  const beta = betaRouteAllowed(process.env, request.headers, request.method, request.nextUrl.pathname);
+  if (!beta && request.headers.has("x-two-beta") && !authorization) {
+    return Response.json({ error: "Этот запрос недоступен в бета-версии." }, { status: 403, headers });
+  }
+  if (!beta && !publicHealthCheck && !authorizedCleanup && !authorizedNotificationWorker && !isStagingBasicAuthorizationAllowed(
     authorization,
     process.env.STAGING_ACCESS_USER ?? "",
     process.env.STAGING_ACCESS_PASSWORD ?? ""

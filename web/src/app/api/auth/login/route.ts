@@ -1,9 +1,10 @@
+import { admittedBetaUser, betaRequest } from "@/lib/staging-beta-core.mjs";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { verifyPassword } from "@/lib/auth";
 import { createSession } from "@/lib/session";
 import { createLoginFailureAcknowledgement } from "@/lib/api-safety-core.mjs";
-import { consumeRequestRateLimit, isSameOriginRequest, isValidEmail, jsonTooManyRequests, normalizeEmail } from "@/lib/security";
+import { consumeRateLimit, consumeRequestRateLimit, isSameOriginRequest, isValidEmail, jsonTooManyRequests, normalizeEmail } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 
 const DUMMY_PASSWORD_HASH = "$2b$12$lGCNe3pxabpE9v4/fQ5bUu20xKB/VqghuwduFVsU3fLzxa0IovSNO";
@@ -28,15 +29,18 @@ export async function POST(request: Request) {
       );
     }
 
+    const beta = betaRequest(process.env, request.headers);
+    if (beta && !await consumeRateLimit("beta-login:" + email, 10, 900)) return jsonTooManyRequests();
     const result = await db.query(
-      `SELECT id, password_hash, email_verified_at
+      `SELECT id, password_hash, email_verified_at, created_at
        FROM users
        WHERE LOWER(email) = $1
        LIMIT 1`,
       [email]
     );
 
-    const user = result.rows[0];
+    const candidate = result.rows[0];
+    const user = beta && !admittedBetaUser(process.env, email, candidate?.created_at) ? undefined : candidate;
 
     const passwordMatches = await verifyPassword(
       password,
