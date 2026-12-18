@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "beta-release.py"))["main"].__globals__
 APP, WIDGET = G["APP"], G["WIDGET"]
-TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "661ebeaee9e6385fea186863e5c1761b3e43699f"
+TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "ede80e70f6ff591ce1081c58ed02343160e9efbb"
 FINGERPRINT = hashlib.sha1(LEAF).hexdigest()
 PRINCIPAL = "osipovsasha1991-tech"
 VALUES = dict.fromkeys(G["REQUIRED"], "synthetic-placeholder")
