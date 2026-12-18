@@ -4,8 +4,8 @@ The TestFlight scheme connects to only-two.ru using the existing beta identities
 
 The standard export is eligible for external testing. It is not restricted by Apple
 to internal testing. This tool cannot submit a review or assign testers. The owner
-must separately check automatic distribution, approve Beta App Review and invite
-the one intended tester in App Store Connect. Do not retry an uncertain upload.
+must separately check automatic distribution, request Beta App Review and verify
+the external group limit of 20 testers in App Store Connect. Do not retry an uncertain upload.
 """
 import contextlib
 from datetime import datetime, timezone
@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "c7cee02d006e554769c49c4b31f3ec80126bcb79"
+SOURCE = "ef9fb2203baa0c801ea4a0cfed2c7520709561c0"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
