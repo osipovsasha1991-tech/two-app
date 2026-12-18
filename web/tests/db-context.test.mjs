@@ -22,6 +22,7 @@ test("RLS context is transaction-local and derived from a verified session", asy
   const client = makeClient({ session: "user-a", membership: { couple_id: "couple-a", role: "owner" } });
   await initializeDatabaseContext(client, "opaque-session-hash");
   assert.equal(client.calls[0].values[0], "opaque-session-hash");
+  assert.ok(client.calls.some(({ values }) => values[0] === "app.calendar_v2" && values[1] === "1"));
   for (const call of client.calls.filter(({ sql }) => sql.includes("set_config"))) {
     assert.match(call.sql, /set_config\(\$1, \$2, true\)/u, "every context setting must be transaction-local");
   }

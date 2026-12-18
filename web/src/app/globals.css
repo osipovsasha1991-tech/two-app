@@ -667,6 +667,16 @@ a:focus-visible:not([data-button-variant="primary"]) {
   overflow-wrap: anywhere;
 }
 
+@media (max-width: 430px) {
+  .calendar-workspace .calendar-event-card > div:first-child {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .calendar-workspace .calendar-event-card > div:first-child > :first-child {
+    flex: 1 0 min(100%, 11rem);
+  }
+}
+
 .calendar-period-select {
   position: relative;
   z-index: 1;

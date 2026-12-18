@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import AppDialog from "@/components/app-dialog";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 import { formatNotificationBody } from "@/lib/notification-core.mjs";
+import { CALENDAR_DATA_UPDATED_EVENT } from "@/lib/calendar-refresh.mjs";
 import { useNotificationDevice } from "./notification-device";
 
 type Settings = {
@@ -50,6 +51,7 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [details,setDetails]=useState(false);
   const [messages,setMessages]=useState<{enabled:boolean;sounds:boolean}|null>(null);
   const [testCode, setTestCode] = useState<number>();
   const [testResult,resultText]=useState("");
@@ -65,6 +67,7 @@ export default function NotificationCenter() {
       setItems(result.notifications);
       setUnreadCount(result.unreadCount);
       setSettings(result.settings);
+      setDetails(result.partnerDetails===true);
       if(result.messages)setMessages(result.messages);
       setMessage("");
     } catch (error) {
@@ -81,6 +84,12 @@ export default function NotificationCenter() {
   // The fetch synchronizes the unread badge with server state; it is not derived from local props.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const refresh = () => void load();
+    window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
+  }, [load]);
 
   useEffect(() => {
     const refresh = () => setRelativeNow(new Date());
@@ -215,6 +224,16 @@ export default function NotificationCenter() {
       <div className="grid gap-4 pr-1">
         <section aria-label="Настройки уведомлений" className="rounded-2xl bg-[var(--ivory)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
+          <label className="mt-3 flex min-h-11 items-center justify-between gap-3 text-sm">
+            <span>Подробности напоминаний партнёра<small className="mt-1 block text-[var(--muted)]">Показывать название или имя и дату на экране блокировки всех моих устройств</small></span>
+            <input type="checkbox" className="size-5 shrink-0" checked={details} disabled={busy || loading}
+              onChange={async event=>{
+                const enabled=event.target.checked;
+                setBusy(true);
+                try {await send("partner-details",{enabled});setDetails(enabled);setMessage("");}
+                catch {setMessage("Не удалось сохранить настройку.");} finally {setBusy(false);}
+              }}/>
+          </label>
           <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
           <div className="mt-4 border-t border-[var(--line)] pt-3">
             <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>

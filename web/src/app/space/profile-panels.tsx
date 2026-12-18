@@ -1,4 +1,5 @@
 "use client";
+import BirthdaysPanel from "./birthdays-panel";
 import {ShareButton} from "./smart-cards";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
@@ -12,7 +13,7 @@ import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 type Preference = { id: string; categoryKey: string; categoryLabel: string; answer: string; visibility: "private" | "partner"; isMine: boolean };
 type WishlistItem = { id: string; title: string; url: string | null; description: string; imageUrl: string | null; price: string | null; currency: string; priority: number; category: string; status: "want" | "received" | "archived"; visibility: "private" | "partner"; isMine: boolean; createdAt: string };
 type RelationshipDate = { id: string; kind: string; title: string; eventDate: string; showInCalendar: boolean; showOnHome: boolean; sensitive: boolean };
-type Child = { id: string; display_name: string | null; birthday: string; show_in_calendar: boolean };
+
 type DeleteRequest = { kind: "preference" | "wishlist" | "date" | "child"; id: string; label: string };
 
 const preferenceCategories = [
@@ -29,7 +30,6 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   const [items, setItems] = useState<WishlistItem[]>([]);
   const [plannedIds, setPlannedIds] = useState<string[]>([]);
   const [dates, setDates] = useState<RelationshipDate[]>([]);
-  const [children, setChildren] = useState<Child[]>([]);
   const [categoryKey, setCategoryKey] = useState(gender === "woman" ? "flowers" : "food");
   const [editingPreference, setEditingPreference] = useState<string | null>(null);
   const [customCategory, setCustomCategory] = useState("");
@@ -60,9 +60,6 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   const [showDateInCalendar, setShowDateInCalendar] = useState(true);
   const [showDateOnHome, setShowDateOnHome] = useState(true);
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
-  const [childName, setChildName] = useState("");
-  const [childBirthday, setChildBirthday] = useState("");
-  const [showChildInCalendar, setShowChildInCalendar] = useState(true);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -102,7 +99,6 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       setItems(wishlistData.items ?? []);
       setPlannedIds(surpriseData.plannedItemIds ?? []);
       setDates(milestoneData?.dates ?? []);
-      setChildren(milestoneData?.children ?? []);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось загрузить данные профиля.");
     } finally { setLoading(false); }
@@ -231,22 +227,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
     setSensitive(date.sensitive); setShowDateInCalendar(date.showInCalendar); setShowDateOnHome(date.showOnHome);
   }
 
-  async function submitChild(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true);
-    try {
-      const payload = { action: "child", name: childName || null, date: childBirthday, showInCalendar: showChildInCalendar };
-      const response = await fetch("/api/couples/milestones", { method: editingChildId ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(editingChildId ? { id: editingChildId, ...payload } : payload) });
-      const result = await response.json(); if (!response.ok) throw new Error(result.error || "Не удалось сохранить дату.");
-      resetChildForm(); notifyCalendarDataUpdated(); await load();
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить дату."); }
-    finally { setBusy(false); }
-  }
-
-  function resetChildForm() { setEditingChildId(null); setChildName(""); setChildBirthday(""); setShowChildInCalendar(true); }
-
-  function editChild(child: Child) {
-    setEditingChildId(child.id); setChildName(child.display_name ?? ""); setChildBirthday(child.birthday); setShowChildInCalendar(child.show_in_calendar);
-  }
+  function resetChildForm() { setEditingChildId(null); }
 
   async function deleteItem() {
     if (!confirmDelete) return;
@@ -307,8 +288,9 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
       {tab === "shared" && <div className="mt-5 grid gap-5">{!hasCouple ? <div className="rounded-xl bg-[var(--ivory)] p-4"><p className="text-sm">Совместные даты появятся после создания пространства TWO или присоединения к паре.</p><a data-button-variant="primary" href="/setup" className="mt-3 inline-block rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Создать пространство или присоединиться</a></div> : <>
         <form onSubmit={submitDate} className="grid gap-3 rounded-xl bg-[var(--ivory)] p-4"><h3 className="font-serif text-xl">{editingDateId ? "Изменить важную дату" : "Важная дата"}</h3><label className="grid gap-1 text-sm">Тип<select disabled={Boolean(editingDateId)} value={dateKind} onChange={(event) => { const kind = event.target.value; setDateKind(kind); if (kind === "first_sex") { setSensitive(true); setShowDateOnHome(false); setShowDateInCalendar(false); } else if (!editingDateId) { setSensitive(false); setShowDateOnHome(true); setShowDateInCalendar(true); } }} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3 disabled:opacity-70">{[["relationship_start", "Начало отношений"], ["first_kiss", "Первый поцелуй"], ["first_sex", "Первая близость"], ["wedding", "Свадьба"], ["custom", "Своя дата"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{dateKind === "custom" && <label className="grid gap-1 text-sm">Название<input required maxLength={120} value={dateTitle} onChange={(event) => setDateTitle(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>}<label className="grid gap-1 text-sm">Дата<input type="date" required value={dateValue} onChange={(event) => setDateValue(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>{["first_sex"].includes(dateKind) && <><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={sensitive} onChange={(event) => setSensitive(event.target.checked)} />Отметить дату как интимную</label><p className="text-xs leading-5 text-[var(--muted)]">Интимные даты скрыты в календаре и на главной по умолчанию. Отдельно включите нужные места показа.</p></>}<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showDateInCalendar} onChange={(event) => setShowDateInCalendar(event.target.checked)} />Показывать в календаре</label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showDateOnHome} onChange={(event) => setShowDateOnHome(event.target.checked)} />Показывать на главной</label><div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">{busy ? "Сохраняем…" : editingDateId ? "Сохранить дату" : "Добавить дату"}</button>{editingDateId && <button type="button" disabled={busy} onClick={resetDateForm} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div></form>
         <div className="grid gap-2">{dates.map((date) => <article key={date.id} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--line)] p-3"><div><p className="text-sm font-medium">{date.title}</p><p className="text-xs text-[var(--muted)]">{new Date(`${date.eventDate}T00:00:00`).toLocaleDateString("ru-RU")}{date.sensitive ? " · интимная дата" : ""}</p><p className="mt-1 text-xs text-[var(--muted)]">Календарь: {date.showInCalendar ? "показывается" : "скрыта"} · Главная: {date.showOnHome ? "показывается" : "скрыта"}</p></div><div className="flex shrink-0 gap-3"><button type="button" onClick={() => editDate(date)} className="text-sm text-[var(--forest)]">Изменить</button><button type="button" onClick={() => setConfirmDelete({ kind: "date", id: date.id, label: date.title })} className="text-sm text-[var(--color-error)]">Удалить</button></div></article>)}{!dates.length && <p className="text-sm text-[var(--muted)]">Добавьте дату, которая важна для вас двоих.</p>}</div>
-        <form onSubmit={submitChild} className="grid gap-3 rounded-xl bg-[var(--ivory)] p-4"><h3 className="font-serif text-xl">{editingChildId ? "Изменить день рождения ребёнка" : "День рождения ребёнка"}</h3><label className="grid gap-1 text-sm">Имя (необязательно)<input maxLength={80} value={childName} onChange={(event) => setChildName(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><label className="grid gap-1 text-sm">Дата рождения<input type="date" required value={childBirthday} onChange={(event) => setChildBirthday(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showChildInCalendar} onChange={(event) => setShowChildInCalendar(event.target.checked)} />Показывать день рождения в календаре</label><div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">{busy ? "Сохраняем…" : editingChildId ? "Сохранить" : "Добавить дату"}</button>{editingChildId && <button type="button" disabled={busy} onClick={resetChildForm} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div></form>
-        {children.map((child) => <article key={child.id} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--line)] p-3"><div><p className="text-sm font-medium">{child.display_name || "День рождения ребёнка"}</p><p className="text-xs text-[var(--muted)]">{new Date(`${child.birthday}T00:00:00`).toLocaleDateString("ru-RU")}{child.show_in_calendar ? " · в календаре" : " · скрыто"}</p></div><div className="flex gap-3"><button type="button" onClick={() => editChild(child)} className="text-sm text-[var(--forest)]">Изменить</button><button type="button" onClick={() => setConfirmDelete({ kind: "child", id: child.id, label: child.display_name || "день рождения" })} className="text-sm text-[var(--color-error)]">Удалить</button></div></article>)}
+        <BirthdaysPanel editing={editingChildId} onEdit={setEditingChildId}
+          onSaved={()=>{resetChildForm(); notifyCalendarDataUpdated();}}
+          onDeleteChild={(id,label)=>setConfirmDelete({kind:"child",id,label})}/>
       </>}</div>}
     </>}
     {confirmDelete && <AppDialog title="Удалить запись?" description={`«${confirmDelete.label}» будет удалена. Это действие нельзя отменить.`} onClose={() => setConfirmDelete(null)} closeDisabled={busy}><div className="grid gap-3"><button type="button" disabled={busy} onClick={() => void deleteItem()} className="rounded-xl bg-[var(--color-error)] px-4 py-3 text-sm font-medium text-white">{busy ? "Удаляем…" : "Удалить"}</button><button type="button" disabled={busy} onClick={() => setConfirmDelete(null)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button></div></AppDialog>}

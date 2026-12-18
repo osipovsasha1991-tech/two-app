@@ -246,7 +246,15 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
       await expect(memoriesTab).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.body.style.overflow)).not.toBe("hidden");
     }
-    await page.reload();
+    // The document load precedes hydration and the gallery's album-specific fetch.
+    const [restoredAlbum] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/couples/photos" && url.searchParams.get("albumId") === sharedAlbumId;
+      }),
+      page.reload(),
+    ]);
+    expect(restoredAlbum.status()).toBe(200);
     await expect(page.getByRole("heading", { name: "TWO browser photo album" })).toBeVisible();
     await page.getByRole("button", { name: "← Назад к альбомам" }).click();
     await expect(page.getByRole("tab", { name: "Общие альбомы" })).toHaveAttribute("aria-selected", "true");

@@ -28,12 +28,20 @@ self.addEventListener("pushsubscriptionchange",event=>{
 });
 
 self.addEventListener("push", (event) => {
-  let tag, hint, test=false;
+  let tag, hint, partnerBody, partnerTitle, test=false;
   try {
     const data = event.data?.json();
     if(data?.type==="message" && typeof data.hint==="string" && /^[a-f0-9]{32}$/.test(data.hint)) hint=data.hint;
     test=data?.type==="push_test";
     if (typeof data?.tag === "string" && /^two-[a-f0-9]{24}$/.test(data.tag)) tag = data.tag;
+    if (tag && data?.type==="partner_reminder") {
+      partnerBody="У вас новое напоминание.";
+      if (data.title==="TWO · Напоминание о событии" && typeof data.body==="string" &&
+        data.body.length<=280 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(data.body)) {
+        partnerTitle=data.title;
+        partnerBody=data.body;
+      }
+    }
   } catch { /* Notification content and destinations stay fixed in the worker. */ }
   if(hint)event.waitUntil((async()=>{
     try{
@@ -46,14 +54,14 @@ self.addEventListener("push", (event) => {
   })());
   event.waitUntil((async()=>{
     const options = {
-    body: hint?"У вас новое сообщение в TWO":test?"Проверка уведомлений TWO":"В TWO есть новое напоминание.",
+    body: hint?"У вас новое сообщение в TWO":test?"Проверка уведомлений TWO":partnerBody||"В TWO есть новое напоминание.",
     icon: "/icon1",
     badge: "/icon1",
     ...(tag ? { tag } : {}),
     renotify: false,
     data: hint?{hint}:!test && tag?{reminder:tag}:{ path: "/space" },
     };
-    try { await self.registration.showNotification("TWO", options); }
+    try { await self.registration.showNotification(partnerTitle || "TWO", options); }
     catch {
       try { await self.registration.showNotification("TWO", {body:options.body,data:options.data}); }
       catch {

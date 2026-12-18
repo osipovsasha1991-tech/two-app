@@ -1,3 +1,4 @@
+import { birthdaySources } from "@/lib/birthday-sources";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -62,12 +63,12 @@ export async function GET(request: Request) {
               OR COALESCE(ends_at, starts_at) >= $1::timestamptz
               OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
             ORDER BY starts_at LIMIT 500`, [nowDate, rangeEnd]),
-          queryAtStage("load_birthdays", `SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+          queryAtStage("load_birthdays", `SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
             WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
               SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
             )))`, [user.id]),
           queryAtStage("load_relationship_dates", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates"),
-          queryAtStage("load_children", "SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE"),
+          queryAtStage("load_children", birthdaySources(false)),
         ]);
         const exceptions = events.rows.length
           ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])

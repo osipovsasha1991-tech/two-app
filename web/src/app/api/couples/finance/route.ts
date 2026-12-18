@@ -1,3 +1,4 @@
+import { lockedMemberIds } from "@/lib/couple-membership";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -86,8 +87,7 @@ export async function POST(request: Request) {
     try {
       await client.query("BEGIN");
       await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [auth.coupleId]);
-      const members = await client.query("SELECT user_id AS id FROM couple_members WHERE couple_id=$1 ORDER BY user_id FOR KEY SHARE", [auth.coupleId]);
-      const ids = members.rows.map((row) => String(row.id));
+      const ids = await lockedMemberIds(client, auth.coupleId);
       if (!ids.includes(auth.user.id)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Участник пары не найден." }, { status: 403, headers: noStore }); }
 
       if (kind === "expense") {
@@ -179,8 +179,8 @@ export async function PATCH(request: Request) {
       const client=await db.connect(); let destroy=false;
       try {
         await client.query("BEGIN"); await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE",[auth.coupleId]);
-        const members=await client.query("SELECT user_id AS id FROM couple_members WHERE couple_id=$1 ORDER BY user_id FOR KEY SHARE",[auth.coupleId]);
-        const ids=members.rows.map((row)=>String(row.id));
+        const ids = await lockedMemberIds(client, auth.coupleId);
+        if (!ids.includes(auth.user.id)) { await client.query("ROLLBACK"); return NextResponse.json({error:"Участник пары не найден."},{status:403,headers:noStore}); }
         if(!ids.includes(paidBy)){await client.query("ROLLBACK");return NextResponse.json({error:"Плательщик не является участником пары."},{status:400,headers:noStore});}
         if(tripId){const trip=await client.query("SELECT 1 FROM couple_trips WHERE id=$1 AND couple_id=$2 AND status<>'archived'",[tripId,auth.coupleId]);if(!trip.rowCount){await client.query("ROLLBACK");return NextResponse.json({error:"Путешествие не найдено."},{status:404,headers:noStore});}}
         const split=buildExpenseSplits({amount,method:method as "equal"|"percent"|"amount"|"payer",paidBy,members:ids.map((memberId)=>({id:memberId})),distribution:input.distribution&&typeof input.distribution==="object"?input.distribution as Record<string,string|number>: {}});

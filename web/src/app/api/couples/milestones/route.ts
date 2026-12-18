@@ -87,7 +87,8 @@ export async function PATCH(request: Request) {
     if (input.action === "child") {
       const name = input.name === null || input.name === "" ? null : typeof input.name === "string" ? input.name.trim() : undefined;
       if (name === undefined || (name && name.length > 80)) return NextResponse.json({ error: "Проверьте имя." }, { status: 400 });
-      const result = await db.query("UPDATE couple_children SET display_name=$3, birthday=$4::date, show_in_calendar=$5, updated_at=NOW() WHERE id=$1 AND couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1) RETURNING id", [id, user.id, name, date, input.showInCalendar !== false]);
+      if ("showInCalendar" in input && typeof input.showInCalendar !== "boolean") return NextResponse.json({ error: "Проверьте видимость даты." }, { status: 400 });
+      const result = await db.query("UPDATE couple_children SET display_name=$3, birthday=$4::date, show_in_calendar=COALESCE($5::boolean,show_in_calendar), updated_at=NOW() WHERE id=$1 AND couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1) RETURNING id", [id, user.id, name, date, input.showInCalendar ?? null]);
       if (!result.rowCount) return NextResponse.json({ error: "Дата не найдена." }, { status: 404 });
       return NextResponse.json({ success: true });
     }

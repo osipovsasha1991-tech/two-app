@@ -1,3 +1,4 @@
+import { birthdaySources } from "@/lib/birthday-sources";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, addCalendarDays, relationshipMilestones } from "@/lib/calendar-core.mjs";
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import { buildNotificationDeliveryCandidates } from "@/lib/notification-push-core.mjs";
@@ -28,14 +29,14 @@ export async function loadNotificationSourceData(query: Queryable, userId: strin
       WHERE starts_at < $2::timestamptz AND (COALESCE(ends_at, starts_at) >= $1::timestamptz
         OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
       ORDER BY starts_at LIMIT 500`, [start, end]),
-    queryAtStage(query, "load_notification_birthdays", `SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+    queryAtStage(query, "load_notification_birthdays", `SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
       WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
         SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
       )))`, [userId]),
     // Sensitive milestones are hidden by default in the profile. A saved explicit
     // calendar opt-in is the privacy setting that permits calendar/reminder use.
     queryAtStage(query, "load_notification_milestones", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE"),
-    queryAtStage(query, "load_notification_children", "SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE AND birthday IS NOT NULL"),
+    queryAtStage(query, "load_notification_children", birthdaySources(true)),
     queryAtStage(query, "load_notification_entries", `SELECT id, title, collection_category, details, calendar_event_id, completed_at
       FROM couple_entries WHERE kind='collection' AND collection_category IN ('travel','task','goal')
       ORDER BY created_at DESC LIMIT 500`),

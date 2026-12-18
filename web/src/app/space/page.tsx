@@ -119,6 +119,7 @@ export default function Home() {
   const [focusTripId, setFocusTripId] = useState<string | null>(null);
   const [focusWishlistItemId, setFocusWishlistItemId] = useState<string | null>(null);
   const [focusPhotoId, setFocusPhotoId] = useState<string | null>(null);
+  const [reminderMissing,setReminderMissing]=useState(false);
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
   const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
   const [calendarCreateEventRequested, setCalendarCreateEventRequested] = useState(false);
@@ -470,13 +471,16 @@ export default function Home() {
         void fetch("/api/notifications?reminder=" + reminder, {cache:"no-store",signal})
           .then(response => response.ok ? response.json() : null)
           .then(data => {
-            if (signal.aborted || original !== location.href || !data?.target) return;
+            if (signal.aborted || original !== location.href) return;
+            if (!data?.target) { setReminderMissing(true); return; }
+            setReminderMissing(false);
             const target = new URLSearchParams(data.target);
             history.replaceState(history.state, "", "/space?" + target);
             syncTab();
-          }).catch(() => { /* Keep the calendar available for an expired reminder. */ });
+          }).catch(() => { if (!signal.aborted) setReminderMissing(true); });
       }
       const tab = params.get("tab") || "home";
+      if (!reminder) setReminderMissing(false);
       const nextTab = tabs.some((item) => item.id === tab) ? tab : "home";
       pendingScrollRestore.current = typeof event?.state?.twoScrollY === "number"
         ? event.state.twoScrollY
@@ -688,7 +692,8 @@ export default function Home() {
             </div>
         </div>}
         {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>
-          <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
+          {reminderMissing && <p role="status" className="mb-3 text-sm text-[var(--muted)]">Событие больше недоступно.</p>}
+          <CalendarView accountKey={profileId+":"+(couple?.id??"")} hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         </div>}
         {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
             {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
