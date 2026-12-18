@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SignIn: View {
     enum Step: String {
+        case email = "Введите email"
         case signIn = "С возвращением"
         case register = "Создать аккаунт"
         case recover = "Восстановить пароль"
@@ -12,7 +13,14 @@ struct SignIn: View {
     @State private var email = ""
     @State private var name = ""
     @State private var password = ""
+    #if TWO_LIVE_BETA
+    @State private var step: Step = .email
+    @Environment(\.scenePhase) private var phase
+    @State private var pendingRegistration: (address: String, secret: String, until: Date)?
+    @State private var leftForMail = false
+    #else
     @State private var step: Step = .signIn
+    #endif
     @State private var status = ""
     @State private var busy = false
     @FocusState private var focus: Int?
@@ -23,11 +31,14 @@ struct SignIn: View {
     var body: some View {
         NavigationStack {
             Page(spacing: 20) {
-                BrandHeader(title: step == .signIn ? "Всё важное.\nВместе." : step.rawValue,
+                BrandHeader(title: step == .signIn && !emailFirst ? "Всё важное.\nВместе." : step.rawValue,
                             subtitle: introduction)
                     .padding(.top, focus == nil && step == .signIn ? 38 : 8)
                     .padding(.bottom, focus == nil && step == .signIn ? 10 : 0)
                 VStack(alignment: .leading, spacing: 16) {
+                    if emailFirst && step != .email {
+                        Text(email).font(.headline).textSelection(.enabled).privacySensitive()
+                    } else {
                     FieldLabel(title: "Электронная почта") {
                         TextField("Адрес почты", text: $email)
                             .keyboardType(.emailAddress).textContentType(.username)
@@ -35,8 +46,9 @@ struct SignIn: View {
                             .submitLabel(hasPassword ? .next : .send)
                             .accessibilityIdentifier("auth.email")
                     }
+                    }
                     if problemField == 0 { feedback }
-                    if step == .register {
+                    if step == .register && !emailFirst {
                         FieldLabel(title: "Как вас зовут") {
                             TextField("Имя", text: $name).textContentType(.givenName)
                                 .focused($focus, equals: 2).submitLabel(.next).accessibilityIdentifier("auth.name")
@@ -44,7 +56,7 @@ struct SignIn: View {
                         if problemField == 2 { feedback }
                     }
                     if hasPassword {
-                        FieldLabel(title: "Пароль") {
+                        FieldLabel(title: step == .register ? "Придумайте пароль" : "Пароль") {
                             SecureField(step == .register ? "От 6 символов" : "Введите пароль", text: $password)
                                 .textContentType(step == .register ? .newPassword : .password)
                                 .focused($focus, equals: 1).submitLabel(.go).accessibilityIdentifier("auth.password")
@@ -55,6 +67,7 @@ struct SignIn: View {
                         Task { await submit() }
                     } label: {
                         if busy { ProgressView().tint(.white).accessibilityLabel("Отправляем") }
+                        else if step == .email { Text("Продолжить") }
                         else { Text(step == .signIn ? "Войти" : step == .register ? "Зарегистрироваться" : "Отправить письмо") }
                     }.buttonStyle(ForestButton()).accessibilityIdentifier("auth.submit")
                     if step == .signIn {
@@ -65,9 +78,19 @@ struct SignIn: View {
                         }
                     }
                 }.card()
+                if emailFirst {
+                    if step != .email {
+                        Button("Изменить email") { select(.email); focus = 0 }
+                            .buttonStyle(SoftButton()).accessibilityIdentifier("auth.changeEmail")
+                    }
+                    if step == .recover || step == .resend {
+                        Button("Вернуться ко входу") { select(.signIn) }.buttonStyle(TextAction())
+                    }
+                } else {
                 Button(step == .signIn ? "Создать аккаунт" : "Вернуться ко входу") {
                     select(step == .signIn ? .register : .signIn)
                 }.buttonStyle(SoftButton()).accessibilityIdentifier("auth.mode")
+                }
                 NavigationLink("Конфиденциальность") { PrivacyPage() }
                     .buttonStyle(TextAction()).frame(maxWidth: .infinity)
                 #if TWO_STAGING
@@ -94,6 +117,26 @@ struct SignIn: View {
                 #endif
             }
             .disabled(busy)
+            #if TWO_LIVE_BETA
+            .task(id: pendingRegistration?.until) {
+                guard let deadline = pendingRegistration?.until else { return }
+                try? await Task.sleep(for: .seconds(300))
+                if !Task.isCancelled, pendingRegistration?.until == deadline { pendingRegistration = nil }
+            }
+            .onDisappear { pendingRegistration = nil }
+            .onChange(of: phase) { _, value in
+                guard let pending = pendingRegistration else { return }
+                if value == .background { leftForMail = true }
+                guard value == .active, leftForMail else { return }
+                pendingRegistration = nil
+                guard !busy, pending.until > Date(), step == .signIn, password.isEmpty,
+                      email == pending.address, store.access == .signedOut else { return }
+                Task {
+                    guard step == .signIn, email == pending.address, store.access == .signedOut else { return }
+                    await submit(confirmation: pending.secret)
+                }
+            }
+            #endif
             .onSubmit {
                 if focus == 0 && step == .register { focus = 2 }
                 else if (focus == 0 || focus == 2) && hasPassword { focus = 1 }
@@ -103,9 +146,17 @@ struct SignIn: View {
     }
 
     @State private var problemField: Int?
+    private var emailFirst: Bool {
+        #if TWO_LIVE_BETA
+        return true
+        #else
+        return false
+        #endif
+    }
     private var hasPassword: Bool { step == .register || step == .signIn }
     private var introduction: String {
         switch step {
+        case .email: return store.pendingInvite == nil ? "Войдите или создайте аккаунт TWO." : "Войдите, чтобы принять приглашение."
         #if TWO_LIVE_BETA
         case .signIn: return "Войдите с аккаунтом only-two.ru. Изменения будут видны и в веб-версии."
         case .register: return "Аккаунт общий с only-two.ru. Подтвердите адрес в браузере и вернитесь сюда, чтобы войти."
@@ -132,13 +183,19 @@ struct SignIn: View {
     private func select(_ next: Step) {
         focus = nil
         problemField = nil
+        #if TWO_LIVE_BETA
+        pendingRegistration = nil
+        #endif
         step = next
         password = ""
         status = ""
     }
 
-    private func submit() async {
+    private func submit(confirmation: String? = nil) async {
         guard !busy else { return }
+        #if TWO_LIVE_BETA
+        pendingRegistration = nil
+        #endif
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         problemField = nil
         status = ""
@@ -159,12 +216,25 @@ struct SignIn: View {
         #endif
         do {
             switch step {
+            case .email:
+                #if TWO_LIVE_BETA
+                let route = try await store.client.emailStep(address)
+                guard !Task.isCancelled, store.access == .signedOut else { return }
+                switch route {
+                case .login(let checked): email = checked; select(.signIn)
+                case .signup(let checked): email = checked; select(.register)
+                }
+                focus = 1
+                #else
+                select(.signIn)
+                #endif
             case .signIn:
-                guard !password.isEmpty else { problemField = 1; status = "Введите пароль."; return }
-                try await store.signIn(email: address, password: password)
+                let credential = confirmation ?? password
+                guard !credential.isEmpty else { problemField = 1; status = "Введите пароль."; return }
+                try await store.signIn(email: address, password: credential)
             case .register:
                 let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !displayName.isEmpty, displayName.utf16.count <= 60 else {
+                guard emailFirst || (!displayName.isEmpty && displayName.utf16.count <= 60) else {
                     problemField = 2; status = "Введите имя длиной до 60 символов."; return
                 }
                 guard AccountInput.validPassword(password) else {
@@ -187,8 +257,13 @@ struct SignIn: View {
                     return
                 }
                 #endif
+                #if TWO_LIVE_BETA
+                let registrationSecret = password
+                let body = Login(email: address, password: registrationSecret)
+                #else
                 let body = Registration(email: address, password: password,
                                         displayName: displayName, next: next)
+                #endif
                 let reply = try await store.client.write(.register, body: body, as: Acknowledged.self)
                 #if TWO_LIVE_BETA
                 guard reply.success == true else { throw Failure.invalid }
@@ -197,6 +272,11 @@ struct SignIn: View {
                 #endif
                 select(.signIn)
                 status = "Проверьте почту. Подтвердите адрес в браузере и вернитесь сюда, чтобы войти. Если аккаунт уже есть, войдите с паролем."
+                #if TWO_LIVE_BETA
+                leftForMail = false
+                pendingRegistration = (address, registrationSecret, Date().addingTimeInterval(300))
+                status = "Подтвердите email по ссылке из письма и вернитесь в TWO. В течение пяти минут вход продолжится автоматически."
+                #endif
             case .recover, .resend:
                 let body: Fields = ["email":.s(address),"next":.s(next)]
                 let recovering = step == .recover
@@ -257,24 +337,14 @@ struct AccountLink: View {
 
 struct Setup: View {
     @Environment(Store.self) var store
-    #if TWO_GUEST
-    @State private var name = "Наш TWO"
-    #else
     @State private var name = ""
-    #endif
     @State private var code = ""
     @State private var deletion = false
 
     var body: some View {
         NavigationStack {
             Page(spacing: 20) {
-                #if TWO_GUEST
-                BrandHeader(title: "Добро пожаловать в TWO", subtitle: "Вы вошли как гость. Создайте пространство или примите приглашение партнёра.")
-                Text("Тестовый профиль привязан к этому iPhone. Данные хранятся на сервере TWO. Используйте вымышленные данные.")
-                    .font(.footnote).foregroundStyle(Ink.detail)
-                #else
                 BrandHeader(title: "Ваш общий мир", subtitle: "Создайте пространство для двоих или примите приглашение.")
-                #endif
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Название пространства") {
                         TextField("Например, Наш дом", text: $name).accessibilityIdentifier("setup.name")
@@ -307,9 +377,7 @@ struct Setup: View {
                     Button("Принять приглашение") { join(true) }.buttonStyle(SoftButton())
                         .disabled(code.isEmpty && store.pendingInvite == nil).accessibilityIdentifier("setup.join")
                 }.card()
-                #if !TWO_GUEST
                 Button("Выйти из аккаунта") { Task { await store.perform { try await store.logout() } } }.buttonStyle(TextAction())
-                #endif
                 Button("Запросить удаление аккаунта", role: .destructive) { deletion = true }.frame(minHeight: 44)
             }.disabled(store.busy).overlay { if store.busy { ProgressView() } }
             .sheet(isPresented: $deletion) { DeletionForm() }

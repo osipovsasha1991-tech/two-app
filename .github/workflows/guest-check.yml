@@ -1,4 +1,4 @@
-name: TWO guest beta validation
+name: TWO email beta validation
 on:
   push:
     branches: [codex/two-testflight-guest]
@@ -16,11 +16,11 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
-      - name: Compile guest app and widgets for iPhone
+      - name: Compile account app and widgets for iPhone
         run: |
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-TestFlight -configuration TestFlight \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Guest.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
           python3 Tools/verify-staging-archive.py "$RUNNER_TEMP/Guest.xcarchive"
-      - name: Check guest session and links
-        run: swift test -Xswiftc -DTWO_LIVE_BETA -Xswiftc -DTWO_GUEST --filter LiveBetaTests
+      - name: Check email authentication, session and links
+        run: swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests

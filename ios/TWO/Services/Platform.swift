@@ -48,17 +48,9 @@ enum Platform {
         let cache = OfflineCache()
         #else
         let transport = HTTPS()
-        #if TWO_GUEST
-        let vaultName = environment.host + ".guest-v1"
-        #else
         let vaultName = environment.host
-        #endif
         let client = Client(environment: environment, transport: transport, vault: Keychain(host: vaultName))
-        #if TWO_GUEST
-        let file = URL.cachesDirectory.appendingPathComponent("two-guest-v1.sealed")
-        #else
         let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + ".sealed")
-        #endif
         let cache = OfflineCache(file: file)
         #endif
         let store = Store(repository: Repository(client: client, cache: cache))

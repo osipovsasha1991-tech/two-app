@@ -599,13 +599,11 @@ struct SettingsScreen: View {
     var body: some View {
         Form {
             Section("Аккаунт") {
-                #if TWO_GUEST
-                Text("Гостевой профиль на этом iPhone")
-                NavigationLink { VehicleList() } label: { Label("Автомобиль", systemImage: "car") }
-                    .accessibilityIdentifier("settings.vehicles")
-                #else
                 Text(store.workspace?.user.email ?? "")
                 Button("Сменить пароль") { password = true }.accessibilityIdentifier("settings.password")
+                #if TWO_LIVE_BETA
+                NavigationLink { VehicleList() } label: { Label("Автомобиль", systemImage: "car") }
+                    .accessibilityIdentifier("settings.vehicles")
                 #endif
                 NavigationLink("Уведомления", value: Destination.inbox)
             }
@@ -632,7 +630,6 @@ struct SettingsScreen: View {
                 }
                 NavigationLink("Конфиденциальность", value: Destination.privacy).accessibilityIdentifier("settings.privacy")
             }
-            #if !TWO_GUEST
             Section("Сеанс") {
             Button("Выйти из аккаунта", role:.destructive) { Task { await store.perform { try await store.logout() } } }
                 .foregroundStyle(Ink.danger).accessibilityIdentifier("settings.logout")
@@ -640,7 +637,6 @@ struct SettingsScreen: View {
                 Button("Удалить вход с этого устройства", role:.destructive) { forget = true }
             }
             }
-            #endif
             Section("Управление данными") {
                 Button("Запросить удаление аккаунта",role:.destructive) { deletion = true }.foregroundStyle(Ink.danger).accessibilityIdentifier("settings.deletion")
             }
@@ -722,7 +718,7 @@ struct PrivacyPage: View {
     }
 }
 
-#if TWO_GUEST
+#if TWO_LIVE_BETA
 private struct VehicleRecord: Decodable, Identifiable {
     struct Plan: Decodable {
         let startDate, endDate, date: String?

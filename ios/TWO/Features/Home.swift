@@ -40,7 +40,7 @@ struct Home: View {
                     TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
                     if !store.offline { ShoppingLists(home:true) }
                     extras(result.value)
-                    #if TWO_GUEST
+                    #if TWO_LIVE_BETA
                     NavigationLink { WebWorkspace() } label: {
                         Row(icon:"globe",title:"Все функции сайта",detail:"Открыть веб-версию в TWO").card()
                     }.disabled(store.offline)
@@ -230,7 +230,7 @@ struct Home: View {
     }
 }
 
-#if TWO_GUEST
+#if TWO_LIVE_BETA
 import WebKit
 
 // The optional full site shares only the current authenticated session. Keep

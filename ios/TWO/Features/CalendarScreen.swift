@@ -142,7 +142,7 @@ struct CalendarScreen: View {
                 PrivacyBadge(personal: event.visibility == "private")
             }
             Text(event.title).editorial()
-            #if TWO_GUEST
+            #if TWO_LIVE_BETA
             if event.category == "vehicle" {
                 NavigationLink { VehicleList(selectedID:event.vehicleId) } label: { Label("Автомобиль", systemImage: "car") }
             }

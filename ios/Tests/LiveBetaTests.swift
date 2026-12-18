@@ -6,38 +6,48 @@ import FoundationNetworking
 import XCTest
 @testable import TWOData
 
-private actor GuestTransport: Transport {
+private actor EmailTransport: Transport {
     var count = 0
     func cancel() {}
     func execute(_ request: URLRequest) async throws -> Reply {
         count += 1
-        XCTAssertEqual(request.url?.absoluteString, "https://only-two.ru/api/auth/testflight-guest")
+        XCTAssertEqual(request.url?.absoluteString, "https://only-two.ru/api/auth/check-email")
         XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
         XCTAssertEqual(request.httpMethod, "POST")
         let data = try XCTUnwrap(request.httpBody)
         let fields = try JSONDecoder().decode([String:String].self, from: data)
-        XCTAssertEqual(fields, ["key":"sample", "device":"phone", "transaction":"receipt"])
-        return Reply(status: 200, data: Data(#"{"success":true}"#.utf8),
-                     cookie: "two_session=" + String(repeating:"a", count:64) + "; Path=/; Secure; HttpOnly; Max-Age=3600")
+        XCTAssertEqual(Set(fields.keys), ["email"])
+        guard let email = fields["email"] else { throw Failure.invalid }
+        if email == "missing@example.com" { return Reply(status: 200, data: Data("{}".utf8)) }
+        let body = ["success": true, "accountExists": email == "existing@example.com"]
+        return Reply(status: 200, data: try JSONEncoder().encode(body))
     }
 }
 
 final class LiveBetaTests: XCTestCase {
-    @MainActor func testSilentReceiptRecovery() async throws {
-        var attempts = 0
-        let result = try await guestReceipt(delay: 1) {
-            attempts += 1
-            if attempts == 1 { throw Failure.unavailable }
-            return 7
-        }
-        XCTAssertEqual(result, 7)
-        XCTAssertEqual(attempts, 2)
-        do {
-            let _: Int = try await guestReceipt(delay: 1) { attempts += 1; throw CancellationError() }
-            XCTFail("Cancelled receipt read must not retry")
-        } catch is CancellationError {}
-        XCTAssertEqual(attempts, 3)
+    func testEmailFirstDistinguishesLoginAndRegistration() async throws {
+        let transport = EmailTransport()
+        let vault = MemoryVault()
+        let client = Client(environment: .production, transport: transport, vault: vault)
+        let login = try await client.emailStep("  Existing@EXAMPLE.com ")
+        let signup = try await client.emailStep("new@example.com")
+        XCTAssertEqual(login, .login("existing@example.com"))
+        XCTAssertEqual(signup, .signup("new@example.com"))
+        let session = await vault.read()
+        XCTAssertNil(session)
+    }
+
+    func testEmailCheckNeverDefaultsToSignupOrOverwritesSession() async throws {
+        let transport = EmailTransport()
+        let vault = MemoryVault()
+        let client = Client(environment: .production, transport: transport, vault: vault)
+        do { _ = try await client.emailStep("bad"); XCTFail() } catch Failure.input(_) {}
+        do { _ = try await client.emailStep("missing@example.com"); XCTFail() } catch Failure.invalid {}
+        await vault.write(Credentials(value:String(repeating:"a",count:64), expires:Date().addingTimeInterval(600)))
+        do { _ = try await client.emailStep("new@example.com"); XCTFail() } catch Failure.blocked {}
+        let count = await transport.count
+        XCTAssertEqual(count, 1)
     }
 
     func testVehicleReminderKeepsItsCalendarDestination() throws {
@@ -46,21 +56,6 @@ final class LiveBetaTests: XCTestCase {
         XCTAssertEqual(note.route,SpaceRoute(tab:.calendar,eventDate:"2027-01-03",eventID:"auto-vehicle-1-service-2027-01-03"))
         XCTAssertEqual(CalendarCategory.label("vehicle"),"Автомобиль")
     }
-    func testGuestSessionCannotReplaceAnExistingAccount() async throws {
-        let transport = GuestTransport()
-        let vault = MemoryVault()
-        let client = Client(environment: .production, transport: transport, vault: vault)
-        try await client.startGuest(transaction:"receipt", device:"phone", key:"sample")
-        let first = await vault.read()
-        XCTAssertNotNil(first)
-        do {
-            try await client.startGuest(transaction:"other", device:"phone", key:"other")
-            XCTFail("Session replaced")
-        } catch Failure.blocked {}
-        let count = await transport.count
-        XCTAssertEqual(count, 1)
-    }
-
     func testLiveServiceKeepsTheTestFlightWidgetContainerAndLinks() throws {
         let environment = ServiceEnvironment.current
         XCTAssertEqual(environment, .production)

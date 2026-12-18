@@ -3,20 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-#if TWO_GUEST || SWIFT_PACKAGE
-// Retry only a silent StoreKit read. Never automatically prompt for an Apple ID.
-@MainActor func guestReceipt<T: Sendable>(delay: UInt64 = 900_000_000,
-                                          load: @MainActor () async throws -> T) async throws -> T {
-    do { return try await load() }
-    catch is CancellationError { throw CancellationError() }
-    catch {
-        try Task.checkCancellation()
-        try await Task.sleep(nanoseconds: delay)
-        return try await load()
-    }
-}
-#endif
-
 enum Failure: Error, Equatable, LocalizedError {
     case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
     case http(Int), input(String), uncertain, stageAccess
@@ -81,6 +67,7 @@ enum Resource: String, CaseIterable {
 
 // Match security-core.mjs (JavaScript length counts UTF-16 code units).
 enum AccountInput {
+    enum EmailStep: Equatable, Sendable { case login(String), signup(String) }
     static func validEmail(_ value: String) -> Bool {
         guard value.utf8.count <= 254,
               let at = value.firstIndex(of: "@"), value[..<at].utf8.count <= 64,
@@ -477,26 +464,13 @@ actor Client {
         throw Failure.offline
     }
 
-    #if TWO_GUEST || SWIFT_PACKAGE
-    func startGuest(transaction: String, device: String, key: String) async throws {
-        let path = "/api/auth/testflight-guest"
-        let version = epoch
-        guard environment == .production, mutations.insert(path).inserted else { throw Failure.blocked }
-        defer { mutations.remove(path) }
-        guard try await vault.read() == nil, epoch == version else { throw Failure.blocked }
-        let body = try JSONEncoder().encode(["transaction": transaction, "device": device, "key": key])
-        let request = try Self.request(origin: environment, path: path, query: [:], method: .post,
-                                       body: body, type: nil, credentials: nil)
-        let reply = try await send(request, retry: false)
-        guard reply.status == 200 else { throw Failure.status(reply.status) }
-        guard let cookie = reply.cookie, let url = request.url, reply.type == "application/json",
-              try JSONDecoder().decode([String: Bool].self, from: reply.data)["success"] == true else {
-            throw Failure.invalid
-        }
-        let credentials = try Credentials.parse(cookie, origin: url)
-        guard try await vault.read() == nil, epoch == version else { throw CancellationError() }
-        try Task.checkCancellation()
-        try await vault.write(credentials)
+    #if TWO_LIVE_BETA || SWIFT_PACKAGE
+    func emailStep(_ input: String) async throws -> AccountInput.EmailStep {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard AccountInput.validEmail(address) else { throw Failure.input("Введите корректный email.") }
+        guard environment == .production, try await vault.read() == nil else { throw Failure.blocked }
+        let result = try await write(.check, body: ["email": address], as: AccountCheck.self)
+        return result.accountExists ? .login(address) : .signup(address)
     }
     #endif
 
