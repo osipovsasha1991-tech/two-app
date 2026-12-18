@@ -20,13 +20,13 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "9e5f5df3e89902e4d534d8e682cec32fd5d86c99"
+SOURCE = "a23e625a163fffe67e24c4c6138526b6bbe3f0c1"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
 PROFILES = {
-    APP: "e159895c255024759b6e04cd84a850a7b94ad28bf680706961fb1946c0e18e75",
-    WIDGET: "2f73609faf212a810986e84e67d4b9e541203dab90c2671a2975d81955e127ac",
+    APP: "49ebba155ed3679f794ab9a9fdf35c6331939f8e79f322633ff928e5d6f36b8a",
+    WIDGET: "5f5c10d98faaaa6e17bc988b136599ffaa3f56423eb6a8960898445f268a5025",
 }
 PHASE = "initial checks"
 
