@@ -1355,6 +1355,62 @@ final class StagingTests: XCTestCase {
                            body:Data("{}".utf8),type:nil,credentials:nil)
     }
 
+    func testStageLaunchFailsClosedOnPartialOrIncorrectEnvironment() throws {
+        guard case .device = StageLaunch.start(["LANG": "ru"]) else { return XCTFail("Expected device setup") }
+        var values = metadata()
+        values["TWO_STAGE_SLOT"] = "B"
+        guard case .configured(let launch) = StageLaunch.start(values) else { return XCTFail("Valid Xcode metadata") }
+        XCTAssertEqual(launch.slot, "B")
+        for key in values.keys {
+            var partial = values
+            partial.removeValue(forKey: key)
+            guard case .blocked = StageLaunch.start(partial) else { return XCTFail("Missing field") }
+        }
+        values["TWO_STAGE_ORIGIN"] = ServiceEnvironment.production.origin
+        guard case .blocked = StageLaunch.start(values) else { return XCTFail("Wrong origin") }
+    }
+
+    func testDeviceAdmissionRequiresApprovalAndSeparateScopes() throws {
+        let run = UUID().uuidString.lowercased()
+        let approval = "approved-isolated-db-bucket-mail:" + run
+        for invalid in ["", run, "unknown:" + run, approval + " ", approval + ":B", "approved-isolated-db-bucket-mail:abc"] {
+            XCTAssertThrowsError(try StageLaunch.device(approval: invalid, slot: "A", confirmed: true))
+        }
+        XCTAssertThrowsError(try StageLaunch.device(approval: approval, slot: "A", confirmed: false))
+        for slot in ["", "C", "A.B", "a"] {
+            XCTAssertThrowsError(try StageLaunch.device(approval: approval, slot: slot, confirmed: true))
+        }
+        let first = try StageLaunch.device(approval: approval, slot: "A", confirmed: true)
+        let second = try StageLaunch.device(approval: approval, slot: "B", confirmed: true)
+        XCTAssertEqual(first.permit.run, UUID(uuidString: run))
+        XCTAssertEqual(first.permit.backend, StageLaunch.release)
+        XCTAssertEqual(first.permit.pwa, first.permit.backend)
+        XCTAssertEqual(first.scope, "." + first.permit.run.uuidString + ".A")
+        XCTAssertNotEqual(first.scope, second.scope)
+    }
+
+    @MainActor func testDeviceAdmissionUsesOnlyTheStagingGate() async throws {
+        let approval = try XCTUnwrap(metadata()["TWO_STAGE_APPROVAL"])
+        let launch = try StageLaunch.device(approval: approval, slot: "A", confirmed: true)
+        let driver = GateRecorder()
+        let gate = StageTransport(permit: launch.permit, transport: driver)
+        let client = Client(environment: .staging, transport: gate, vault: MemoryVault())
+        let store = Store(repository: Repository(client: client, cache: OfflineCache()))
+        XCTAssertFalse(store.stageApproved)
+        do {
+            try await store.approveStage(name: "", password: "")
+            XCTFail("Missing credentials")
+        } catch Failure.blocked {}
+        let before = await driver.calls
+        XCTAssertTrue(before.isEmpty)
+        try await store.approveStage(name: "fixture", password: UUID().uuidString)
+        let calls = await driver.calls
+        XCTAssertTrue(store.stageApproved)
+        XCTAssertEqual(calls.map { $0.url?.path }, ["/api/health", "/api/auth/me", "/api/auth/me"])
+        XCTAssertTrue(calls.allSatisfy { $0.url?.host == "stage.only-two.ru" && $0.httpMethod == "GET" })
+        XCTAssertEqual(calls.map { $0.value(forHTTPHeaderField: "Authorization") != nil }, [false, false, true])
+    }
+
     @MainActor func testColdStageMailLinkWaitsForAdmissionAndKeepsInvitation() async throws {
         let origin = ServiceEnvironment.staging.origin
         let key = String(repeating:"d",count:64)

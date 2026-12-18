@@ -1,10 +1,14 @@
 name: TWO Native iOS Simulator
 
 on:
+  # Only an explicitly marked change on the isolated iOS branch starts quick.
+  push:
+    branches: [codex/two-ios-1-0]
+    paths: ['ios/**', '.github/workflows/ios-simulator.yml']
   workflow_dispatch:
     inputs:
       suite:
-        description: Native tests on Mock only
+        description: Mock UI tests, plus offline Staging launch and unsigned archive in quick
         type: choice
         options: [quick, diagnostic, full]
         default: quick
@@ -37,9 +41,12 @@ concurrency:
 
 jobs:
   simulator:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/two-ios-1-0'
+    if: >-
+      github.ref == 'refs/heads/codex/two-ios-1-0' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     # All choices are standard images. A dispatch cannot inject arbitrary runner labels.
-    runs-on: ${{ inputs.intel && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
+    runs-on: ${{ (github.event_name == 'push' || inputs.intel) && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
     # Each simulator gets a clean host, its own time budget and its own result bundle.
     strategy:
       fail-fast: false
@@ -52,7 +59,7 @@ jobs:
         shell: bash
         working-directory: ios
     env:
-      SUITE: ${{ inputs.suite }}
+      SUITE: ${{ inputs.suite || 'quick' }}
       SLOT: ${{ matrix.device }}
       DEVICE: ${{ startsWith(matrix.device, 'small') && 'small' || startsWith(matrix.device, 'pro-max') && 'pro-max' || 'compact' }}
       PROJECT: TWO.xcodeproj
@@ -84,7 +91,8 @@ jobs:
             xcodebuild -list -project "$PROJECT"
             plutil -lint "$PROJECT/project.pbxproj" TWO/Resources/Info.plist \
               TWO/Resources/PrivacyInfo.xcprivacy TWO/Resources/TWO.entitlements \
-              Widgets/Info.plist Widgets/Widgets.entitlements
+              TWO/Resources/Staging.entitlements Widgets/Info.plist \
+              Widgets/Widgets.entitlements Widgets/Staging.entitlements
           } 2>&1 | tee "$OUT/versions.log"
           grep -Eq '^Xcode (26|27)([.]|$)' "$OUT/versions.log"
           grep -Eq 'Swift version 6[.]([2-9]|[1-9][0-9])' "$OUT/versions.log"
@@ -142,8 +150,37 @@ jobs:
               print("Available iOS 17 phones:", len(optional))
           PY
 
+      - name: Validate an unsigned Staging archive for generic iOS
+        if: ${{ env.SUITE == 'quick' && matrix.device == 'pro-max' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 Tools/test_staging_archive.py
+          python3 Tools/test_staging_export.py
+          xcrun --sdk iphoneos --show-sdk-version | tee "$OUT/device-sdk.txt"
+          test "$(cut -d. -f1 "$OUT/device-sdk.txt")" -ge 26
+          echo "Source $GITHUB_SHA · ${ImageOS:-macos} ${ImageVersion:-unknown} · $(xcodebuild -version | sed -n '1p') · iOS $(cat "$OUT/device-sdk.txt")" >> "$GITHUB_STEP_SUMMARY"
+          work=$(mktemp -d "$RUNNER_TEMP/two-staging.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          archive="$work/TWO-Staging.xcarchive"
+          xcodebuild -quiet -project "$PROJECT" -scheme TWO-Staging -configuration Staging \
+            -destination 'generic/platform=iOS' -derivedDataPath "$work/DerivedData" \
+            -archivePath "$archive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
+          python3 Tools/verify-staging-archive.py "$archive"
+          echo "Unsigned Staging archive and embedded widget verified." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Staging setup twice on a fresh Simulator without credentials
+        if: ${{ !cancelled() && env.SUITE == 'quick' && matrix.device == 'pro-max' && env.UDID != '' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          bash Tools/first-launch.sh "$UDID" "$OUT/staging"
+          cat "$OUT/staging/staging-launch.txt" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Begin simulator startup while Xcode builds
-        if: env.UDID != ''
+        if: ${{ !cancelled() && env.UDID != '' }}
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -204,7 +241,12 @@ jobs:
           set -euo pipefail
           selection=()
           case "$SUITE" in
-            quick) selection=(-only-testing:TWOUITests/SmokeTests/testOfflineSignIn) ; expected=1 ;;
+            quick)
+              selection=(-only-testing:TWOUITests/SmokeTests/testOfflineSignIn
+                         -only-testing:TWOUITests/SmokeTests/testMainScreensInLightMode
+                         -only-testing:TWOUITests/SmokeTests/testShoppingMasterEditorAndCard)
+              expected=${#selection[@]}
+              ;;
             diagnostic) expected=probes ;;
             full)
               python3 Tools/simulator-probes.py select > "$OUT/selection-tests.log"
@@ -266,7 +308,7 @@ jobs:
             test-without-building 2>&1 | tee "$OUT/ios17.log"
 
       - name: Profile installed Mock when simulator tracing is supported
-        if: ${{ !cancelled() && steps.launch.outcome == 'success' && matrix.device == 'pro-max' && inputs.suite != 'quick' }}
+        if: ${{ !cancelled() && steps.launch.outcome == 'success' && matrix.device == 'pro-max' && env.SUITE != 'quick' }}
         run: |
           set -euo pipefail
           xcrun xctrace list templates > "$OUT/templates.log" 2>&1 || exit 0
@@ -289,10 +331,12 @@ jobs:
           fi
 
       - name: Compile other configurations for Simulator without installing or launching them
-        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' && inputs.suite != 'quick' }}
+        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
-          for config in Staging Production; do
+          configs=(Staging Production)
+          if [[ "$SUITE" == quick ]]; then configs=(Production); fi
+          for config in "${configs[@]}"; do
             xcodebuild -project "$PROJECT" -scheme "TWO-$config" -configuration "$config" \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               -resultBundlePath "$OUT/$config.xcresult" \
@@ -302,7 +346,7 @@ jobs:
           done
 
       - name: Build Staging and WidgetKit for generic iOS without signing or installation
-        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' && inputs.suite == 'full' }}
+        if: ${{ !cancelled() && matrix.device == 'pro-max' && steps.build.outcome == 'success' && env.SUITE == 'full' }}
         run: |
           set -euo pipefail
           xcodebuild -project "$PROJECT" -scheme TWO-Staging -configuration Staging \
@@ -345,10 +389,23 @@ jobs:
           fi
 
       - name: Save logs, xcresult bundles, simulator app and screenshots
-        if: always()
+        if: always() && env.SUITE != 'quick'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: TWO-ios-simulator-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.device }}
           path: ios/results/
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Save verified offline first screen and synthetic test summary
+        if: always() && env.SUITE == 'quick'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: TWO-first-launch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ios/results/staging/staging-gate.png
+            ios/results/staging/staging-launch.txt
+            ios/results/summary.json
+            ios/results/device-sdk.txt
           if-no-files-found: warn
           retention-days: 3

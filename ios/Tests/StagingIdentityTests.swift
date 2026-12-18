@@ -1,0 +1,45 @@
+import XCTest
+@testable import TWOData
+
+final class StagingIdentityTests: XCTestCase {
+    func testWidgetStorageAndKindsAreIsolated() {
+        let stage = ServiceEnvironment.staging.widgetIdentity
+        let production = ServiceEnvironment.production.widgetIdentity
+        XCTAssertEqual(ServiceEnvironment.current.widgetIdentity, WidgetIdentity.current)
+        XCTAssertEqual(ServiceEnvironment.mock.widgetIdentity, production)
+        XCTAssertEqual(stage.appGroup, "group.ru.only-two.app.staging")
+        XCTAssertEqual(production.appGroup, "group.ru.only-two.app")
+        XCTAssertEqual(stage.displayName, "TWO Stage")
+        XCTAssertEqual(production.displayName, "TWO")
+        for kind in ["together", "nextEvent", "anniversary"] {
+            XCTAssertEqual(stage.kind(kind), "ru.only-two.app.staging." + kind)
+            XCTAssertEqual(production.kind(kind), "ru.only-two.app." + kind)
+        }
+    }
+
+    func testWidgetLinksOnlyOpenTheirOwnApp() throws {
+        for calendar in [false, true] {
+            let stage = try XCTUnwrap(WidgetIdentity.staging.url(calendar: calendar))
+            let standard = try XCTUnwrap(WidgetIdentity.standard.url(calendar: calendar))
+            let suffix = calendar ? "://space?tab=calendar" : "://space"
+            XCTAssertEqual(stage.absoluteString, "two-staging" + suffix)
+            XCTAssertEqual(standard.absoluteString, "two" + suffix)
+            let route = Incoming.space(SpaceRoute(tab: calendar ? .calendar : .home))
+            XCTAssertEqual(Incoming.parse(stage, environment: .staging), route)
+            XCTAssertNil(Incoming.parse(standard, environment: .staging))
+            for environment in [ServiceEnvironment.production, .mock] {
+                XCTAssertEqual(Incoming.parse(standard, environment: environment), route)
+                XCTAssertNil(Incoming.parse(stage, environment: environment))
+            }
+        }
+    }
+
+    func testStagingSchemeOnlyAcceptsSpaceRoutes() throws {
+        for value in ["two-staging://other", "two-staging://space/setup",
+                      "two-staging://space?tab=home&tab=calendar",
+                      "two-staging://space?token=" + String(repeating: "a", count: 64)] {
+            let url = try XCTUnwrap(URL(string: value))
+            XCTAssertNil(Incoming.parse(url, environment: .staging))
+        }
+    }
+}

@@ -5,6 +5,9 @@ struct TWOApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = Platform.makeStore()
+    #if TWO_STAGING
+    @State private var stageStart = Platform.initialStage
+    #endif
     @State private var navigator = Navigator()
     @State private var suspendTask: Task<Void, Never>?
     @State private var connection = Connectivity()
@@ -16,7 +19,15 @@ struct TWOApp: App {
             Group {
                 #if TWO_STAGING
                 if store.stageApproved { content }
-                else { StageEntry().environment(store).preferredColorScheme(.light) }
+                else {
+                    stageAccess
+                        .preferredColorScheme(.light)
+                        .tint(Ink.leaf)
+                        .privacySensitive()
+                        .overlay {
+                            if scenePhase != .active { Ink.paper.ignoresSafeArea() }
+                        }
+                }
                 #else
                 content
                 #endif
@@ -31,6 +42,29 @@ struct TWOApp: App {
             }
         }
     }
+
+    #if TWO_STAGING
+    @ViewBuilder private var stageAccess: some View {
+        switch stageStart {
+        case .blocked:
+            ContentUnavailableView("Параметры стенда не прошли проверку",
+                systemImage: "lock.fill",
+                description: Text("Проверьте параметры TWO_STAGE в схеме запуска. Подключение заблокировано."))
+        case .device:
+            DeviceAdmission { launch in
+                let scoped = Platform.makeStageStore(launch)
+                // A cold URL may have arrived before we knew the run and slot.
+                scoped.pendingInvite = store.pendingInvite
+                scoped.pendingLink = store.pendingLink
+                scoped.pendingSpace = store.pendingSpace
+                store = scoped
+                stageStart = .configured(launch)
+            }
+        case .configured:
+            StageEntry().environment(store)
+        }
+    }
+    #endif
 
     private var content: some View {
         Root()
@@ -93,7 +127,53 @@ struct TWOApp: App {
 }
 
 #if TWO_STAGING
-// This view is compiled out of Mock and Production. No secret Xcode launch arguments.
+// This screen is absent from Mock and Production. An operator must explicitly
+// confirm the exact isolated release. No network request is made on this screen.
+private struct DeviceAdmission: View {
+    let configure: (StageLaunch) -> Void
+    @State private var approval = ""
+    @State private var slot = ""
+    @State private var confirmed = false
+    @State private var invalid = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(verbatim: "stage.only-two.ru").font(.headline)
+                    Text("Тестовая версия для двух участников. Используйте только тестовые данные.")
+                    Picker("Участник", selection: $slot) {
+                        Text("Выберите").tag("")
+                        Text("Участник A").tag("A")
+                        Text("Участник B").tag("B")
+                    }.pickerStyle(.menu)
+                    SecureField("Код допуска прогона", text: $approval)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("stage.setup.run")
+                } footer: {
+                    Text("Вставьте значение TWO_STAGE_APPROVAL. При повторном запуске используйте тот же код и того же участника.")
+                }
+                Section("Проверка стенда") {
+                    Text("Backend и PWA").font(.headline)
+                    Text(verbatim: StageLaunch.release).font(.footnote.monospaced())
+                    Toggle("Я сверил версию, изоляцию базы, хранилища и почты. Внешние push отключены.", isOn: $confirmed)
+                }
+                if invalid { Text("Проверьте код допуска и выбранного участника.").foregroundStyle(.red) }
+                Button("Перейти к проверке доступа") {
+                    do {
+                        let launch = try StageLaunch.device(approval: approval, slot: slot, confirmed: confirmed)
+                        approval = ""
+                        configure(launch)
+                    } catch { invalid = true }
+                }
+                .disabled(!confirmed || approval.isEmpty || slot.isEmpty)
+                .accessibilityIdentifier("stage.setup.continue")
+            }
+            .navigationTitle("TWO Stage")
+        }
+    }
+}
+
 private struct StageEntry: View {
     @Environment(Store.self) private var store
     @State private var name = ""

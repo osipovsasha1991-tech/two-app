@@ -22,6 +22,7 @@ enum ServiceEnvironment: String, Sendable {
     }
 
     var origin: String { "https://" + host }
+    var widgetIdentity: WidgetIdentity { self == .staging ? .staging : .standard }
 }
 
 enum SectionID: String, CaseIterable, Codable, Hashable {
@@ -149,7 +150,7 @@ enum Incoming: Equatable {
     static func parse(_ url: URL, environment: ServiceEnvironment) -> Incoming? {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.user == nil, c.password == nil, c.fragment == nil, c.port == nil else { return nil }
-        let custom = c.scheme == "two" && c.host == "space" && ["", "/"].contains(c.path)
+        let custom = c.scheme == environment.widgetIdentity.scheme && c.host == "space" && ["", "/"].contains(c.path)
         guard custom || (c.scheme == "https" && c.host == environment.host) else { return nil }
         var values = [String: String]()
         for item in c.queryItems ?? [] {

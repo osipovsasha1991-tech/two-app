@@ -5,6 +5,23 @@ import UserNotifications
 
 @MainActor
 enum Platform {
+    #if TWO_STAGING
+    static let initialStage = StageLaunch.start(ProcessInfo.processInfo.environment)
+
+    static func makeStore() -> Store {
+        if case .configured(let launch) = initialStage { return makeStageStore(launch) }
+        return makeStageStore(nil)
+    }
+
+    static func makeStageStore(_ launch: StageLaunch?) -> Store {
+        let gate = StageTransport(permit: launch?.permit, transport: HTTPS())
+        let scope = launch?.scope ?? ".unconfigured"
+        let vault = Keychain(host: ServiceEnvironment.staging.host + scope)
+        let client = Client(environment: .staging, transport: gate, vault: vault)
+        let file = URL.cachesDirectory.appendingPathComponent("two-staging" + scope + ".sealed")
+        return Store(repository: Repository(client: client, cache: OfflineCache(file: file)))
+    }
+    #else
     static func makeStore() -> Store {
         let environment = ServiceEnvironment.current
         #if TWO_MOCK
@@ -19,18 +36,9 @@ enum Platform {
         let client = Client(environment: .mock, transport: backend, vault: MemoryVault())
         let cache = OfflineCache()
         #else
-        #if TWO_STAGING
-        let variables = ProcessInfo.processInfo.environment
-        let slot = variables["TWO_STAGE_SLOT"] ?? ""
-        let permit = ["A","B"].contains(slot) ? try? StagePermit.local(variables) : nil
-        let transport = StageTransport(permit: permit, transport: HTTPS())
-        let scope = permit.map { "." + $0.run.uuidString + "." + slot } ?? ".unconfigured"
-        #else
         let transport = HTTPS()
-        let scope = ""
-        #endif
-        let client = Client(environment: environment, transport: transport, vault: Keychain(host: environment.host + scope))
-        let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + scope + ".sealed")
+        let client = Client(environment: environment, transport: transport, vault: Keychain(host: environment.host))
+        let file = URL.cachesDirectory.appendingPathComponent("two-" + environment.rawValue + ".sealed")
         let cache = OfflineCache(file: file)
         #endif
         let store = Store(repository: Repository(client: client, cache: cache))
@@ -48,6 +56,7 @@ enum Platform {
         #endif
         return store
     }
+    #endif
 
     #if TWO_MOCK
     // Synthetic illustrated postcards for Mock. No photo library, remote assets or personal data.
@@ -258,10 +267,14 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     // Installed only when an authenticated APNs registration and revocation API exists.
     var registerDevice: ((Data) async throws -> Void)?
     func requestPush() async throws {
+        #if TWO_STAGING
+        throw Failure.unavailable
+        #else
         guard registerDevice != nil else { throw Failure.unavailable }
         guard try await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound,.badge])
         else { throw Failure.blocked }
         UIApplication.shared.registerForRemoteNotifications()
+        #endif
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         guard let registerDevice else { return }

@@ -1,5 +1,27 @@
 import Foundation
 
+// Compiled into both the app and its WidgetKit extension.
+enum WidgetIdentity: String, Sendable {
+    case standard = "ru.only-two.app"
+    case staging = "ru.only-two.app.staging"
+
+    #if TWO_STAGING
+    static let current: Self = .staging
+    #else
+    static let current: Self = .standard
+    #endif
+
+    var appGroup: String { "group." + rawValue }
+    var scheme: String { self == .staging ? "two-staging" : "two" }
+    var displayName: String { self == .staging ? "TWO Stage" : "TWO" }
+
+    func kind(_ name: String) -> String { rawValue + "." + name }
+
+    func url(calendar: Bool) -> URL? {
+        URL(string: scheme + "://space" + (calendar ? "?tab=calendar" : ""))
+    }
+}
+
 // Only dates may cross into the app group. No account IDs, event titles or authentication material.
 struct WidgetSnapshot: Codable, Sendable {
     let written: Date
@@ -19,12 +41,12 @@ struct WidgetSnapshot: Codable, Sendable {
 
     #if os(iOS)
     private static var file: URL? {
-        #if DEBUG
+        #if TWO_STAGING || DEBUG
         let name = "native-stage-dates.json"
         #else
         let name = "native-two-dates.json"
         #endif
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.ru.only-two.app")?
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetIdentity.current.appGroup)?
             .appendingPathComponent(name)
     }
 

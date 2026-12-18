@@ -152,6 +152,44 @@ struct StagePermit: Sendable {
     }
 }
 
+#if TWO_STAGING || SWIFT_PACKAGE
+// Xcode can supply the existing metadata. A launch from the Home Screen has
+// none. Never treat a partial or invalid environment as a device launch.
+struct StageLaunch: Sendable {
+    enum Start: Sendable {
+        case device, blocked, configured(StageLaunch)
+    }
+
+    static let release = "a5c6543a586a2d43551645dd97c05939662c19c5"
+    let permit: StagePermit
+    let slot: String
+    var scope: String { "." + permit.run.uuidString + "." + slot }
+
+    private init(_ permit: StagePermit, slot: String) throws {
+        guard slot == "A" || slot == "B" else { throw Failure.blocked }
+        self.permit = permit
+        self.slot = slot
+    }
+
+    static func start(_ values: [String: String]) -> Start {
+        guard values.keys.contains(where: { $0.hasPrefix("TWO_STAGE_") }) else { return .device }
+        guard let slot = values["TWO_STAGE_SLOT"],
+              let launch = try? Self(StagePermit.local(values), slot: slot) else { return .blocked }
+        return .configured(launch)
+    }
+
+    // The operator supplies the entire run-bound assertion. A UUID alone
+    // cannot grant access. No embedded approval or variable endpoint.
+    static func device(approval: String, slot: String, confirmed: Bool) throws -> Self {
+        guard confirmed, let separator = approval.firstIndex(of: ":") else { throw Failure.blocked }
+        let run = String(approval[approval.index(after: separator)...])
+        let permit = try StagePermit(origin: ServiceEnvironment.staging.origin, run: run,
+                                     backend: release, pwa: release, isolation: approval)
+        return try Self(permit, slot: slot)
+    }
+}
+#endif
+
 // One gate per user, with a separate ephemeral transport. Never forwards API
 // headers to storage and never follows an HTTP redirect during preflight.
 actor StageTransport: Transport {

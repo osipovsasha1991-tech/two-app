@@ -4,7 +4,7 @@
 <dict>
     <key>UIUserInterfaceStyle</key><string>Light</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
-    <key>CFBundleDisplayName</key><string>TWO</string>
+    <key>CFBundleDisplayName</key><string>$(TWO_DISPLAY_NAME)</string>
     <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -15,8 +15,8 @@
     <key>CFBundleLocalizations</key><array><string>ru</string></array>
     <key>CFBundleURLTypes</key>
     <array><dict>
-        <key>CFBundleURLName</key><string>ru.only-two.app</string>
-        <key>CFBundleURLSchemes</key><array><string>two</string></array>
+        <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+        <key>CFBundleURLSchemes</key><array><string>$(TWO_URL_SCHEME)</string></array>
     </dict></array>
     <key>NSFaceIDUsageDescription</key><string>Подтвердите личность, чтобы открыть ваше пространство TWO.</string>
     <key>NSMicrophoneUsageDescription</key><string>Запишите голосовое сообщение для чата пары.</string>

@@ -41,9 +41,10 @@ private enum Kind: String {
 }
 
 @MainActor private func configuration(_ type: Kind) -> some WidgetConfiguration {
-    StaticConfiguration(kind: "ru.only-two.app." + type.rawValue, provider: Dates()) { entry in
+    let identity = WidgetIdentity.current
+    return StaticConfiguration(kind: identity.kind(type.rawValue), provider: Dates()) { entry in
         VStack(alignment: .leading, spacing: 8) {
-            Text("TWO").tracking(3).font(.caption)
+            Text(identity.displayName).tracking(3).font(.caption)
             Spacer()
             Group {
                 if let data = entry.snapshot, data.valid(at: entry.date) {
@@ -58,7 +59,7 @@ private enum Kind: String {
                         Text("Нет даты")
                     }
                 } else {
-                    Text("Откройте TWO")
+                    Text("Откройте \(identity.displayName)")
                 }
             }
             .font(.system(.title2, design: .serif)).minimumScaleFactor(0.7).privacySensitive()
@@ -67,10 +68,10 @@ private enum Kind: String {
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(Color(red: 0.1, green: 0.26, blue: 0.19))
         .containerBackground(Color(red: 0.98, green: 0.97, blue: 0.94), for: .widget)
-        .widgetURL(URL(string: type == .nextEvent ? "two://space?tab=calendar" : "two://space"))
+        .widgetURL(identity.url(calendar: type == .nextEvent))
     }
     .configurationDisplayName(type.title)
-    .description("Разрешите показ дат в настройках TWO.")
+    .description("Разрешите показ дат в настройках \(identity.displayName).")
     .supportedFamilies([.systemSmall])
 }
 
