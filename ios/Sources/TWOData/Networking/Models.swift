@@ -302,6 +302,18 @@ struct ProductDraft {
         return body
     }
 }
+// A legacy media row with no owner yields SQL NULL for the ownership comparison.
+// Only an explicit true grants ownership. Missing keys and malformed values still fail.
+@propertyWrapper
+struct MediaOwnership: Decodable {
+    let wrappedValue: Bool
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        wrappedValue = value.decodeNil() ? false : try value.decode(Bool.self)
+    }
+}
+
 struct PhotoPage: Decodable { let photos: [Photo]; let nextCursor: String? }
 struct Photo: Decodable, Identifiable {
     let id, url, visibility: String
@@ -315,7 +327,8 @@ struct Photo: Decodable, Identifiable {
     struct CalendarLink: Decodable { let eventId: String; let occurrenceStart: String? }
     let calendarLinks: [CalendarLink]?
     let albumIds, tripIds: [String]?
-    let isMine, isFavorite: Bool
+    @MediaOwnership var isMine: Bool
+    let isFavorite: Bool
 }
 struct AlbumList: Decodable { let albums: [Album] }
 struct Album: Decodable, Identifiable {
@@ -333,7 +346,7 @@ struct Album: Decodable, Identifiable {
         return q.isEmpty || [title, description, tripTitle].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(q) }
     }
     let photoCount: Value?
-    let isMine: Bool
+    @MediaOwnership var isMine: Bool
 }
 struct UploadTicket: Decodable { let id: String; let url: String?; let fields: [String: String]?; let alreadyCompleted: Bool?; let maxBytes: Int? }
 struct TripsList: Decodable {

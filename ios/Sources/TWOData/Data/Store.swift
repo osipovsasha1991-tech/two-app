@@ -30,6 +30,13 @@ enum NativeTrace {
     }
 }
 
+// The create endpoint returns a nested invitation. Older mocks only acknowledge creation.
+private struct CreatedSpace: Decodable {
+    struct Space: Decodable { let id: String }
+    let couple: Space?
+    let invite: Invite?
+}
+
 @MainActor @Observable
 final class Store {
     let repository: Repository
@@ -39,7 +46,9 @@ final class Store {
         guard access == .ready, let workspace, workspace.messagingEnabled == true else { return nil }
         return ChatAPI(repo:repository,scope:workspace.scope)
     }
-    private(set) var access: AccessState = .starting
+    private(set) var access: AccessState = .starting {
+        didSet { if access != .ready { issuedInvite = nil } }
+    }
     private(set) var workspace: Workspace?
     var membership: Membership { workspace?.membership ?? Membership(couple: nil, members: []) }
     var userID: String { workspace?.user.id ?? "" }
@@ -61,6 +70,18 @@ final class Store {
     }
 
     var pendingInvite: String?
+    // Outbound codes are never part of Workspace, navigation history or the offline cache.
+    private var issuedInvite: (scope: Scope, value: Invite, expiresAt: String?)?
+    private var soleOwner: Scope? {
+        guard access == .ready, !offline, membership.solo, membership.owner,
+              membership.members.first?.id == userID, membership.members.first?.role == "owner"
+        else { return nil }
+        return workspace?.scope
+    }
+    var outgoingInvitation: Invite? {
+        guard let issuedInvite, issuedInvite.scope == soleOwner else { return nil }
+        return issuedInvite.value
+    }
     var pendingLink: Incoming?
     var pendingSpace: SpaceRoute?
     var offline = false
@@ -76,7 +97,7 @@ final class Store {
     var draft = ChatDraft()
     var editors = Set<UUID>()
     var sessionID = UUID() {
-        didSet { draft.reset(); draft = ChatDraft(); editors.removeAll(); activeScope = nil }
+        didSet { draft.reset(); draft = ChatDraft(); editors.removeAll(); activeScope = nil; issuedInvite = nil }
     }
     private(set) var routesSuspended = false
     var canNavigate: Bool { access == .ready && editors.isEmpty && !busy && !offline && !routesSuspended }
@@ -120,6 +141,7 @@ final class Store {
             offline = data.saved != nil
             routesSuspended = false
             access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
+            if issuedInvite?.scope != soleOwner { issuedInvite = nil }
             if !revalidating || current != epoch {
                 revision += 1
                 if !offline && access == .ready { refreshDevice() }
@@ -226,9 +248,47 @@ final class Store {
         }
     }
 
+    func createSpace(name: String) async throws {
+        guard access == .setup, let creator = workspace?.user.id else { throw Failure.blocked }
+        var result: CreatedSpace?
+        try await mutation {
+            result = try await client.write(.create, body: ["name": Value.s(name)], as: CreatedSpace.self)
+        }
+        pendingInvite = nil
+        await restore()
+        guard let scope = soleOwner, scope.user == creator, let id = result?.couple?.id,
+              scope.pair == id, let invite = result?.invite else { return }
+        issuedInvite = (scope, invite, nil)
+    }
+
+    func invitationStatus() async throws -> ActiveInvite {
+        guard !offline else { throw Failure.offline }
+        guard let owner = soleOwner else { throw Failure.unavailable }
+        let version = epoch
+        let status: ActiveInvite = try await repository.get(.invite)
+        guard version == epoch, owner == soleOwner, !Task.isCancelled else { throw CancellationError() }
+        // A replacement on the web can keep the status active with a new expiry.
+        if !status.active || (issuedInvite?.expiresAt != nil && issuedInvite?.expiresAt != status.expiresAt) {
+            issuedInvite = nil
+        } else if let expiresAt = status.expiresAt, issuedInvite?.expiresAt == nil {
+            issuedInvite?.expiresAt = expiresAt
+        }
+        return status
+    }
+
+    func createInvitation() async throws {
+        guard let owner = soleOwner else { throw Failure.blocked }
+        var invite: Invite?
+        try await mutation {
+            invite = try await client.write(.invite, body: Fields(), as: Invite.self)
+        }
+        if let invite, owner == soleOwner { issuedInvite = (owner, invite, nil) }
+    }
+
     func change(_ resource: Resource, _ method: Method = .post, _ fields: Fields = [:],
                 query: [String: String] = [:]) async throws {
         try await mutation(invalidate: false, inboxOnly: resource == .notices) {
+            if resource == .invite && method == .delete { issuedInvite = nil }
             try await repository.change(resource, method, fields: fields, query: query)
         }
     }
@@ -255,6 +315,9 @@ final class Store {
     func signIn(email: String, password: String) async throws {
         guard !erasing else { throw Failure.busy }
         _ = try await client.write(.login, body: Login(email: email, password: password), as: Acknowledged.self)
+        // The cookie is now stored. Resume the attachment on foreground if
+        // the app is suspended while loading the profile or membership.
+        access = .starting
         await restore()
     }
 

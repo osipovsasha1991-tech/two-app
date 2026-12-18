@@ -172,7 +172,6 @@ private struct ProfileEditor: View {
 struct PairScreen: View {
     @Environment(Store.self) private var store
     @State private var name = ""
-    @State private var invitation: Invite?
     @State private var confirm = false
 
     var body: some View {
@@ -202,34 +201,33 @@ struct PairScreen: View {
                 }.multilineTextAlignment(.leading).card()
                 if solo {
                     Kicker("Приглашение")
-                    Loaded(fetch: { try await store.repository.get(.invite, as: ActiveInvite.self) }) { active in
+                    Loaded(fetch: { try await store.invitationStatus() }) { active in
                         VStack(alignment: .leading, spacing: 14) {
                             if active.active {
                                 Text("Есть активное приглашение. " + Dates.label(active.expiresAt, time: true))
-                                if let invitation {
-                                    Text(invitation.code).font(.title2.monospaced()).textSelection(.enabled)
-                                    #if TWO_STAGING
-                                    // Safari can't open the protected PWA on a beta device.
+                                if let invitation = store.outgoingInvitation {
+                                    Text(invitation.code).font(.title2.monospaced()).textSelection(.enabled).privacySensitive()
+                                    #if TWO_STAGING || TWO_MOCK
+                                    // The simulator fixture and the protected PWA have no public share link.
                                     ShareLink(item: invitation.code) {
                                         Label("Поделиться кодом", systemImage: "square.and.arrow.up")
                                     }
                                     #else
-                                    if let url = safeURL(invitation.link), url.host == store.environment.host {
+                                    if let url = safeURL(invitation.link), url.scheme == "https", url.host == store.environment.host,
+                                       case .join = Incoming.parse(url, environment: store.environment) {
                                         ShareLink(item: url) { Label("Пригласить партнёра", systemImage: "square.and.arrow.up") }
                                     }
                                     #endif
+                                } else {
+                                    Text("Код не сохранён на устройстве. Чтобы получить новый код и ссылку, отзовите приглашение и создайте новое. Старая ссылка перестанет работать.")
+                                        .font(.subheadline).foregroundStyle(Ink.detail)
                                 }
                                 DeleteButton(title: "Отозвать приглашение") {
                                     try await store.change(.invite,.delete)
-                                    invitation = nil
                                 }
                             } else {
                                 Button("Создать приглашение") {
-                                    Task { await store.perform {
-                                        try await store.mutation {
-                                            invitation = try await store.client.write(.invite,body:Fields(),as:Invite.self)
-                                        }
-                                    } }
+                                    Task { await store.perform { try await store.createInvitation() } }
                                 }.buttonStyle(ForestButton())
                             }
                         }.card()

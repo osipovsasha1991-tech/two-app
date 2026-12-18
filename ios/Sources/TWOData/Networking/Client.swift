@@ -65,6 +65,20 @@ enum Resource: String, CaseIterable {
     var anonymous: Bool { [.check, .login, .register, .verify, .resend, .forgot, .reset].contains(self) }
 }
 
+// Match security-core.mjs (JavaScript length counts UTF-16 code units).
+enum AccountInput {
+    static func validEmail(_ value: String) -> Bool {
+        guard value.utf8.count <= 254,
+              let at = value.firstIndex(of: "@"), value[..<at].utf8.count <= 64,
+              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return false }
+        return value.range(of: #"^[^@]+@[^@.]+(?:\.[^@.]+)+$"#, options: .regularExpression) != nil
+    }
+    static func validPassword(_ value: String) -> Bool {
+        value.utf16.count >= 6 && value.utf8.count <= 72
+    }
+}
+
 struct Reply: Sendable {
     var status: Int
     var data: Data

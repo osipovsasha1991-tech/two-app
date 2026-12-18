@@ -142,7 +142,9 @@ struct SignIn: View {
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         problemField = nil
         status = ""
-        guard address.contains("@") else { problemField = 0; status = "Введите email."; return }
+        guard AccountInput.validEmail(address) else {
+            problemField = 0; status = "Введите email."; return
+        }
         busy = true
         focus = nil
         defer { busy = false; password = "" }
@@ -161,12 +163,13 @@ struct SignIn: View {
                 guard !password.isEmpty else { problemField = 1; status = "Введите пароль."; return }
                 try await store.signIn(email: address, password: password)
             case .register:
-                guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    problemField = 2; status = "Введите имя."; return
+                let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !displayName.isEmpty, displayName.utf16.count <= 60 else {
+                    problemField = 2; status = "Введите имя длиной до 60 символов."; return
                 }
-                guard password.count >= 6, password.utf8.count <= 72 else {
+                guard AccountInput.validPassword(password) else {
                     problemField = 1
-                    status = "Введите имя и пароль от 6 символов до 72 байт."; return
+                    status = "Пароль должен содержать от 6 символов до 72 байт."; return
                 }
                 #if TWO_STAGING
                 if !store.stageApproved {
@@ -185,7 +188,7 @@ struct SignIn: View {
                 }
                 #endif
                 let body = Registration(email: address, password: password,
-                                        displayName: name.trimmingCharacters(in: .whitespacesAndNewlines), next: next)
+                                        displayName: displayName, next: next)
                 let reply = try await store.client.write(.register, body: body, as: Acknowledged.self)
                 #if TWO_LIVE_BETA
                 guard reply.success == true else { throw Failure.invalid }
@@ -230,7 +233,7 @@ struct AccountLink: View {
     @State private var password = ""
     var body: some View {
         if case .reset(let token) = link {
-            Editor(title: "Новый пароль", valid: password.count >= 6 && password.utf8.count <= 72, save: {
+            Editor(title: "Новый пароль", valid: AccountInput.validPassword(password), save: {
                 let body: Fields = ["token":.s(token),"password":.s(password)]
                 _ = try await store.client.write(.reset, body: body, as: Acknowledged.self)
                 await store.forget()
@@ -304,15 +307,18 @@ struct Setup: View {
     private func join(_ invited: Bool) {
         Task {
             await store.perform {
+                guard invited else {
+                    try await store.createSpace(name: name)
+                    return
+                }
                 #if TWO_STAGING || TWO_LIVE_BETA
                 let input: Fields
-                if !invited { input = [:] }
-                else if let token = store.pendingInvite { input = ["token": .s(token)] }
+                if let token = store.pendingInvite { input = ["token": .s(token)] }
                 else { input = try Incoming.betaInvitation(code, environment: store.environment) }
                 #else
                 let input: Fields = store.pendingInvite.map { ["token":.s($0)] } ?? ["code":.s(code)]
                 #endif
-                try await store.change(invited ? .join : .create, .post, invited ? input : ["name":.s(name)])
+                try await store.change(.join, .post, input)
                 store.pendingInvite = nil
                 await store.restore()
             }
