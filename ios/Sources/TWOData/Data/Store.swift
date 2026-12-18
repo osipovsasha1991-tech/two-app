@@ -312,6 +312,15 @@ final class Store {
         }
     }
 
+    #if TWO_GUEST
+    func openGuest(transaction: String, device: String, key: String) async throws {
+        guard access == .signedOut, !erasing else { throw Failure.busy }
+        try await client.startGuest(transaction: transaction, device: device, key: key)
+        access = .starting
+        Task { await self.restore() }
+    }
+    #endif
+
     func signIn(email: String, password: String) async throws {
         guard !erasing else { throw Failure.busy }
         _ = try await client.write(.login, body: Login(email: email, password: password), as: Acknowledged.self)

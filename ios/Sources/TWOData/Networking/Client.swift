@@ -463,6 +463,29 @@ actor Client {
         throw Failure.offline
     }
 
+    #if TWO_GUEST || SWIFT_PACKAGE
+    func startGuest(transaction: String, device: String, key: String) async throws {
+        let path = "/api/auth/testflight-guest"
+        let version = epoch
+        guard environment == .production, mutations.insert(path).inserted else { throw Failure.blocked }
+        defer { mutations.remove(path) }
+        guard try await vault.read() == nil, epoch == version else { throw Failure.blocked }
+        let body = try JSONEncoder().encode(["transaction": transaction, "device": device, "key": key])
+        let request = try Self.request(origin: environment, path: path, query: [:], method: .post,
+                                       body: body, type: nil, credentials: nil)
+        let reply = try await send(request, retry: false)
+        guard reply.status == 200 else { throw Failure.status(reply.status) }
+        guard let cookie = reply.cookie, let url = request.url, reply.type == "application/json",
+              try JSONDecoder().decode([String: Bool].self, from: reply.data)["success"] == true else {
+            throw Failure.invalid
+        }
+        let credentials = try Credentials.parse(cookie, origin: url)
+        guard try await vault.read() == nil, epoch == version else { throw CancellationError() }
+        try Task.checkCancellation()
+        try await vault.write(credentials)
+    }
+    #endif
+
     func raw(_ path: String, method: Method = .get, query: [String: String] = [:],
              body: Data? = nil, type: String? = nil, chatAccount: String? = nil) async throws -> Reply {
         let version = epoch

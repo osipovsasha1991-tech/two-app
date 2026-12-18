@@ -257,14 +257,24 @@ struct AccountLink: View {
 
 struct Setup: View {
     @Environment(Store.self) var store
+    #if TWO_GUEST
+    @State private var name = "Наш TWO"
+    #else
     @State private var name = ""
+    #endif
     @State private var code = ""
     @State private var deletion = false
 
     var body: some View {
         NavigationStack {
             Page(spacing: 20) {
+                #if TWO_GUEST
+                BrandHeader(title: "Добро пожаловать в TWO", subtitle: "Вы вошли как гость. Создайте пространство или примите приглашение партнёра.")
+                Text("Тестовый профиль привязан к этому iPhone. Данные хранятся на сервере TWO. Используйте вымышленные данные.")
+                    .font(.footnote).foregroundStyle(Ink.detail)
+                #else
                 BrandHeader(title: "Ваш общий мир", subtitle: "Создайте пространство для двоих или примите приглашение.")
+                #endif
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Название пространства") {
                         TextField("Например, Наш дом", text: $name).accessibilityIdentifier("setup.name")
@@ -297,7 +307,9 @@ struct Setup: View {
                     Button("Принять приглашение") { join(true) }.buttonStyle(SoftButton())
                         .disabled(code.isEmpty && store.pendingInvite == nil).accessibilityIdentifier("setup.join")
                 }.card()
+                #if !TWO_GUEST
                 Button("Выйти из аккаунта") { Task { await store.perform { try await store.logout() } } }.buttonStyle(TextAction())
+                #endif
                 Button("Запросить удаление аккаунта", role: .destructive) { deletion = true }.frame(minHeight: 44)
             }.disabled(store.busy).overlay { if store.busy { ProgressView() } }
             .sheet(isPresented: $deletion) { DeletionForm() }

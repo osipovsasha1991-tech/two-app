@@ -4,6 +4,37 @@ import LocalAuthentication
 
 // The ordinary item is replaced by a single-byte marker after the ACL-protected
 // copy is installed. There is no password or fallback session in UserDefaults.
+#if TWO_GUEST
+actor GuestIdentity {
+    static let shared = GuestIdentity()
+    func load() throws -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ru.only-two.app.staging.testflight",
+            kSecAttrAccount as String: "guest-v1"
+        ]
+        var read = query
+        read[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &item)
+        let bytes: Data
+        if status == errSecItemNotFound {
+            var random = [UInt8](repeating: 0, count: 32)
+            guard SecRandomCopyBytes(kSecRandomDefault, 32, &random) == errSecSuccess else { throw Failure.locked }
+            bytes = Data(random)
+            var add = query
+            add[kSecValueData as String] = bytes
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw Failure.locked }
+        } else {
+            guard status == errSecSuccess, let saved = item as? Data, saved.count == 32 else { throw Failure.locked }
+            bytes = saved
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
+#endif
+
 actor Keychain: SessionVault {
     let host: String
     init(host: String) { self.host = host }

@@ -47,7 +47,7 @@ settings=(-project TWO.xcodeproj -scheme "TWO-$configuration" -configuration "$c
           -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData"
           CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           ONLY_ACTIVE_ARCH=YES)
-echo "Building TWO Stage and the sign-in and registration test for $model on $runtime"
+echo "Building TWO Stage and the first launch test for $model on $runtime"
 xcodebuild -quiet "${settings[@]}" build-for-testing
 bundle=ru.only-two.app.staging
 app="$work/DerivedData/Build/Products/${configuration}-iphonesimulator/TWO.app"
@@ -93,4 +93,4 @@ done
 xcrun xcresulttool get test-results summary --path "$result" > "$work/summary.json"
 xcrun xcresulttool export attachments --path "$result" --output-path "$work/attachments" \
   >/dev/null || echo "::warning::Could not export first launch screenshots"
-python3 Tools/verify-first-launch.py "$work/summary.json" "$work/attachments" "$out"
+python3 Tools/verify-first-launch.py "$work/summary.json" "$work/attachments" "$out" "$configuration"

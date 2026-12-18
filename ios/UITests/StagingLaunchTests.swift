@@ -17,6 +17,13 @@ final class StagingLaunchTests: XCTestCase {
                           "\(phase): TWO Stage did not reach the foreground")
             // SwiftUI can flatten accessibility containers. Require usable
             // controls on the real form, just as on the other launch paths.
+            #if TWO_GUEST
+            // The simulator cannot provide a signed device receipt. Fail closed, without a login form.
+            XCTAssertTrue(app.staticTexts["Для гостевого входа установите TWO через TestFlight на iPhone."].waitForExistence(timeout: 45))
+            XCTAssertFalse(app.textFields["auth.email"].exists)
+            XCTAssertEqual(app.secureTextFields.count, 0)
+            capture(app, "Guest\(phase)")
+            #else
             let email = app.textFields["auth.email"]
             guard email.waitForExistence(timeout: 90) else {
                 let ui = app.descendants(matching: .any)
@@ -48,11 +55,11 @@ final class StagingLaunchTests: XCTestCase {
             reveal(mode, in: app)
             XCTAssertEqual(mode.label, "Вернуться ко входу")
 
-            // Stop on registration. A new process must still open on sign-in.
+            #endif
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 60),
                           "\(phase): previous process did not terminate")
-            print("TWO_STAGE \(phase) sign-in and registration verified and process stopped")
+            print("TWO_STAGE \(phase) launch screen verified and process stopped")
         }
     }
 

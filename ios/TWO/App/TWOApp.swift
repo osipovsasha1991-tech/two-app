@@ -1,4 +1,53 @@
 import SwiftUI
+#if TWO_GUEST
+import StoreKit
+
+@MainActor private struct GuestEntry: View {
+    @Environment(Store.self) private var store
+    @State private var problem: String?
+    @State private var working = false
+
+    var body: some View {
+        Group {
+            if let problem {
+                RetryView(message: problem) { await enter() }
+                    .accessibilityIdentifier("guest.retry")
+            } else {
+                ProgressView("Открываем TWO…")
+            }
+        }.task { await enter() }
+    }
+
+    private func enter() async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        problem = nil
+        #if targetEnvironment(simulator)
+        problem = "Для гостевого входа установите TWO через TestFlight на iPhone."
+        #else
+        do {
+            let result = try await AppTransaction.shared
+            guard case .verified(let transaction) = result, transaction.environment == .sandbox,
+                  transaction.bundleID == "ru.only-two.app.staging",
+                  let device = AppStore.deviceVerificationID else { throw Failure.blocked }
+            let key = try await GuestIdentity.shared.load()
+            try Task.checkCancellation()
+            try await store.openGuest(transaction: result.jwsRepresentation,
+                                      device: device.uuidString.lowercased(), key: key)
+        } catch {
+            if Task.isCancelled { return }
+            switch error as? Failure {
+            case .blocked, .missing:
+                problem = "Не удалось подтвердить тестовый доступ. Проверьте обновления TWO в TestFlight."
+            case .rateLimit, .offline: problem = Failure.message(error)
+            default: problem = "Не удалось открыть гостевой профиль. Повторите попытку."
+            }
+        }
+        #endif
+    }
+}
+#endif
 
 @main @MainActor
 struct TWOApp: App {
@@ -176,7 +225,11 @@ struct Root: View {
             Ink.paper.ignoresSafeArea()
             switch store.access {
             case .starting: Skeleton()
+            #if TWO_GUEST
+            case .signedOut: GuestEntry()
+            #else
             case .signedOut: SignIn()
+            #endif
             case .locked: LockScreen()
             case .setup: Setup()
             case .ready: SpaceTabs().id(store.sessionID).transition(.identity)

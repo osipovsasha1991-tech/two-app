@@ -6,7 +6,39 @@ import FoundationNetworking
 import XCTest
 @testable import TWOData
 
+private actor GuestTransport: Transport {
+    var count = 0
+    func cancel() {}
+    func execute(_ request: URLRequest) async throws -> Reply {
+        count += 1
+        XCTAssertEqual(request.url?.absoluteString, "https://only-two.ru/api/auth/testflight-guest")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(request.httpMethod, "POST")
+        let data = try XCTUnwrap(request.httpBody)
+        let fields = try JSONDecoder().decode([String:String].self, from: data)
+        XCTAssertEqual(fields, ["key":"sample", "device":"phone", "transaction":"receipt"])
+        return Reply(status: 200, data: Data(#"{"success":true}"#.utf8),
+                     cookie: "two_session=" + String(repeating:"a", count:64) + "; Path=/; Secure; HttpOnly; Max-Age=3600")
+    }
+}
+
 final class LiveBetaTests: XCTestCase {
+    func testGuestSessionCannotReplaceAnExistingAccount() async throws {
+        let transport = GuestTransport()
+        let vault = MemoryVault()
+        let client = Client(environment: .production, transport: transport, vault: vault)
+        try await client.startGuest(transaction:"receipt", device:"phone", key:"sample")
+        let first = await vault.read()
+        XCTAssertNotNil(first)
+        do {
+            try await client.startGuest(transaction:"other", device:"phone", key:"other")
+            XCTFail("Session replaced")
+        } catch Failure.blocked {}
+        let count = await transport.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testLiveServiceKeepsTheTestFlightWidgetContainerAndLinks() throws {
         let environment = ServiceEnvironment.current
         XCTAssertEqual(environment, .production)

@@ -71,6 +71,10 @@ def screenshot(folder, phase):
 
 
 def verify(summary, folder, out):
+    if len(sys.argv) == 5 and sys.argv[4] == "TestFlight":
+        global NAMES, LABEL
+        NAMES = {"GuestCold":"guest-cold.png", "GuestRepeat":"guest-repeat.png"}
+        LABEL = re.compile(r"TWOStage(GuestCold|GuestRepeat)")
     if out.is_symlink():
         sys.exit("Unsafe staging output directory.")
     out.mkdir(parents=True, exist_ok=True)
@@ -88,7 +92,7 @@ def verify(summary, folder, out):
         else:
             print(f"::warning::No unique verified {phase} screenshot available.", file=sys.stderr)
     (out / "staging-launch.txt").write_text(
-        "TWO Stage sign-in and navigation to registration verified on two launches "
+        "TWO Stage launch screen verified on two launches "
         "without credentials or form submission (1/1 XCUITest).\n"
     )
 
@@ -96,9 +100,9 @@ def verify(summary, folder, out):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--ax-startup-failure":
         sys.exit(0 if ax_startup_failure(Path(sys.argv[2]).read_text(errors="replace")) else 1)
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit("Expected test summary, attachment directory and output directory.")
     try:
-        verify(*map(Path, sys.argv[1:]))
+        verify(*map(Path, sys.argv[1:4]))
     except (OSError, ValueError):
         sys.exit("Could not verify the launch summary or save verified evidence.")
