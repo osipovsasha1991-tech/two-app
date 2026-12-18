@@ -84,7 +84,9 @@ jobs:
           test "$(git -C checked-tools rev-parse HEAD:ios/OwnerTools)" = "$OWNER_TOOLS_TREE"
           test -z "$(git -C checked-tools status --porcelain --untracked-files=all -- ios/OwnerTools)"
           sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | grep -Eq '^Xcode 26[.]6$'
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          test "${xcode_version%%$'\n'*}" = 'Xcode 26.6'
           test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" -ge 26
           test "$(git -C source rev-parse HEAD)" = "$APPROVED_SOURCE"
           test -x /usr/local/opt/openssl@3/bin/openssl
