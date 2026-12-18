@@ -42,15 +42,17 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     # All choices are standard images. A dispatch cannot inject arbitrary runner labels.
-    # Use the standard Apple Silicon image for push smoke tests. The protected
-    # signing job still verifies the Xcode version on its own Intel host.
-    runs-on: &runner ${{ inputs.intel && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
+    # Push builds use the available standard Intel image. Manual builds can
+    # still select Apple Silicon independently of signing.
+    runs-on: &runner ${{ (github.event_name == 'push' || inputs.intel) && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
     # Each simulator gets a clean host, its own time budget and its own result bundle.
     strategy:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
     concurrency:
+      # Keep the existing dispatch input key so a replacement push also
+      # supersedes a queued quick run when the default runner changes.
       group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel && 'intel' || 'arm64' }}-${{ inputs.macos15 }}-${{ matrix.device }}
       # A new quick push supersedes older quick pushes on this branch.
       # Manual matrices and every signing job have independent groups.
@@ -418,6 +420,9 @@ jobs:
           path: |
             ios/results/summary.json
             ios/results/device-sdk.txt
+            ios/results/boot.log
+            ios/results/launch-cold.log
+            ios/results/launch-repeat.log
             ios/results/stall.log
             ios/results/ax.log
             ios/results/first-error.log
@@ -433,7 +438,7 @@ jobs:
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     concurrency:
       group: two-staging-beta-launch-${{ github.ref }}-${{ inputs.intel }}-${{ inputs.macos15 }}
-      cancel-in-progress: false
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: *runner
     timeout-minutes: 60
     defaults: *ios-defaults
