@@ -26,9 +26,15 @@ final class SmokeTests: XCTestCase {
                                   file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(field.waitForExistence(timeout: 4) && field.isEnabled, file: file, line: line)
         field.tap()
-        // A simulator can have an attached hardware keyboard. If the software keyboard
-        // is opening, let its accessibility tree settle before dispatching real input.
-        _ = app.keyboards.firstMatch.waitForExistence(timeout: 4)
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 2) {
+            // A tap during a sheet or navigation transition may not acquire focus.
+            // No text has been sent yet. Never repeat typing or a submission.
+            print("TWO_FOCUS keyboard absent after initial tap")
+            XCTAssertTrue(field.isHittable && field.isEnabled, file: file, line: line)
+            field.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "Missing keyboard", file: file, line: line)
+        }
     }
 
     @MainActor private func signIn(_ app: XCUIApplication, offline: Bool = false) {
@@ -102,13 +108,17 @@ final class SmokeTests: XCTestCase {
         let button = app.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout:4),title,file:file,line:line)
         // The menu can expose a button while its collection cell still has no frame.
-        // Query XCUI's hit test directly instead of evaluating a KVC snapshot.
+        // A hit test on an empty frame can itself raise an XCTest failure.
+        // Consume a single valid hit test rather than re-querying the transient cell.
         let deadline = ProcessInfo.processInfo.systemUptime + 4
-        while !button.isHittable && ProcessInfo.processInfo.systemUptime < deadline {
+        repeat {
+            if !button.frame.isEmpty && button.isHittable {
+                button.tap()
+                return
+            }
             RunLoop.current.run(until:Date().addingTimeInterval(0.1))
-        }
-        XCTAssertTrue(button.isHittable,title,file:file,line:line)
-        button.tap()
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        XCTFail("No actionable system menu item: " + title, file:file, line:line)
     }
 
     @MainActor private func home(_ app: XCUIApplication) {
@@ -152,12 +162,12 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         capture("registration")
         let email = app.textFields["auth.email"]
-        email.tap()
+        focus(email, in: app)
         email.typeText("new@example.invalid")
-        name.tap()
+        focus(name, in: app)
         name.typeText("Anna")
         let password = app.secureTextFields["auth.password"]
-        password.tap()
+        focus(password, in: app)
         password.typeText("12345678\n")
         XCTAssertTrue(element(app,"auth.status").waitForExistence(timeout: 6))
         XCTAssertTrue(element(app,"auth.status").label.contains("письма не отправляются"))
@@ -175,7 +185,7 @@ final class SmokeTests: XCTestCase {
         let field = app.textFields["setup.name"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         capture("setup")
-        field.tap()
+        focus(field, in: app)
         field.typeText("Together")
         tap(app,"setup.create")
         home(app)
@@ -239,7 +249,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"event.edit")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertEqual(name.value as? String, "Weekend")
-        name.tap()
+        focus(name, in: app)
         name.typeText(" trip")
         tap(app,"editor.done")
         XCTAssertTrue(app.staticTexts["Weekend trip"].waitForExistence(timeout: 8))
@@ -287,7 +297,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"lists.manage")
         let name = app.textFields["lists.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
-        name.tap()
+        focus(name, in: app)
         name.typeText("Market")
         tap(app,"editor.done")
         tap(app,"lists.manage")
@@ -410,7 +420,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"album.new")
         let name = app.textFields["album.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
-        name.tap()
+        focus(name, in: app)
         name.typeText("Trip")
         capture("album-form")
         tap(app,"editor.done")
@@ -700,10 +710,10 @@ final class SmokeTests: XCTestCase {
         requireState(email.waitForExistence(timeout:10),app,"memory-logout")
         sampleIdle()
         mark("logout",30)
-        email.tap()
+        focus(email, in: app)
         email.typeText("guest@example.invalid")
         let password = app.secureTextFields["auth.password"]
-        password.tap()
+        focus(password, in: app)
         password.typeText("12345678\n")
         requireState(element(app,"setup.name").waitForExistence(timeout:10),app,"memory-guest")
         XCTAssertFalse(element(app,first).exists)
@@ -723,7 +733,8 @@ final class SmokeTests: XCTestCase {
         let quantity = element(app,"product.quantity")
         XCTAssertTrue(quantity.waitForExistence(timeout:6))
         capture("51-product-form")
-        quantity.tap(); quantity.typeText("2")
+        focus(quantity, in: app)
+        quantity.typeText("2")
         tap(app,"editor.done")
         tap(app,"shopping.toggle."+bread)
         let progress = NSPredicate(format:"label CONTAINS 'Куплено 1 из 3'")
@@ -768,7 +779,8 @@ final class SmokeTests: XCTestCase {
         tap(app,"chat.menu"); tapMenu(app,"Поиск")
         let input = element(app,"chat.query")
         XCTAssertTrue(input.waitForExistence(timeout:6))
-        input.tap(); input.typeText("рассвет")
+        focus(input, in: app)
+        input.typeText("рассвет")
         tap(app,"chat.find")
         for _ in 0..<2 { tap(app,"Искать дальше") }
         tap(app,"Предлагаю встретить рассвет")
@@ -777,7 +789,8 @@ final class SmokeTests: XCTestCase {
         first.press(forDuration:1)
         tapMenu(app,"Ответить")
         tap(app,"chat.plus"); tapMenu(app,"Тестовый файл")
-        field.tap(); field.typeText("Парк")
+        focus(field, in: app)
+        field.typeText("Парк")
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(field.waitForExistence(timeout:10))
