@@ -195,7 +195,44 @@ jobs:
                   raise
               print("Archive complete" if archive else "Internal export complete", flush=True)
               return result
-          subprocess.run = xcode
+          # The macOS CMS decoder needs the real runner user's Keychain context.
+          # Pass the same minimal environment as the initial profile installation.
+          # Verify the archived bytes as well as both Apple signatures before upload.
+          def checked_command(args, **kw):
+              cmd = tuple(args)
+              if cmd[:4] == ("/usr/bin/security", "cms", "-D", "-i") and Path(cmd[-1]).name == "embedded.mobileprovision":
+                  path = Path(cmd[-1])
+                  if not path.is_file() or path.is_symlink():
+                      print("Embedded profile missing", flush=True)
+                      raise ValueError
+                  slot = {"TWO.app": "TWO_APP_PROFILE", "TwoWidgets.appex": "TWO_WIDGET_PROFILE"}[path.parent.name]
+                  if hashlib.sha256(path.read_bytes()).hexdigest() != profiles[slot][1]:
+                      print("Embedded profile mismatch", flush=True)
+                      raise ValueError
+                  import os
+                  kw["env"] = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LOGNAME") if k in os.environ}
+                  kw["env"]["TMPDIR"] = str(kw["cwd"]) + "/"
+              elif cmd[:2] in (("/usr/bin/openssl", "smime"), ("/usr/bin/openssl", "x509")):
+                  # Use the same OpenSSL 3 as the preflight. Trust only the Apple roots
+                  # and empty CApath provided by the independent checker.
+                  args = ("/usr/local/opt/openssl@3/bin/openssl", *cmd[1:])
+                  if cmd[1] == "smime":
+                      args += ("-no-CAstore",)
+              elif cmd[:2] == ("/usr/bin/xcrun", "altool"):
+                  kw["stderr"] = subprocess.STDOUT
+              else:
+                  return xcode(args, **kw)
+              try:
+                  return run(args, **kw)
+              except subprocess.CalledProcessError as err:
+                  labels = ("authentication", "permission", "unauthorized", "api key", "not found",
+                            "invalid bundle", "icon", "entitlement", "missing", "no suitable", "timed out",
+                            "agreement", "duplicate", "package", "unsupported", "distribution", "provisioning")
+                  data = (err.output or b"").lower()
+                  print("Operation failed", cmd[1], err.returncode, [s for s in labels if s.encode() in data],
+                        sorted(set(re.findall(rb"\bitms-[0-9]{5}\b", data)))[:8])
+                  raise
+          subprocess.run = checked_command
           program = runpy.run_path(str(tool))
           sys.settrace(observe)
           code = program["main"](["--internal-only"])
