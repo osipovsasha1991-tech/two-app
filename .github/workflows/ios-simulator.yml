@@ -401,6 +401,9 @@ jobs:
           path: |
             ios/results/summary.json
             ios/results/device-sdk.txt
+            ios/results/stall.log
+            ios/results/ax.log
+            ios/results/first-error.log
           if-no-files-found: warn
           retention-days: 3
 

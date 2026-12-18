@@ -9,6 +9,16 @@ NAMES = {"Cold": "staging-gate.png", "Repeat": "staging-repeat.png"}
 LABEL = re.compile(r"(?<![a-zA-Z0-9])TWOStage(Cold|Repeat)(?![a-zA-Z0-9])")
 
 
+def ax_startup_failure(log):
+    return (
+        "Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 " in log
+        and "Timed out waiting for AX loaded notification" in log
+        and not any(marker in log for marker in (
+            "Test Case ", "Test case ", "TWO_STAGE ", "error: -[", "Executed 1 test", "XCTAssert"
+        ))
+    )
+
+
 def passed(summary):
     if not isinstance(summary, dict) or summary.get("result", "Passed") != "Passed":
         return False
@@ -72,6 +82,8 @@ def verify(summary, folder, out):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--ax-startup-failure":
+        sys.exit(0 if ax_startup_failure(Path(sys.argv[2]).read_text(errors="replace")) else 1)
     if len(sys.argv) != 4:
         sys.exit("Expected test summary, attachment directory and output directory.")
     try:

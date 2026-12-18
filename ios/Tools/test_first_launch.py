@@ -2,6 +2,7 @@
 import base64
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,16 @@ class FirstLaunch(unittest.TestCase):
         self.assertEqual((self.out / "staging-launch.txt").is_file(), ok)
         if not ok:
             self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_only_an_ax_timeout_before_any_case_can_restart_the_runner(self):
+        check = runpy.run_path(str(SCRIPT))["ax_startup_failure"]
+        handshake = ("Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 "
+                     '"Timed out waiting for AX loaded notification"')
+        self.assertTrue(check(handshake))
+        for log in ("", "Timed out waiting for AX loaded notification", handshake.replace("18", "17"),
+                    "Test Case 'First' started.\n" + handshake, "TWO_STAGE Cold launching\n" + handshake,
+                    "error: -[TWOUITests.StagingLaunchTests testFirstLaunchTwice]\n" + handshake):
+            self.assertFalse(check(log))
 
     def test_only_named_pngs(self):
         self.check_cli()

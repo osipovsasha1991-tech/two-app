@@ -64,7 +64,11 @@ final class SmokeTests: XCTestCase {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 6))
             button.tap()
-            let content = app.descendants(matching: .any)[marker]
+            // The gallery title is a static label. Avoid enumerating every
+            // thumbnail in the scroll view to prove the match is unique.
+            let content = marker == "albums.title"
+                ? app.staticTexts.matching(identifier: marker).firstMatch
+                : element(app, marker)
             XCTAssertTrue(content.waitForExistence(timeout: 10), tab)
             capture(theme + "-" + filename)
         }

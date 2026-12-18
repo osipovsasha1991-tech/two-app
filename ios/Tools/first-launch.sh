@@ -56,12 +56,27 @@ widget="$app/PlugIns/TwoWidgets.appex"
 echo "Booting fresh simulator for two independent launches"
 xcrun simctl bootstatus "$device" -b >/dev/null
 # Keep operator settings and SIMCTL_CHILD_* out of both the runner and the app.
-result="$work/Admission.xcresult"
-env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
-  DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \
-  xcodebuild "${settings[@]}" -parallel-testing-enabled NO \
-    -only-testing:TWOUITests/StagingLaunchTests/testFirstLaunchTwice \
-    -resultBundlePath "$result" test-without-building
+# On a newly created phone the system AX daemon can miss the XCTest runner's
+# initial handshake. Only repeat an aborted handshake, never a started test.
+for attempt in 1 2; do
+  result="$work/Admission-$attempt.xcresult"
+  log="$work/test-$attempt.log"
+  if env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+      DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \
+      xcodebuild "${settings[@]}" -parallel-testing-enabled NO \
+        -only-testing:TWOUITests/StagingLaunchTests/testFirstLaunchTwice \
+        -resultBundlePath "$result" test-without-building 2>&1 | tee "$log"; then
+    break
+  else
+    status=$?
+  fi
+  if [[ "$attempt" != 1 || "$status" != 65 ]] ||
+     ! python3 Tools/verify-first-launch.py --ax-startup-failure "$log"; then
+    exit "$status"
+  fi
+  echo "::warning::XCTest timed out loading AX before the first case. Starting the runner once more on the same simulator."
+  xcrun simctl bootstatus "$device" >/dev/null
+done
 
 # Do not publish the raw result bundle, failure screenshots or simulator logs.
 xcrun xcresulttool get test-results summary --path "$result" > "$work/summary.json"

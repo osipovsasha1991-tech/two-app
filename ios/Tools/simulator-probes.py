@@ -72,6 +72,7 @@ def watch(dest):
     last = time.monotonic()
     size = 0
     captured = set()
+    testing = False
     while True:
         time.sleep(3)
         if not log.exists():
@@ -82,9 +83,12 @@ def watch(dest):
             size = stream.tell()
         if delta:
             last = time.monotonic()
+            for line in delta.splitlines():
+                if b"Test Case '-[TWOUITests.SmokeTests " in line:
+                    testing = b"started." in line
         for key, condition in [
             ("first-error", b"error: -[TWOUITests." in delta or b" failed (" in delta),
-            ("stall", time.monotonic() - last >= 45),
+            ("stall", testing and time.monotonic() - last >= 45),
             ("ax", b"notification not received" in delta or b"Timed out while evaluating" in delta)
         ]:
             if key not in captured and condition:
