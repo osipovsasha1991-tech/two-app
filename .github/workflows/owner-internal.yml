@@ -1,0 +1,132 @@
+name: TWO Stage internal TestFlight
+on:
+  push:
+    branches: [codex/two-ios-1-0]
+    paths: ['.github/workflows/owner-internal.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: two-ios-owner-testflight
+  cancel-in-progress: false
+
+env:
+  APPROVED_SOURCE: af1afdb8cee520d65c876129a4f55c22a088322c
+
+jobs:
+  readiness:
+    if: >-
+      github.repository == 'osipovsasha1991-tech/two-app' &&
+      github.ref == 'refs/heads/codex/two-ios-1-0' &&
+      github.actor == github.repository_owner && github.run_attempt == 1 &&
+      github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[two-owner-only] ')
+    uses: ./.github/workflows/ios-owner-readiness.yml
+
+  internal:
+    needs: readiness
+    if: >-
+      needs.readiness.result == 'success' &&
+      github.repository == 'osipovsasha1991-tech/two-app' &&
+      github.ref == 'refs/heads/codex/two-ios-1-0' &&
+      github.actor == github.repository_owner && github.run_attempt == 1 &&
+      github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[two-owner-only] ')
+    environment: TWO-iOS-Owner
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - name: Require explicit owner approval for both the probe and this exact upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "${RUNNER_DEBUG:-0}" != 1
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          base="repos/$GITHUB_REPOSITORY"
+          gh api "$base/git/ref/heads/codex/two-ios-1-0" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          gh api "$base/actions/runs/50349480695" |
+            jq -e '.head_sha == "76fc643a9018520da373e238963434ddf110de43" and
+              .path == ".github/workflows/ios-owner-readiness.yml" and .run_attempt == 1 and
+              .event == "push" and .conclusion == "success"' >/dev/null
+          for run in 50349480695 "$GITHUB_RUN_ID"; do
+            gh api "$base/actions/runs/$run/approvals" |
+              jq -e --arg owner "$GITHUB_REPOSITORY_OWNER" '
+                length == 1 and .[0].state == "approved" and .[0].user.login == $owner and
+                (.[0].environments | length) == 1 and
+                .[0].environments[0].name == "TWO-iOS-Owner" and .[0].environments[0].id == 31319197260' >/dev/null
+          done
+      - name: Check out approved scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f44604c6bb45888a111d1b3bfec493e6c84cbeb9
+          path: checked-tools
+          persist-credentials: false
+          sparse-checkout: ios/OwnerTools
+      - name: Check out the exact app that passed CI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.APPROVED_SOURCE }}
+          path: source
+          persist-credentials: false
+      - name: Match Xcode and exercise the offline checks without signing access
+        shell: bash
+        env:
+          OWNER_TOOLS_TREE: ${{ vars.OWNER_TOOLS_TREE }}
+        run: |
+          set -euo pipefail
+          test "${RUNNER_DEBUG:-0}" != 1
+          test "$OWNER_TOOLS_TREE" = 15d9a155570ab5e58c9b19e257eb402315c5435b
+          test "$(git -C checked-tools rev-parse HEAD)" = f44604c6bb45888a111d1b3bfec493e6c84cbeb9
+          test "$(git -C checked-tools rev-parse HEAD:ios/OwnerTools)" = "$OWNER_TOOLS_TREE"
+          test -z "$(git -C checked-tools status --porcelain --untracked-files=all -- ios/OwnerTools)"
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version | grep -Eq '^Xcode 26[.]6$'
+          test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" -ge 26
+          test "$(git -C source rev-parse HEAD)" = "$APPROVED_SOURCE"
+          test -x /usr/local/opt/openssl@3/bin/openssl
+          xcrun --find altool >/dev/null
+          cd checked-tools/ios/OwnerTools
+          python3 -IB test_signed.py
+          python3 -IB test_owner_release.py
+      - name: Verify the signed package and upload for internal use only
+        shell: bash
+        env:
+          TWO_TEAM_ID: ${{ vars.TWO_TEAM_ID }}
+          IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+          IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
+          IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
+          IOS_ASC_KEY_BASE64: ${{ secrets.IOS_ASC_KEY_BASE64 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # Print only static file aliases and line numbers on failure, never exception contents.
+          python3 -IB - <<'PYTHON'
+          import runpy, sys
+          from pathlib import Path
+          tool = Path("checked-tools/ios/OwnerTools/owner-release.py").resolve()
+          files = {str(tool): "release", str(tool.with_name("verify-signed.py")): "audit",
+                   str(Path("source/ios/Tools/staging-export.py").resolve()): "export"}
+          locations = []
+          def observe(frame, event, arg):
+              name = files.get(frame.f_code.co_filename)
+              if name is None:
+                  return None
+              if event == "exception" and issubclass(arg[0], Exception):
+                  locations.append((name, frame.f_lineno))
+              return observe
+          program = runpy.run_path(str(tool))
+          sys.settrace(observe)
+          code = program["main"](["--internal-only"])
+          sys.settrace(None)
+          if code:
+              print("Diagnostic locations:", locations[-10:])
+          sys.exit(code)
+          PYTHON
