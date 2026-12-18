@@ -42,14 +42,16 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     # All choices are standard images. A dispatch cannot inject arbitrary runner labels.
-    runs-on: &runner ${{ (github.event_name == 'push' || inputs.intel) && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
+    # Use the standard Apple Silicon image for push smoke tests. The protected
+    # signing job still verifies the Xcode version on its own Intel host.
+    runs-on: &runner ${{ inputs.intel && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
     # Each simulator gets a clean host, its own time budget and its own result bundle.
     strategy:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
     concurrency:
-      group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel }}-${{ inputs.macos15 }}-${{ matrix.device }}
+      group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel && 'intel' || 'arm64' }}-${{ inputs.macos15 }}-${{ matrix.device }}
       # A new quick push supersedes older quick pushes on this branch.
       # Manual matrices and every signing job have independent groups.
       cancel-in-progress: ${{ github.event_name == 'push' }}
@@ -210,21 +212,30 @@ jobs:
           test -f "$APP/PrivacyInfo.xcprivacy"
           ditto -c -k --keepParent "$APP" "$OUT/TWO-Simulator.zip"
 
-      - name: Wait for SpringBoard, install and launch the Mock app twice
-        id: launch
+      - name: Wait for SpringBoard and its UI service
+        id: boot
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -euo pipefail
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
           xcrun simctl bootstatus "$UDID" -b 2>&1 | tee "$OUT/boot.log"
           appearance=light
           if [[ "$DEVICE" == pro-max ]]; then appearance=dark; fi
           xcrun simctl ui "$UDID" appearance "$appearance"
           xcrun simctl ui "$UDID" appearance | tee "$OUT/appearance.log"
           grep -iq "$appearance" "$OUT/appearance.log"
+
+      - name: Install and launch the Mock app twice
+        id: launch
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Mock-iphonesimulator/TWO.app"
+          echo "Installing the synthetic build on the ready simulator"
           xcrun simctl install "$UDID" "$APP"
           for phase in cold repeat; do
+            echo "Mock launch: $phase"
             # Measure the simctl command separately from the time until first visible content.
             /usr/bin/time -p xcrun simctl launch "$UDID" ru.only-two.app 2>&1 | tee "$OUT/launch-$phase.log"
             sleep 4
