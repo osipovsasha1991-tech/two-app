@@ -131,9 +131,9 @@ try {
   check(a!=="legacy");
   const calendar=await ctx.newPage();
   await calendar.goto(home+"?tab=calendar",{waitUntil:"domcontentloaded"});
-  step("3.4.6 calendar");
+  step("3.4.7 calendar");
   await calendar.locator("#calendar-year").waitFor();
-  step("3.4.6 controller");
+  step("3.4.7 controller");
   await ready(calendar,a);
   step("leap day");
   await calendar.locator("#calendar-year").selectOption("2028");
@@ -147,7 +147,7 @@ try {
   await profile.goto(home+"?tab=profile&settings=1",{waitUntil:"domcontentloaded"});
   await ready(profile,a);
   step("profile version");
-  await profile.getByText("Версия приложения 3.4.6").waitFor();
+  await profile.getByText("Версия приложения 3.4.7").waitFor();
   step("draft, active upload, shopping");
   const chat=await ctx.newPage();
   await chat.goto(home+"?tab=chats&conversation="+id,{waitUntil:"domcontentloaded"});
@@ -195,7 +195,7 @@ try {
   await profile.bringToFront();
   await wake(profile);
   await ready(profile,b);
-  await profile.getByText("Версия приложения 3.4.6").waitFor();
+  await profile.getByText("Версия приложения 3.4.7").waitFor();
   check(await profile.evaluate(()=>localStorage.getItem("two.notificationHint.dismissed")==="1"));
   await subscribed();
   step("photo survives B until commit");

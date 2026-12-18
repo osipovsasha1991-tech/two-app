@@ -16,6 +16,8 @@ type Msg={card?:CardRef;version:number;hidden?:boolean;deleted:boolean;replyId?:
 type Batch=Chat & {soundAllowed?:boolean;revision:string;changes:Msg[];pins?:Msg[];messages:Msg[];last:string;cursor:string;more:boolean;seen:string;peerDelivered:string;peerSeen:string;typing:boolean};
 type Draft={files:string[];replyId?:string;text:string;clientMessageId:string;failed:boolean};
 const time=(d:string)=>new Date(d).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});
+// Scrolling up by even one compact message should leave follow mode.
+const atChatEnd=(el:HTMLDivElement)=>el.scrollHeight-el.scrollTop-el.clientHeight<24;
 function day(d:string){
   const date=new Date(d), now=new Date();
   if(date.toDateString()===now.toDateString()) return "Сегодня";
@@ -68,6 +70,11 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   const typing=useRef(0);
   const returnAfterDialog=useRef(false);
   const bottom=useRef(true);
+  const followedTop=useRef(0);
+  const followEnd=useCallback((el:HTMLDivElement)=>{
+    el.scrollTop=el.scrollHeight;
+    followedTop.current=el.scrollTop;
+  },[]);
   const anchor=useRef(0);
   const startUnread=useRef(false);
   const [initialRead,setInitialRead]=useState("0");
@@ -238,16 +245,39 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     };
   },[account,id,active,badge,route,refresh,archivePages,push]);
 
-  useEffect(()=>{
-    if(!id) return;
+  useLayoutEffect(()=>{
+    const el=scroller.current;
+    if(!el || chat?.id!==id) return;
     const viewport=window.visualViewport;
     function resize(){
       document.documentElement.style.setProperty("--chat-h",(viewport?.height??innerHeight)+"px");
       document.documentElement.style.setProperty("--chat-y",(viewport?.offsetTop??0)+"px");
     }
-    resize();viewport?.addEventListener("resize",resize);viewport?.addEventListener("scroll",resize);
-    return ()=>{viewport?.removeEventListener("resize",resize);viewport?.removeEventListener("scroll",resize);};
-  },[id]);
+    resize();
+    viewport?.addEventListener("resize",resize);
+    viewport?.addEventListener("scroll",resize);
+    window.addEventListener("resize",resize);
+    return ()=>{
+      viewport?.removeEventListener("resize",resize);
+      viewport?.removeEventListener("scroll",resize);
+      window.removeEventListener("resize",resize);
+      document.documentElement.style.removeProperty("--chat-h");
+      document.documentElement.style.removeProperty("--chat-y");
+    };
+  },[id,chat?.id]);
+
+  useLayoutEffect(()=>{
+    const el=scroller.current;
+    if(!el || chat?.id!==id)return;
+    // The keyboard and multiline drafts change the viewport. Media and smart
+    // cards can change scrollHeight without resizing the history itself.
+    const observer=new ResizeObserver(()=>{
+      if(bottom.current && !anchor.current && !startUnread.current)followEnd(el);
+    });
+    observer.observe(el);
+    el.querySelectorAll(".chat-files, .two-card").forEach(node=>observer.observe(node));
+    return ()=>observer.disconnect();
+  },[id,chat?.id,rows,followEnd]);
 
   useLayoutEffect(()=>{
     const el=scroller.current;
@@ -256,12 +286,13 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       startUnread.current=false;
       const first=Array.from(el.querySelectorAll<HTMLElement>("[data-incoming]")).find(n=>BigInt(n.dataset.incoming!)>seen.current);
       if(first)el.scrollTop+=first.getBoundingClientRect().top-el.getBoundingClientRect().top-42;
-      bottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<48;
+      bottom.current=atChatEnd(el);
+      followedTop.current=el.scrollTop;
       if(!bottom.current)queueMicrotask(()=>setAway(true));
     }
     else if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;}
-    else if(bottom.current) el.scrollTop=el.scrollHeight;
-  },[rows,pending.length,id]);
+    else if(bottom.current) followEnd(el);
+  },[rows,pending.length,id,followEnd]);
 
   useEffect(()=>{
     const root=scroller.current;
@@ -450,13 +481,22 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     <header><button aria-label="Назад к чатам" onClick={back}>←</button><Portrait chat={chat}/>
       <div className="min-w-0 flex-1"><strong className="block truncate">{title(chat)}</strong>
       {!offline&&chat.typing&&!archived&&<small>печатает…</small>}</div>
+      {away&&<button type="button" className="chat-down" aria-label="К последнему сообщению" title="К последнему сообщению"
+        onClick={()=>{const el=scroller.current;if(el){bottom.current=true;followEnd(el);setAway(false);}}}>
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></svg>
+      </button>}
       <button aria-label="Поиск" onClick={()=>panelSet("search")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg></button>
       <button aria-label="Меню переписки" onClick={()=>setMenu(true)}>•••</button></header>
     {alert}
     {!!pins.length&&<button className="chat-quote" onClick={()=>panelSet("pins")}>Закреплено · {pins.length} — {snippet(pins[0])}</button>}
     <CardFeed key={id} account={account} chat={archived?"":id}><div ref={scroller} className="chat-history" role="log" aria-label="История сообщений" tabIndex={0} onScroll={e=>{
       const el=e.currentTarget;
-      const atEnd=el.scrollHeight-el.scrollTop-el.clientHeight<48;
+      const atEnd=atChatEnd(el);
+      // A queued scroll from followEnd can arrive after the viewport shrinks
+      // but before ResizeObserver re-pins it. No movement means no reader scroll.
+      if(bottom.current && !atEnd && Math.abs(el.scrollTop-followedTop.current)<1)return;
+      if(atEnd)followedTop.current=el.scrollTop;
       bottom.current=atEnd;setAway(!atEnd);activity.current=Date.now();
       if(el.scrollTop<35)void older();
     }}>
@@ -473,22 +513,25 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
             {m.replyId&&<button className="chat-quote" disabled={!m.quote} onClick={()=>void jump(m.replyId!)}>{m.quote?(m.quote.mine?"Вы · ":"Партнёр · ")+m.quote.text:"Сообщение недоступно"}</button>}
             {m.files.length>0&&<Gallery files={m.files} chat={id}/>}
             {m.card&&<SmartCard card={m.card} id={m.id}/>}
-            <p>{m.text}</p>
             <div className="chat-meta">
+              {m.text&&<p>{m.text}</p>}
               {[...new Set(m.reactions.map(r=>r.symbol))].map(symbol=>{
                 const group=m.reactions.filter(r=>r.symbol===symbol);
                 return <button key={symbol} title={group.map(r=>r.mine?"Вы":"Партнёр").join(", ")} onClick={()=>pick(m.id)}>{symbol} {group.length}</button>;
               })}
-              <small>{m.pinned&&"Закреплено · "}{m.version>1&&"Изменено · "}{time(m.createdAt)} {m.mine&&!archived&&status(m)}</small>
-              <button aria-label="Действия сообщения" onClick={()=>pick(m.id)}>•••</button>
+              <button type="button" className="chat-stamp" aria-label="Действия сообщения" title="Действия сообщения"
+                aria-haspopup="dialog" aria-describedby={"stamp-"+m.id} onClick={()=>pick(m.id)}>
+                <small id={"stamp-"+m.id}>{m.pinned&&"Закреплено · "}{m.version>1&&"Изменено · "}
+                  <span>{time(m.createdAt)} {m.mine&&!archived&&status(m)}</span>
+                </small>
+              </button>
             </div>
           </>}
         </article>}
       </Fragment>)}
-      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine"><p>{m.text}</p>{m.files.length>0&&<small>Вложений · {m.files.length}</small>}{m.failed?<button onClick={()=>void send(m)}><span aria-hidden>⚠ </span>Ошибка отправки · Повторить</button>:<small role="status"><span aria-hidden>◷</span><span className="sr-only">Отправляется</span></small>}</article>)}
+      {!archived&&pending.map(m=><article key={m.clientMessageId} className="mine">{m.text&&<p>{m.text}</p>}{m.files.length>0&&<small>Вложений · {m.files.length}</small>}{m.failed?<button onClick={()=>void send(m)}><span aria-hidden>⚠ </span>Ошибка отправки · Повторить</button>:<small role="status"><span aria-hidden>◷</span><span className="sr-only">Отправляется</span></small>}</article>)}
     </div>
     </CardFeed>
-    {away&&<button className="chat-down" onClick={()=>{const el=scroller.current;if(el)el.scrollTop=el.scrollHeight;}}>К последнему ↓</button>}
     {!archived&&(reply||editing)&&<div className="chat-mode"><span className="truncate">{editing?"Изменение":reply?.mine?"Вы":"Партнёр"} · {snippet((editing||reply)!)}</span>
       <button onClick={()=>{if(editing)change("");editSet(undefined);replySet(undefined);}}>Отмена</button></div>}
     {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form className="chat-compose" onSubmit={e=>{e.preventDefault();submit();}}>

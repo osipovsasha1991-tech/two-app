@@ -1956,11 +1956,19 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-room header button,.chat-options button,.chat-meta button,.chat-files button,.chat-compose button,.chat-files a,.chat-options a,.chat-mode button {min-width:44px;min-height:44px;display:inline-grid;place-items:center}
 .chat-room .chat-history>:first-child{margin-top:auto}
 .chat-room .chat-history article{padding:9px 13px 1px;max-width:min(86%,620px);min-width:95px;white-space:normal}
+.chat-room .chat-history article:has(>.chat-meta:only-child){padding-block:0}
 .chat-history article p{white-space:pre-wrap}
 .chat-history .mine+.mine,.chat-history article:not(.mine)+article:not(.mine){margin-top:-3px}
 .chat-room .chat-history .chat-day{align-self:center;background:#eee9dd;border-radius:20px;padding:4px 12px}
 .chat-meta,.chat-mode,.voice-record{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.chat-meta small{margin-left:auto;opacity:.94}
+.chat-history .chat-meta{gap:0 10px}
+.chat-meta>p{min-width:0;max-width:100%;padding-block:7px}
+.chat-meta:has(>button:not(.chat-stamp))>p{flex-basis:100%}
+.chat-history .chat-stamp{margin-inline-start:auto;max-width:100%;text-align:right;border-radius:10px}
+.chat-stamp small{min-width:0;font-variant-numeric:tabular-nums;line-height:1.35}
+.chat-stamp small>span{white-space:nowrap}
+.chat-stamp:is(:hover,:focus-visible) small{text-decoration:underline;text-underline-offset:3px;opacity:1}
+.chat-stamp:focus-visible{outline:2px solid currentColor;outline-offset:-3px}
 .chat-seen{font-weight:bold;letter-spacing:-1px;color:#ffe1a3}
 .chat-quote,.chat-result{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:44px;padding:9px;border-left:3px solid #bb995d;text-align:left;background:#ab914022}
 .chat-result{white-space:normal;overflow-wrap:anywhere;margin-bottom:8px}
@@ -2020,4 +2028,5 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-history .two-card a {display:inline-flex;align-items:center;min-height:44px;text-decoration:underline;text-underline-offset:3px}
 .smart-primary,.chat-history .two-card .smart-primary {background:var(--forest);color:white;display:inline-grid;place-items:center;min-height:44px;border-radius:22px;padding:8px 14px}
 .chat-room small {display:block;font-size:11px;opacity:.85}
-.chat-down {position:absolute;bottom:calc(165px + env(safe-area-inset-bottom));right:16px;padding:8px 12px;border-radius:22px;background:var(--paper);border:1px solid var(--line)}
+.chat-room header .chat-down{flex:none;width:44px;height:44px;border-radius:50%;background:var(--forest);color:white}
+@media (max-width:380px){.chat-room header:has(.chat-down){gap:4px}}
