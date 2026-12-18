@@ -32,6 +32,7 @@
 		AB0000000000000000000125 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Platform.swift"; path = "TWO/Services/Platform.swift"; sourceTree = "<group>"; };
 		AB0000000000000000000126 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TwoWidgets.swift"; path = "Widgets/TwoWidgets.swift"; sourceTree = "<group>"; };
 		AB0000000000000000000127 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SmokeTests.swift"; path = "UITests/SmokeTests.swift"; sourceTree = "<group>"; };
+		AB0000000000000000000210 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StagingLaunchTests.swift"; path = "UITests/StagingLaunchTests.swift"; sourceTree = "<group>"; };
 		AB0000000000000000000128 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "TWO/Resources/Assets.xcassets"; sourceTree = "<group>"; };
 		AB0000000000000000000129 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "PrivacyInfo.xcprivacy"; path = "TWO/Resources/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		AB0000000000000000000130 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "TWO/Resources/Info.plist"; sourceTree = "<group>"; };
@@ -60,7 +61,7 @@
 		AB0000000000000000000141 = { isa = PBXGroup; name = "TWO/Features"; children = (C50000000000000000000007, C50000000000000000000006, C50000000000000000000005, C50000000000000000000001, AB0000000000000000000116, AB0000000000000000000117, AB0000000000000000000118, AB0000000000000000000119, AB0000000000000000000120, AB0000000000000000000121, AB0000000000000000000122, AB0000000000000000000123, ); sourceTree = "<group>"; };
 		AB0000000000000000000142 = { isa = PBXGroup; name = "TWO/Services"; children = (AB0000000000000000000124, AB0000000000000000000125, ); sourceTree = "<group>"; };
 		AB0000000000000000000143 = { isa = PBXGroup; name = "Widgets"; children = (AB0000000000000000000126, AB0000000000000000000131, AB0000000000000000000133, AB0000000000000000000209, ); sourceTree = "<group>"; };
-		AB0000000000000000000144 = { isa = PBXGroup; name = "UITests"; children = (AB0000000000000000000127, ); sourceTree = "<group>"; };
+		AB0000000000000000000144 = { isa = PBXGroup; name = "UITests"; children = (AB0000000000000000000127, AB0000000000000000000210, ); sourceTree = "<group>"; };
 		AB0000000000000000000145 = { isa = PBXGroup; name = "TWO/Resources"; children = (AB0000000000000000000128, AB0000000000000000000129, AB0000000000000000000130, AB0000000000000000000132, AB0000000000000000000208, ); sourceTree = "<group>"; };
 		AB0000000000000000000003 = { isa = PBXGroup; name = Products; children = (AB0000000000000000000010, AB0000000000000000000011, AB0000000000000000000012, ); sourceTree = "<group>"; };
 		AB0000000000000000000002 = { isa = PBXGroup; children = (AB0000000000000000000134, AB0000000000000000000135, AB0000000000000000000136, AB0000000000000000000137, AB0000000000000000000138, AB0000000000000000000139, AB0000000000000000000140, AB0000000000000000000141, AB0000000000000000000142, AB0000000000000000000143, AB0000000000000000000144, AB0000000000000000000145, AB0000000000000000000003, ); sourceTree = "<group>"; };
@@ -195,7 +196,8 @@
 		AB0000000000000000000193 = { isa = XCConfigurationList; buildConfigurations = (AB0000000000000000000190, AB0000000000000000000191, AB0000000000000000000192, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Mock; };
 		AB0000000000000000000021 = { isa = PBXNativeTarget; name = TwoWidgets; productName = TwoWidgets; productReference = AB0000000000000000000011; productType = "com.apple.product-type.app-extension"; buildPhases = (AB0000000000000000000187, AB0000000000000000000188, AB0000000000000000000189, ); buildRules = (); dependencies = (); buildConfigurationList = AB0000000000000000000193; };
 		AB0000000000000000000194 = { isa = PBXBuildFile; fileRef = AB0000000000000000000127; };
-		AB0000000000000000000195 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AB0000000000000000000194, ); runOnlyForDeploymentPostprocessing = 0;  };
+		AB0000000000000000000211 = { isa = PBXBuildFile; fileRef = AB0000000000000000000210; };
+		AB0000000000000000000195 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AB0000000000000000000194, AB0000000000000000000211, ); runOnlyForDeploymentPostprocessing = 0;  };
 		AB0000000000000000000196 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;  };
 		AB0000000000000000000197 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;  };
 		AB0000000000000000000198 = { isa = PBXContainerItemProxy; containerPortal = AB0000000000000000000001; proxyType = 1; remoteGlobalIDString = AB0000000000000000000020; remoteInfo = TWO; };

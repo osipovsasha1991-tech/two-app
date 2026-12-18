@@ -1,0 +1,108 @@
+"""Exercise the offline XCUITest evidence filter with synthetic files."""
+import base64
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("verify-first-launch.py")
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                       "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+PASS = dict(passedTests=1, skippedTests=0, failedTests=0, expectedFailures=0,
+            totalTestCount=1, result="Passed", testFailures=[])
+
+
+class FirstLaunch(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.summary, self.attachments, self.out = root / "summary", root / "attachments", root / "out"
+        self.attachments.mkdir()
+        self.manifest = self.attachments / "manifest.json"
+        self.items = [
+            dict(suggestedHumanReadableName="TWOStageCold.png_1_F4A.png", exportedFileName="A.png"),
+            dict(suggestedHumanReadableName="Frame - TWOStageRepeat.png", exportedFileName="B.png"),
+            dict(suggestedHumanReadableName="private-placeholder", exportedFileName="C.png"),
+        ]
+        for item in self.items:
+            (self.attachments / item["exportedFileName"]).write_bytes(PNG)
+        self.write_manifest()
+
+    def write_manifest(self, test="StagingLaunchTests/testFirstLaunchTwice()"):
+        self.manifest.write_text(json.dumps([{"testIdentifier": test, "attachments": self.items}]))
+
+    def check_cli(self, summary=PASS, ok=True, warnings=0):
+        self.summary.write_text(summary if isinstance(summary, str) else json.dumps(summary))
+        proc = subprocess.run([sys.executable, SCRIPT, self.summary, self.attachments, self.out],
+                              text=True, capture_output=True)
+        self.assertNotIn(str(self.out.parent), proc.stdout + proc.stderr)
+        self.assertNotIn("private-placeholder", proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
+        self.assertEqual(proc.stderr.count("::warning::"), warnings)
+        self.assertEqual((self.out / "staging-launch.txt").is_file(), ok)
+        if not ok:
+            self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_only_named_pngs(self):
+        self.check_cli()
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ["staging-gate.png", "staging-launch.txt", "staging-repeat.png"])
+        for name in ("staging-gate.png", "staging-repeat.png"):
+            self.assertEqual((self.out / name).read_bytes(), PNG)
+
+    def test_reject_invalid_summary_and_remove_stale_results(self):
+        self.check_cli()
+        for changes in (dict(passedTests=0), dict(passedTests=2), dict(passedTests=True),
+                        dict(failedTests=1), dict(skippedTests=1), dict(expectedFailures=1),
+                        dict(totalTestCount=0), dict(totalTests=2), dict(result="Failed"),
+                        dict(testFailures=["private-placeholder"])):
+            with self.subTest(changes=changes):
+                self.check_cli(dict(PASS, **changes), ok=False)
+        for summary in ({}, [], "private-placeholder", {"passedTests": 1}):
+            self.check_cli(summary, ok=False)
+
+    def test_no_manifest_or_wrong_test(self):
+        self.write_manifest("OtherTests/testFirstLaunchTwice()")
+        self.check_cli(warnings=2)
+        self.manifest.write_text("private-placeholder")
+        self.check_cli(warnings=2)
+        self.manifest.unlink()
+        self.check_cli(dict(passedTests=1, failedTests=0, skippedTests=0), warnings=2)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["staging-launch.txt"])
+
+    def test_duplicate_and_invalid_images(self):
+        self.items.append(dict(self.items[0]))
+        self.write_manifest()
+        (self.attachments / "B.png").write_bytes(b"private-placeholder")
+        self.check_cli(warnings=2)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["staging-launch.txt"])
+
+    def test_ambiguous_names_and_reused_exports(self):
+        self.items[1]["exportedFileName"] = "A.png"
+        self.write_manifest()
+        self.check_cli(warnings=2)
+        self.items[1].update(exportedFileName="B.png", suggestedHumanReadableName="TWOStageRepeatOther.png")
+        self.items[0].update(suggestedHumanReadableName="TWOStageCold-TWOStageRepeat.png")
+        self.write_manifest()
+        self.check_cli(warnings=2)
+
+    def test_escaping_paths_symlinks_and_failed_attachments(self):
+        outside = self.attachments.parent / "private-placeholder.png"
+        outside.write_bytes(PNG)
+        (self.attachments / "link.png").symlink_to(outside)
+        for path in ("../" + outside.name, str(outside), "link.png", "missing.png"):
+            self.items[0]["exportedFileName"] = path
+            self.write_manifest()
+            self.check_cli(warnings=1)
+            self.assertFalse((self.out / "staging-gate.png").exists())
+        self.items[0].update(exportedFileName="A.png", isAssociatedWithFailure=True)
+        self.write_manifest()
+        self.check_cli(warnings=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

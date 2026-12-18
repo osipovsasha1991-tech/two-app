@@ -36,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: two-native-simulator-${{ github.ref }}-${{ inputs.intel }}-${{ inputs.macos15 }}
+  group: two-native-simulator-${{ github.ref }}-${{ inputs.suite || 'quick' }}-${{ inputs.intel }}-${{ inputs.macos15 }}
   cancel-in-progress: false
 
 jobs:
@@ -46,7 +46,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
     # All choices are standard images. A dispatch cannot inject arbitrary runner labels.
-    runs-on: ${{ (github.event_name == 'push' || inputs.intel) && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
+    runs-on: &runner ${{ (github.event_name == 'push' || inputs.intel) && (inputs.macos15 && 'macos-15-intel' || 'macos-26-intel') || (inputs.macos15 && 'macos-15' || 'macos-26') }}
     # Each simulator gets a clean host, its own time budget and its own result bundle.
     strategy:
       fail-fast: false
@@ -54,7 +54,7 @@ jobs:
         device: ${{ fromJSON(inputs.suite == 'full' && '["pro-max","compact","small","pro-max-middle","compact-middle","small-middle","pro-max-end","compact-end","small-end"]' || inputs.suite == 'diagnostic' && '["small-front","small-chat","small-end","pro-max-front","pro-max-tabs"]' || '["pro-max"]') }}
     # Independent hosts preserve the original UI and job budgets.
     timeout-minutes: ${{ inputs.intel && 240 || 160 }}
-    defaults:
+    defaults: &ios-defaults
       run:
         shell: bash
         working-directory: ios
@@ -66,11 +66,13 @@ jobs:
       SCHEME: TWO-Mock
       OUT: ${{ github.workspace }}/ios/results
     steps:
-      - uses: actions/checkout@v7.0.1
+      - &checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check Xcode, Swift and simulator SDK
+      - &check-tools
+        name: Check Xcode, Swift and simulator SDK
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
@@ -110,7 +112,8 @@ jobs:
             bash Tools/stage-check.sh --plan 2>&1 | tee "$OUT/acceptance-dry.log"
           fi
 
-      - name: Select and start an available iPhone
+      - &select-iphone
+        name: Select an available iPhone
         # A stalled CoreSimulator service must not consume the whole test budget.
         timeout-minutes: 8
         run: |
@@ -170,14 +173,6 @@ jobs:
             CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
           python3 Tools/verify-staging-archive.py "$archive"
           echo "Unsigned Staging archive and embedded widget verified." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Check Staging setup twice on a fresh Simulator without credentials
-        if: ${{ !cancelled() && env.SUITE == 'quick' && matrix.device == 'pro-max' && env.UDID != '' }}
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          bash Tools/first-launch.sh "$UDID" "$OUT/staging"
-          cat "$OUT/staging/staging-launch.txt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Begin simulator startup while Xcode builds
         if: ${{ !cancelled() && env.UDID != '' }}
@@ -397,15 +392,50 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-      - name: Save verified offline first screen and synthetic test summary
+      - name: Save SDK and synthetic test summary
         if: always() && env.SUITE == 'quick'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: TWO-first-launch-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ios/results/staging/staging-gate.png
-            ios/results/staging/staging-launch.txt
             ios/results/summary.json
             ios/results/device-sdk.txt
           if-no-files-found: warn
+          retention-days: 3
+
+  # A separate runner keeps the Staging check independent from the Mock suite
+  # and makes its failure log available even when long UI tests are running.
+  staging-launch:
+    if: >-
+      github.ref == 'refs/heads/codex/two-ios-1-0' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.suite == 'quick') ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ios-quick] ')))
+    runs-on: *runner
+    timeout-minutes: 60
+    defaults: *ios-defaults
+    env:
+      PROJECT: TWO.xcodeproj
+      OUT: ${{ github.workspace }}/ios/results
+      DEVICE: pro-max
+    steps:
+      - *checkout
+      - *check-tools
+      - *select-iphone
+      - name: Verify test count and screenshot export rules
+        run: python3 Tools/test_first_launch.py
+      - name: Check the real Staging admission form on two launches without credentials
+        timeout-minutes: 48
+        run: |
+          set -euo pipefail
+          bash Tools/first-launch.sh "$UDID" "$OUT/staging"
+          cat "$OUT/staging/staging-launch.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save verified offline first launch evidence
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: TWO-staging-launch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ios/results/staging/staging-gate.png
+            ios/results/staging/staging-repeat.png
+            ios/results/staging/staging-launch.txt
+          if-no-files-found: error
           retention-days: 3

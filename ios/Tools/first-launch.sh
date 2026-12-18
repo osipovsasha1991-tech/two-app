@@ -38,10 +38,14 @@ PY
 created=$(xcrun simctl create "TWO Stage smoke" "$model" "$runtime")
 [[ "$created" =~ ^[[:xdigit:]-]{36}$ && "$created" != "$1" ]]
 device=$created
-xcrun simctl boot "$device"
-xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Staging -configuration Staging \
-  -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData" \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+# Build before booting so the new phone does not sit idle through compilation.
+# Reuse this exact build for the test. Only the simulator's active architecture is needed.
+settings=(-project TWO.xcodeproj -scheme TWO-Staging -configuration Staging
+          -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/DerivedData"
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=
+          ONLY_ACTIVE_ARCH=YES)
+echo "Building TWO Stage and the admission screen test for $model on $runtime"
+xcodebuild -quiet "${settings[@]}" build-for-testing
 bundle=ru.only-two.app.staging
 app="$work/DerivedData/Build/Products/Staging-iphonesimulator/TWO.app"
 widget="$app/PlugIns/TwoWidgets.appex"
@@ -49,51 +53,18 @@ widget="$app/PlugIns/TwoWidgets.appex"
 [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" == "$bundle" ]]
 [[ "$(plutil -extract CFBundleIdentifier raw -o - "$widget/Info.plist")" == "$bundle.widgets" ]]
 
-# Local Vision recognition only. Never log text or export an unverified screenshot.
-cat > "$work/gate.swift" <<'SWIFT'
-import Foundation
-import Vision
-let request = VNRecognizeTextRequest()
-request.recognitionLanguages = ["en-US"]
-request.usesLanguageCorrection = false
-let image = URL(fileURLWithPath: CommandLine.arguments[1])
-try VNImageRequestHandler(url: image, options: [:]).perform([request])
-let gate = request.results?.contains { line in
-    let text = line.topCandidates(1).first?.string.lowercased() ?? ""
-    return text.contains("stage.only-two.ru") || text == "two stage"
-}
-exit(gate == true ? 0 : 1)
-SWIFT
-xcrun --sdk macosx swiftc "$work/gate.swift" -o "$work/gate"
+echo "Booting fresh simulator for two independent launches"
 xcrun simctl bootstatus "$device" -b >/dev/null
-xcrun simctl install "$device" "$app"
+# Keep operator settings and SIMCTL_CHILD_* out of both the runner and the app.
+result="$work/Admission.xcresult"
+env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+  DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \
+  xcodebuild "${settings[@]}" -parallel-testing-enabled NO \
+    -only-testing:TWOUITests/StagingLaunchTests/testFirstLaunchTwice \
+    -resultBundlePath "$result" test-without-building
 
-previous=""
-for phase in cold repeat; do
-  # Never forward SIMCTL_CHILD_* or operator settings. Do not interact with the form.
-  launch=$(env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
-    DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" xcrun simctl launch "$device" "$bundle")
-  pid=${launch#"$bundle: "}
-  [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$previous" ]]
-  previous=$pid
-  sleep 4
-  for attempt in 1 2 3 4 5; do
-    kill -0 "$pid"
-    shot="$work/$phase-$attempt.png"
-    xcrun simctl io "$device" screenshot "$shot" >/dev/null
-    if "$work/gate" "$shot"; then
-      cp "$shot" "$work/$phase.png"
-      break
-    fi
-    sleep 2
-  done
-  if [[ ! -s "$work/$phase.png" ]]; then
-    echo "Staging setup was not visible on $phase launch" >&2
-    exit 1
-  fi
-  kill -0 "$pid"
-  xcrun simctl terminate "$device" "$bundle"
-done
-
-cp "$work/cold.png" "$out/staging-gate.png"
-echo "TWO Stage setup visible on two cold launches without credentials." > "$out/staging-launch.txt"
+# Do not publish the raw result bundle, failure screenshots or simulator logs.
+xcrun xcresulttool get test-results summary --path "$result" > "$work/summary.json"
+xcrun xcresulttool export attachments --path "$result" --output-path "$work/attachments" \
+  >/dev/null || echo "::warning::Could not export first launch screenshots"
+python3 Tools/verify-first-launch.py "$work/summary.json" "$work/attachments" "$out"
