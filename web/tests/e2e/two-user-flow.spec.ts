@@ -351,12 +351,19 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await api(a,"POST","/api/couples/milestones",{kind:"relationship_start",title:"Вместе",date:start.toISOString().slice(0,10),showInCalendar:true,showOnHome:true},201);
     await page.goto(appOrigin+"/space");
     await expect(page.locator(".days-number")).toHaveText("300");
+    await expect(page.locator(".days-card h2")).toHaveText("дней вместе");
     const next=page.locator(".next-event-card");
-    await expect(next).toContainText("300 дней вместе");
-    await expect(next).toContainText("Сегодня");
+    const anniversary="Вашим отношениям 1 год";
+    await expect(next).toContainText(anniversary);
+    await expect(next).toContainText(/Через 6[67] дн\./u);
+    await expect(next).not.toContainText("300 дней вместе");
     await expect(next).not.toContainText("↗");
     await next.click({position:{x:12,y:12}});
-    await expect(page.locator(".calendar-event-card").filter({hasText:"300 дней вместе"})).toBeVisible();
+    const calendar=page.locator('[data-space-tab="calendar"]');
+    const dayEvents=calendar.locator(".calendar-event-card");
+    await expect(dayEvents.filter({hasText:anniversary})).toBeVisible();
+    await calendar.getByRole("button",{name:"Сегодня",exact:true}).click();
+    await expect(dayEvents.filter({hasText:"300 дней вместе"})).toBeVisible();
   }finally{await b.close();await outsider.close();}
 });
 
