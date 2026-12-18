@@ -23,6 +23,7 @@ type Notification = {
   title: string;
   body: string;
   calendar_event_id: string | null;
+  vehicle_event_id?: string | null;
   entry_id: string | null;
   target_date: string | null;
   created_at: string;
@@ -210,7 +211,7 @@ export default function NotificationCenter() {
     setOpen(false);
     if (item.entry_id) window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: item.entry_id } }));
     else if (item.calendar_event_id || item.target_date) window.dispatchEvent(new CustomEvent("two:navigate", {
-      detail: { tab: "calendar", eventId: item.calendar_event_id ?? undefined, eventDate: item.target_date ?? undefined },
+      detail: { tab: "calendar", eventId: item.calendar_event_id ?? item.vehicle_event_id ?? undefined, eventDate: item.target_date ?? undefined },
     }));
   }
 

@@ -11,7 +11,8 @@ async function historicalQueue() {
   assert.equal(new Set(migrations.map(f=>f.split("_")[0])).size, migrations.length);
   assert.deepEqual(migrations.slice(30), [
     "2026121501_finance_member_scope.sql", "2026121502_serialize_member_limit.sql",
-    "2026121701_calendar_partner_reminders.sql", "2026121801_calendar_rollback_safety.sql"
+    "2026121701_calendar_partner_reminders.sql", "2026121801_calendar_rollback_safety.sql",
+    "2026121901_vehicles.sql"
   ]);
   return verifyMessengerQueue(migrations.slice(0,30));
 }

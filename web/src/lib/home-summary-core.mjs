@@ -18,6 +18,16 @@ export async function collectHomeSections(sections, onError = () => {}) {
   return { data, errors };
 }
 
+export const homeEventLimit = 3;
+
+/** Match the generated day milestone by its source, count and local date, never by title. */
+export function selectHomeEvents(events, counter, todayDate) {
+  const duplicateId = counter?.daysFromRelationshipStart && counter.sourceId
+    ? `auto-date-${counter.sourceId}-days-${counter.daysTogether}-${todayDate}`
+    : null;
+  return events.filter(event => event.id !== duplicateId).slice(0, homeEventLimit);
+}
+
 function parseDateOnly(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null;
   const [year, month, day] = value.split("-").map(Number);

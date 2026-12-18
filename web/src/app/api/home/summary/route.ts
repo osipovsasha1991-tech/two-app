@@ -1,3 +1,4 @@
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { birthdaySources } from "@/lib/birthday-sources";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -6,7 +7,7 @@ import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, daysInclusive } from "@/lib/calendar-core.mjs";
 import { dateLabel } from "@/lib/notification-core.mjs";
-import { collectHomeSections, relationshipDuration } from "@/lib/home-summary-core.mjs";
+import { collectHomeSections, homeEventLimit, relationshipDuration, selectHomeEvents } from "@/lib/home-summary-core.mjs";
 import { dateInTimeZone, normalizeTimeZone } from "@/lib/notification-time-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
     const sections = await collectHomeSections({
       nextEvents: async () => {
         const nowDate = now.toISOString();
-        const [events, birthdays, relationshipDates, children] = await Promise.all([
+        const [events, birthdays, relationshipDates, children, vehicles] = await Promise.all([
           queryAtStage("load_events", `SELECT id, couple_id, trip_id, title, description, category, starts_at, ends_at, all_day,
               location, url, recurrence, reminders, time_zone, visibility
             FROM calendar_events
@@ -69,6 +70,7 @@ export async function GET(request: Request) {
             )))`, [user.id]),
           queryAtStage("load_relationship_dates", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates"),
           queryAtStage("load_children", birthdaySources(false)),
+          queryAtStage("load_vehicles", vehicleSelect),
         ]);
         const exceptions = events.rows.length
           ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])
@@ -86,18 +88,20 @@ export async function GET(request: Request) {
         }));
         const calendarStart = new Date(todayDate + "T00:00:00Z");
         const automatic = buildAutomaticCalendarEvents({ birthdays: birthdays.rows, relationshipDates: relationshipDates.rows, children: children.rows }, calendarStart, rangeEnd, "home");
-        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents(automatic, calendarStart, rangeEnd)]
+        const vehicleEvents = buildVehicleEvents(vehicles.rows, calendarStart, rangeEnd);
+        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents([...automatic, ...vehicleEvents], calendarStart, rangeEnd)]
           .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))
-          .slice(0, 3)
+          // Keep a spare candidate until the independently loaded relationship counter is available.
+          .slice(0, homeEventLimit + 1)
           .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category,
             relativeDate: dateLabel(event.allDay ? event.occurrenceStart.slice(0,10) : dateInTimeZone(event.occurrenceStart,timeZone) ?? event.occurrenceStart.slice(0,10), todayDate) }));
       },
       relationship: async () => {
-        const result = await queryAtStage("load_relationship_dates", `SELECT event_date FROM relationship_dates
+        const result = await queryAtStage("load_relationship_dates", `SELECT id, event_date FROM relationship_dates
           WHERE kind='relationship_start' AND show_on_home=TRUE ORDER BY event_date LIMIT 1`);
         const startDate = normalizeDateOnlyValue(result.rows[0]?.event_date);
         if (startDate) {
-          return { daysTogether: daysInclusive(startDate, todayDate), daysInTwo, daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate), startDate };
+          return { sourceId: result.rows[0].id, daysTogether: daysInclusive(startDate, todayDate), daysInTwo, daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate), startDate };
         }
         return { daysTogether: daysInTwo, daysInTwo, daysFromRelationshipStart: false, duration: null, startDate: null };
       },
@@ -141,14 +145,14 @@ export async function GET(request: Request) {
     });
 
     const data = sections.data as Record<string, unknown>;
-    const relationship = data.relationship as { daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
+    const relationship = data.relationship as { sourceId?: string; daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
     return NextResponse.json({
       couple: couple ? {
         id: couple.id, name: couple.name, role: couple.role,
         coverPhotoUrl: couple.cover_photo_id ? `/api/couples/photos/${couple.cover_photo_id}` : null,
       } : null,
       ...(relationship ? { daysTogether: relationship.daysTogether, daysInTwo: relationship.daysInTwo, daysFromRelationshipStart: relationship.daysFromRelationshipStart, relationshipDuration: relationship.duration, relationshipStartDate: relationship.startDate } : {}),
-      ...(Object.hasOwn(data, "nextEvents") ? { nextEvents: data.nextEvents } : {}),
+      ...(Object.hasOwn(data, "nextEvents") ? { nextEvents: selectHomeEvents(data.nextEvents, couple ? relationship : undefined, todayDate) } : {}),
       ...(Object.hasOwn(data, "nextTrip") ? { nextTrip: data.nextTrip } : {}),
       ...(Object.hasOwn(data, "nextTasks") ? { nextTasks: data.nextTasks } : {}),
       ...(Object.hasOwn(data, "partnerWishlist") ? { partnerWishlist: data.partnerWishlist } : {}),

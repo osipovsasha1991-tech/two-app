@@ -16,6 +16,7 @@ import Messenger from "./messenger";
 import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
+import VehiclesPanel from "@/app/space/vehicles-panel";
 import NotificationCenter from "@/app/space/notification-center";
 import { NotificationDeviceProvider, NotificationHint } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
@@ -74,6 +75,7 @@ export default function Home() {
   const [visitedTabs, setVisitedTabs] = useState<string[]>(["home"]);
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
+  const [vehicleTarget, setVehicleTarget] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [chatPush,setChatPush]=useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -144,6 +146,7 @@ export default function Home() {
     if (tab !== "profile") setFocusWishlistItemId(null);
     if (tab !== "memories") setFocusPhotoId(null);
     setProfileSettings(false);
+    setVehicleTarget(null);
     setActiveTab(tab);
     setVisitedTabs((current) => current.includes(tab) ? current : [...current, tab]);
     if (updateUrl && typeof window !== "undefined") {
@@ -497,6 +500,7 @@ export default function Home() {
       if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
       setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
+      setVehicleTarget(tab === "profile" && params.get("vehicles") === "1" ? params.get("car") : null);
       setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
     syncTab();
@@ -524,7 +528,10 @@ export default function Home() {
       if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
       const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
       const tripId = typeof data.tripId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.tripId) ? data.tripId : null;
-      const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
+      const eventId = typeof data.eventId === "string" && (
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ||
+        /^auto-vehicle-[a-f0-9-]{36}-(osago|kasko|service)-\d{4}-\d{2}-\d{2}$/u.test(data.eventId)
+      ) ? data.eventId : null;
       const photoId = typeof data.photoId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.photoId) ? data.photoId : null;
       const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
       tabScrollPositions.current.set(activeTabRef.current, window.scrollY);
@@ -544,7 +551,16 @@ export default function Home() {
       if (eventDate) params.set("eventDate", eventDate);
       if (photoId && tab === "memories") params.set("photo", photoId);
       if (data.createEvent === true && tab === "calendar") params.set("createEvent", "1");
-      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
+      const vehicle = tab === "profile" && typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId)
+        ? data.vehicleId : null;
+      if (vehicle) {
+        params.set("settings", "1");
+        params.set("vehicles", "1");
+        params.set("car", vehicle);
+      }
+      setProfileSettings(Boolean(vehicle));
+      setVehicleTarget(vehicle);
+      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: Boolean(vehicle), twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
@@ -724,14 +740,19 @@ export default function Home() {
                   setProfileSettings(false);
                   const params = new URLSearchParams(window.location.search);
                   params.delete("settings");
+                  params.delete("vehicles");
+                  params.delete("car");
+                  setVehicleTarget(null);
                   window.history.replaceState({ ...(window.history.state ?? {}), twoProfileSettings: false }, "", `/space?${params.toString()}`);
                 }
-              }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
+              }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← {vehicleTarget ? "Назад" : "Назад в профиль"}</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
                 <NotificationCenter />
               </section>
+              <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
+                hasCouple={Boolean(couple)} initialOpen={Boolean(vehicleTarget)} focusId={vehicleTarget} />
               <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
               <p className="eyebrow">АККАУНТ</p><h3 className="mt-1 font-serif text-lg">Безопасность аккаунта</h3>
               <form onSubmit={handlePasswordChange} className="mt-3 grid gap-3">

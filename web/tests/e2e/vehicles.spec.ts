@@ -1,0 +1,139 @@
+import { expect, test, type Page } from "@playwright/test";
+import { expandCalendarEvents } from "../../src/lib/calendar-core.mjs";
+import { buildVehicleEvents, type Vehicle } from "../../src/lib/vehicle-core.mjs";
+import { closeDialogAndWaitForHistory } from "./dialog-history";
+
+// Keep the account and mutations in memory. Calendar dates use the same projection as the API.
+async function vehicleFixture(page: Page) {
+  const id = "11b9d260-8ccf-4128-8531-e1b862e75505";
+  const carId = "8c2bb0f7-a8c7-4bfc-a0af-22aefb3bf895";
+  const couple = { id: "07ad0690-9923-42d2-8ea2-61a04456c095", name: "Двое" };
+  let vehicles: Vehicle[] = [];
+  await page.clock.setFixedTime(new Date("2026-12-18T10:00:00Z"));
+  await page.route("**/api/**", async route => {
+    const request = route.request();
+    const { pathname, searchParams } = new URL(request.url());
+    const json = (body: object, status = 200) => route.fulfill({ json: body, status });
+    switch (pathname) {
+      case "/api/health": return route.fulfill({ status: 204 });
+      case "/api/auth/me": return json({ user: { id } });
+      case "/api/couples/mine": return json({ couple, members: [] });
+      case "/api/couples/entries": return json({ entries: [] });
+      case "/api/couples/shopping-lists": return json({ lists: [] });
+      case "/api/profile": return json({ profile: { id, displayName: "Саша" } });
+      case "/api/home/summary": return json({ couple, nextEvents: [] });
+      case "/api/notifications": return json({ notifications: [], unreadCount: 0, settings: { timeZone: "Europe/Moscow" } });
+      case "/api/calendar/events": {
+        const from = searchParams.get("from")!;
+        const to = searchParams.get("to")!;
+        const rows = vehicles.map(vehicle => ({ ...vehicle }));
+        return json({ events: expandCalendarEvents(buildVehicleEvents(rows, from, to), from, to) });
+      }
+      case "/api/vehicles": {
+        if (request.method() === "GET") return json({ vehicles });
+        const body = request.postDataJSON();
+        const creating = request.method() === "POST";
+        if (!creating && (body.id !== carId || body.revision !== vehicles[0]?.revision)) return json({ error: "Конфликт" }, 409);
+        if (request.method() === "DELETE") {
+          vehicles = [];
+          return json({ ok: true });
+        }
+        const vehicle = { ...body, id: carId, isOwner: true, revision: creating ? 1 : body.revision + 1 };
+        vehicles = [vehicle];
+        return json({ vehicle }, creating ? 201 : 200);
+      }
+      default: return json({});
+    }
+  });
+  return () => vehicles;
+}
+
+test("vehicle deadlines open from upcoming events without arrows and follow edits and deletion", async ({ page }, info) => {
+  if (info.project.name === "webkit-compact-mobile") await page.setViewportSize({ width: 320, height: 720 });
+  const vehicles = await vehicleFixture(page);
+  await page.goto("/space?tab=profile");
+  await page.getByRole("button", { name: "Настройки аккаунта" }).click();
+  const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
+  await panel.getByRole("button", { name: "Автомобиль", exact: true }).click();
+  await panel.getByRole("button", { name: "Добавить автомобиль" }).click();
+  const dialog = page.getByRole("dialog");
+  const submit = (name = "Сохранить") => closeDialogAndWaitForHistory(page,
+    () => dialog.getByRole("button", { name, exact: true }).click());
+  await dialog.getByLabel("Марка").fill("Toyota");
+  await dialog.getByLabel("Модель").fill("Camry");
+  await expect(dialog.getByRole("checkbox", { name: "Показывать партнёру" })).not.toBeChecked();
+  for (const [label, end, cost] of [["ОСАГО", "2026-12-23", "8500,50"], ["КАСКО", "2026-12-28", "45000"]]) {
+    await dialog.getByRole("checkbox", { name: label, exact: true }).check();
+    await dialog.getByLabel("Начало " + label).fill("2026-01-01");
+    await dialog.getByLabel("Окончание " + label).fill(end);
+    await dialog.getByLabel("Стоимость " + label).fill(cost);
+  }
+  await dialog.getByRole("checkbox", { name: "Техобслуживание" }).check();
+  await dialog.getByLabel("Дата ТО").fill("2027-01-04");
+  await dialog.getByLabel("Стоимость ТО").fill("12000");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await submit();
+  expect(vehicles()).toMatchObject([{
+    make: "Toyota", model: "Camry", scope: "personal",
+    osago: { startDate: "2026-01-01", endDate: "2026-12-23", cost: 8500.5 },
+    kasko: { startDate: "2026-01-01", endDate: "2026-12-28", cost: 45000 },
+    service: { date: "2027-01-04", cost: 12000 },
+  }]);
+  const car = panel.getByRole("article");
+  await expect(car).toContainText(/65\s?500,50?\s*₽/);
+  await car.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  await car.screenshot({ path: info.outputPath("vehicle.png"), scale: "css" });
+
+  const calendar = page.getByRole("navigation", { name: "Основная навигация" }).getByRole("button", { name: /Календарь/ });
+  await calendar.click();
+  const upcoming = page.locator(".calendar-workspace ul");
+  await expect(upcoming.getByRole("button")).toHaveCount(3);
+  await expect(upcoming).not.toContainText("↗");
+  await expect(upcoming.getByRole("button")).toContainText(["ОСАГО", "КАСКО", "Техобслуживание"]);
+  await upcoming.getByRole("button", { name: /ОСАГО/ }).click();
+  const selected = page.locator(".calendar-event-card");
+  await expect(selected).toContainText("Toyota Camry");
+  await expect(selected).toContainText(/8\s?500,50?\s*₽/);
+  await selected.screenshot({ path: info.outputPath("vehicle-deadline.png"), scale: "css" });
+  await selected.getByRole("button", { name: "Открыть автомобиль" }).click();
+  await expect(page).toHaveURL(/tab=profile&settings=1&vehicles=1/);
+  expect(new URL(page.url()).searchParams.get("car")).toBe(vehicles()[0].id);
+  await car.getByRole("button", { name: "Изменить" }).click();
+  await dialog.getByLabel("Окончание ОСАГО").fill("2026-12-29");
+  await dialog.getByRole("checkbox", { name: "КАСКО", exact: true }).uncheck();
+  await submit();
+  await expect(car).not.toContainText("КАСКО");
+  await calendar.click();
+  await expect(upcoming.getByRole("button")).toHaveCount(2);
+  await expect(upcoming.getByRole("button", { name: /ОСАГО/ })).toContainText("29 декабря");
+  await expect(selected).toHaveCount(0);
+  await upcoming.getByRole("button", { name: /ОСАГО/ }).click();
+  await selected.getByRole("button", { name: "Открыть автомобиль" }).click();
+  await car.getByRole("button", { name: "Удалить" }).click();
+  await expect(dialog).toHaveAccessibleName("Удалить автомобиль?");
+  expect(vehicles()).toHaveLength(1);
+  await submit("Удалить");
+  await expect(car).toHaveCount(0);
+  await calendar.click();
+  await expect(upcoming.getByRole("button")).toHaveCount(0);
+  await expect(selected).toHaveCount(0);
+});
+
+test("the selected deadline opens its own car when there are two cars", async ({ page }) => {
+  const vehicles = await vehicleFixture(page);
+  const a = {
+    id: "c180aa66-2480-482c-af79-b05ac1ff1912", make: "Honda", model: "Civic",
+    isOwner: true, revision: 1, scope: "personal" as const, osago: null, kasko: null, service: null,
+  };
+  const b = { ...a, id: "6870cfa8-10b4-4d33-b4f3-aadd44957838", model: "Fit", service: { date: "2026-12-24", cost: 0 } };
+  vehicles().push(a, b);
+  await page.goto("/space?tab=calendar");
+  await page.locator(".calendar-workspace ul").getByRole("button", { name: /Honda Fit/ }).click();
+  await page.getByRole("button", { name: "Открыть автомобиль" }).click();
+  const cars = page.getByRole("region", { name: "Автомобиль", exact: true }).getByRole("article");
+  await expect(cars).toHaveCount(2);
+  await expect(cars.first()).toContainText("Honda Fit");
+  await expect(cars.last()).toContainText("Honda Civic");
+  await page.goBack();
+  await expect(page.locator(".calendar-workspace")).toBeVisible();
+});

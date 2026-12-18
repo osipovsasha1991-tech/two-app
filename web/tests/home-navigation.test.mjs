@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { russianEntryNoun } from "../src/lib/home-summary-core.mjs";
+import { russianEntryNoun, selectHomeEvents } from "../src/lib/home-summary-core.mjs";
 import { daysInclusive, relationshipDay, buildAutomaticCalendarEvents } from "../src/lib/calendar-core.mjs";
 import { dateInTimeZone } from "../src/lib/notification-time-core.mjs";
 import { buildNotificationCandidates, formatNotificationBody } from "../src/lib/notification-core.mjs";
@@ -22,6 +22,35 @@ test("inclusive relationship days and milestones agree on home and calendar",()=
     }
     assert.ok(events.some(e=>e.title==="Вашим отношениям 1 год"&&e.startsAt.startsWith("2027-02-20")));
   }
+});
+
+test("home skips today's repeated day count, keeping the next event even on the same day", () => {
+  const today = dateInTimeZone("2026-12-15T21:00Z", "Europe/Moscow");
+  const counter = { sourceId: "start", daysFromRelationshipStart: true, daysTogether: daysInclusive(start, today) };
+  const [milestone, anniversary] = buildAutomaticCalendarEvents(source, today, "2027-03-01", "home");
+  assert.equal(milestone.title, "300 дней вместе");
+  assert.equal(anniversary.title, "Вашим отношениям 1 год");
+  const manual = { id: "manual", title: milestone.title, startsAt: today + "T12:00:00Z" };
+  const later = { id: "later", title: "Театр", startsAt: "2026-12-18T18:00:00Z" };
+  const candidates = [milestone, manual, later, anniversary];
+  assert.deepEqual(selectHomeEvents(candidates, counter, today), [manual, later, anniversary]);
+  assert.deepEqual(selectHomeEvents([milestone, anniversary], counter, today), [anniversary]);
+  assert.deepEqual(selectHomeEvents([milestone], counter, today), []);
+  assert.equal(candidates[0], milestone, "the calendar source is unchanged");
+});
+
+test("home keeps milestones before local midnight and when the counter is missing or different", () => {
+  const today = "2026-12-16";
+  const yesterday = dateInTimeZone("2026-12-15T20:59Z", "Europe/Moscow");
+  const [milestone] = buildAutomaticCalendarEvents(source, yesterday, "2026-12-17", "home");
+  const counter = { sourceId: "start", daysFromRelationshipStart: true, daysTogether: 300 };
+  assert.deepEqual(selectHomeEvents([milestone], { ...counter, daysTogether: 299 }, yesterday), [milestone]);
+  for (const other of [undefined, { ...counter, daysFromRelationshipStart: false },
+    { ...counter, sourceId: "other" }, { ...counter, daysTogether: 301 }]) {
+    assert.deepEqual(selectHomeEvents([milestone], other, today), [milestone]);
+  }
+  const [anniversary] = buildAutomaticCalendarEvents(source, "2027-02-20", "2027-02-21", "home");
+  assert.deepEqual(selectHomeEvents([anniversary], { ...counter, daysTogether: 366 }, "2027-02-20"), [anniversary]);
 });
 
 test("local midnight, leap day, DST and date-only anniversary reminders",()=>{

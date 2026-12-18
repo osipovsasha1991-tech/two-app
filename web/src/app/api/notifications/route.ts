@@ -102,7 +102,8 @@ export async function GET(request: Request) {
     const obsolete = sources.obsoleteKeys;
     // calendar_inbox_source checks membership and visibility for *both* reads,
     // including older clients, by looking up only the referenced birthday.
-    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at
+    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at,
+          CASE WHEN starts_with(n.dedupe_key, 'automatic:auto-vehicle-') THEN substr(n.dedupe_key, 11) END AS vehicle_event_id
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
@@ -113,7 +114,15 @@ export async function GET(request: Request) {
         AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
         AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
         AND n.dedupe_key <> ALL($1::text[])`, [obsolete]);
-    return NextResponse.json({ messages, notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings,
+    // A rename keeps the same dedupe key and read state. Resolve its current title
+    // only against the authenticated viewer's visible calendar.
+    const titles = new Map<string, string>();
+    for (const event of sources.automaticEvents) {
+      if (event.category === "vehicle") titles.set(String(event.id), String(event.title));
+    }
+    const notifications = items.rows.map(item => item.vehicle_event_id
+      ? { ...item, title: titles.get(item.vehicle_event_id) ?? item.title } : item);
+    return NextResponse.json({ messages, notifications, unreadCount: unread.rows[0]?.count ?? 0, settings,
       partnerDetails:settingsResult.rows[0]?.partner_reminder_details===true }, { headers: noStore });
   } catch (error) {
     console.error("Notification center request failed.", safeDatabaseDiagnostic(error, failureStage, requestId));

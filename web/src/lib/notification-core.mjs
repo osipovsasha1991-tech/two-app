@@ -97,8 +97,11 @@ export function buildNotificationCandidates({ events = [], automaticEvents = [],
   for (const event of automaticEvents) {
     const date = dateOnly(event.startsAt);
     if (!date || date < today || date > limit) continue;
-    const kind = event.category === "birthday" ? "birthday" : "anniversary";
-    const enabled = kind === "birthday" ? settings.birthdaysEnabled : settings.anniversariesEnabled;
+    const vehicle = event.category === "vehicle";
+    if (vehicle && dayDistance(date, today) > 7) continue;
+    const kind = vehicle ? "event" : event.category === "birthday" ? "birthday" : "anniversary";
+    const enabled = vehicle ? settings.eventsEnabled
+      : kind === "birthday" ? settings.birthdaysEnabled : settings.anniversariesEnabled;
     if (enabled === false) continue;
     const row = candidate({
       key: `automatic:${event.id}`,

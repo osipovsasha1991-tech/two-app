@@ -1,3 +1,4 @@
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { birthdaySources } from "@/lib/birthday-sources";
 import { isSharedCategory } from "@/lib/calendar-reminder";
 import { randomUUID } from "node:crypto";
@@ -97,12 +98,15 @@ export async function GET(request: Request) {
       ...birthdays.rows.filter(r=>r.birthday_visibility==="partner").map(r=>"auto-birthday-"+r.user_id),
       ...relationshipDates.rows.filter(r=>!r.sensitive).map(r=>"auto-date-"+r.id),
     ]);
+    failureStage = "load_vehicles";
+    const vehicles = await db.query(vehicleSelect);
     failureStage = "build_automatic_events";
     const automaticEvents = buildAutomaticCalendarEvents({
       birthdays: birthdays.rows,
       relationshipDates: relationshipDates.rows,
       children: children.rows,
     }, from, to);
+    const vehicleEvents = buildVehicleEvents(vehicles.rows, from, to);
     const userEvents = result.rows.map((row) => ({
       id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
@@ -114,7 +118,7 @@ export async function GET(request: Request) {
     failureStage = "expand_user_calendar_events";
     const expandedUserEvents = expandCalendarEvents(userEvents, from, to);
     failureStage = "expand_automatic_calendar_events";
-    const expandedAutomaticEvents = expandCalendarEvents(automaticEvents, from, to);
+    const expandedAutomaticEvents = expandCalendarEvents([...automaticEvents, ...vehicleEvents], from, to);
     failureStage = "resolve_calendar_photo_links";
     const expanded = [...expandedUserEvents, ...expandedAutomaticEvents].map((event) => {
       const links = Array.isArray(event.linkedPhotoLinks) ? event.linkedPhotoLinks as Array<{ photoId?: string; occurrenceStart?: string | null }> : [];

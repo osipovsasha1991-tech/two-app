@@ -8,7 +8,7 @@ export const STAGING_ADVISORY_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('
 // Frozen bootstrap schema: keep in sync with the baseline hash already recorded by staging.
 // All later schema changes belong in ordered migrations, never in this baseline file.
 export const STAGING_BASELINE_SQL_FILE = "database/baselines/20261208_staging_initial.sql";
-const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
+const RLS_TABLES = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "vehicles", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
 const SAFE_PERMISSION_STEPS = new Map([
   ["admin-grant-connect", "GRANT CONNECT on two_stage"],
   ["admin-revoke-runtime-create", "REVOKE CREATE from the runtime role on public"],
@@ -648,6 +648,7 @@ export async function checkStagingSchema(client, target, runtimeRole, migrationR
     wishlist_surprises: ["id", "wishlist_item_id", "planner_user_id"],
     relationship_dates: ["id", "couple_id", "kind", "title", "event_date", "show_in_calendar", "show_on_home", "sensitive"],
     couple_children: ["id", "couple_id", "display_name", "birthday", "show_in_calendar"],
+    vehicles: ["id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
     calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone", "trip_id"],
     couple_trips: ["id", "couple_id", "source_entry_id", "title", "country", "cities", "starts_on", "ends_on", "description", "status", "cover_photo_id", "created_by"],
     trip_itinerary_items: ["id", "couple_id", "trip_id", "place_entry_id", "trip_date", "title", "starts_at", "location", "description", "url", "sort_order", "completed", "calendar_event_id", "created_by"],
@@ -791,6 +792,8 @@ export async function checkStagingRls(client, target, runtimeRole, migrationRole
     "wishlist_items.two_wishlist_select", "wishlist_items.two_wishlist_owner_write",
     "wishlist_surprises.two_wishlist_surprises_planner",
     "relationship_dates.two_relationship_dates_isolation", "couple_children.two_children_isolation",
+    "vehicles.two_vehicles_access", "vehicles.two_vehicles_creator",
+    "user_notifications.two_vehicle_inbox_source", "notification_delivery_outbox.two_vehicle_delivery_protocol",
     "calendar_events.two_calendar_events_isolation",
     "calendar_events.two_calendar_events_partner_select",
     "calendar_event_exceptions.two_calendar_event_exceptions_access",

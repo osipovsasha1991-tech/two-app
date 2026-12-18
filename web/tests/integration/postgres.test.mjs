@@ -202,10 +202,14 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const backendUpgrade = await runMigrationQueueOnClient(client,migrations.slice(0,32));
         assert.deepEqual(backendUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
           ["2026121501_finance_member_scope.sql","2026121502_serialize_member_limit.sql"]);
-        const calendarUpgrade = await runMigrationQueueOnClient(client, migrations);
-        assert.deepEqual(calendarUpgrade.map(item=>item.version),versions);
+        const calendarUpgrade = await runMigrationQueueOnClient(client, migrations.slice(0,34));
+        assert.deepEqual(calendarUpgrade.map(item=>item.version),versions.slice(0,34));
         assert.deepEqual(calendarUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
           ["2026121701_calendar_partner_reminders.sql","2026121801_calendar_rollback_safety.sql"]);
+        const vehicleUpgrade = await runMigrationQueueOnClient(client, migrations);
+        assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
+        assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
+          ["2026121901_vehicles.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -595,6 +599,73 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await setContext(dates,fixtureUsers[3],coupleIds[1]);
       assert.equal((await dates.query("SELECT FROM close_birthdays WHERE id=$1",[person])).rowCount,0);
     } finally {await dates.query("ROLLBACK");dates.release();}
+
+    const garage = await runtimePool.connect();
+    try {
+      await garage.query("BEGIN");
+      const [ownerId, partnerId] = [fixtureUsers[0], fixtureUsers[partnerIndex]];
+      const affected = async (sql, args = []) => (await garage.query(sql, args)).rowCount;
+      const denied = async (sql, args, code = "42501") => {
+        await garage.query("SAVEPOINT vehicle_denial");
+        await assert.rejects(garage.query(sql, args), { code });
+        await garage.query("ROLLBACK TO vehicle_denial");
+      };
+      await setContext(garage, ownerId);
+      assert.equal(await affected("SELECT FROM pg_class WHERE oid='public.vehicles'::regclass AND relrowsecurity AND relforcerowsecurity"), 1);
+      const car = (await garage.query(`INSERT INTO vehicles(owner_user_id,make,model,osago,kasko,service)
+        VALUES ($1,'Test','A',$2,$3,$4) RETURNING id`, [ownerId,
+        { startDate: "2027-03-01", endDate: "2028-02-29", cost: 123.45 },
+        { startDate: "2027-03-01", endDate: "2028-02-29", cost: null },
+        { date: "2027-12-01", cost: 0 }])).rows[0].id;
+      await denied("UPDATE vehicles SET osago=$2 WHERE id=$1", [car, { startDate:"2028-01-03", endDate:"2028-01-01" }], "23514");
+      await denied("UPDATE vehicles SET service=$2 WHERE id=$1", [car, { date:"2027-02-29" }], "23514");
+      await denied("UPDATE vehicles SET service=$2 WHERE id=$1", [car, { date:"2028-02-29", cost:-1 }], "23514");
+      await setContext(garage, partnerId, firstCoupleId);
+      assert.equal(await affected("DELETE FROM vehicles WHERE id=$1", [car]), 0);
+      assert.equal(await affected("SELECT FROM vehicles WHERE id=$1", [car]), 0);
+      await denied("INSERT INTO vehicles(owner_user_id,couple_id,make,model) VALUES($1,$2,'A','B')", [ownerId, firstCoupleId]);
+      await setContext(garage, ownerId, firstCoupleId);
+      assert.equal(await affected("UPDATE vehicles SET couple_id=$2 WHERE id=$1", [car, firstCoupleId]), 1);
+      await setContext(garage, fixtureUsers[3], firstCoupleId); // stale or mismatched couple context
+      assert.equal(await affected("SELECT FROM vehicles WHERE id=$1", [car]), 0);
+      await setContext(garage, partnerId, firstCoupleId);
+      await denied("UPDATE vehicles SET owner_user_id=$2 WHERE id=$1", [car, partnerId]);
+      await denied("UPDATE vehicles SET couple_id=NULL WHERE id=$1", [car]);
+      assert.equal(await affected("UPDATE vehicles SET model='B',revision=revision+1 WHERE id=$1 AND revision=1", [car]), 1);
+      assert.equal(await affected("UPDATE vehicles SET model='C' WHERE id=$1 AND revision=1", [car]), 0);
+
+      const prefix = "automatic:auto-vehicle-" + car + "-";
+      const inboxCount = () => affected("SELECT FROM user_notifications WHERE starts_with(dedupe_key,$1)", [prefix]);
+      for (const suffix of ["osago-2028-02-29", "kasko-2028-02-29", "service-2027-12-01"]) {
+        await garage.query(`INSERT INTO user_notifications(owner_user_id,dedupe_key,kind,title)
+          VALUES ($1,$2,'event','Test') ON CONFLICT (owner_user_id,dedupe_key) DO NOTHING`, [partnerId, prefix + suffix]);
+      }
+      assert.equal(await inboxCount(), 3);
+      await garage.query("UPDATE vehicles SET osago=NULL, service=$2 WHERE id=$1", [car, { date:"2028-01-05" }]);
+      assert.equal(await inboxCount(), 1, "unrelated KASKO with the same expiry still visible");
+      const device = (await garage.query(`INSERT INTO user_push_subscriptions(user_id,endpoint_hash,encrypted_subscription,encryption_iv,encryption_tag)
+        VALUES($1,$2,$3,$4,$5) RETURNING id`, [partnerId,randomBytes(32),randomBytes(32),randomBytes(12),randomBytes(16)])).rows[0].id;
+      await garage.query("SELECT set_config('app.notification_worker','1',true), set_config('app.vehicle_worker','1',true)");
+      const delivery = prefix + "kasko-2028-02-29:2028-02-29:7";
+      await garage.query(`INSERT INTO notification_delivery_outbox(user_id,subscription_id,delivery_key,kind,scheduled_at)
+        VALUES ($1,$2,$3,'event',now())`, [partnerId, device, delivery]);
+      await garage.query("SELECT set_config('app.vehicle_worker','',true)");
+      assert.equal(await affected("DELETE FROM notification_delivery_outbox WHERE delivery_key=$1", [delivery]), 0);
+      await garage.query("SELECT set_config('app.vehicle_worker','1',true)");
+      assert.equal(await affected("SELECT FROM notification_delivery_outbox WHERE delivery_key=$1", [delivery]), 1);
+      await garage.query("SELECT set_config('app.notification_worker','0',true)");
+      await setContext(garage, ownerId, firstCoupleId);
+      assert.equal(await affected("UPDATE vehicles SET couple_id=NULL WHERE id=$1", [car]), 1);
+      await setContext(garage, partnerId, firstCoupleId);
+      assert.equal(await inboxCount(), 0, "private car is absent from previous partner's inbox");
+      await setContext(garage, ownerId, firstCoupleId);
+      assert.equal(await affected("UPDATE vehicles SET couple_id=$2 WHERE id=$1", [car,firstCoupleId]), 1);
+      await setContext(garage, partnerId, firstCoupleId);
+      assert.equal(await affected("DELETE FROM vehicles WHERE id=$1", [car]), 1);
+      assert.equal(await inboxCount(), 0, "deleted car leaves no visible reminders");
+    } finally {
+      try { await garage.query("ROLLBACK"); } finally { garage.release(); }
+    }
 
     const partnerCalendar = await runtimePool.connect();
     try {

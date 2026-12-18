@@ -67,7 +67,7 @@ export function isValidIanaTimeZone(value) {
 
 const CALENDAR_CATEGORY_LABELS = Object.freeze({
   relationship: "Отношения", relationship_start: "Памятная дата", anniversary: "Годовщина",
-  date: "Свидание", birthday: "День рождения", holiday: "Праздник", trip: "Путешествие",
+  date: "Свидание", birthday: "День рождения", holiday: "Праздник", trip: "Путешествие", vehicle: "Автомобиль",
   travel: "Путешествие", family: "Семья", task: "Дела", shopping: "Покупки", other: "Событие",
   first_kiss: "Памятная дата", first_sex: "Памятная дата", wedding: "Годовщина",
 });

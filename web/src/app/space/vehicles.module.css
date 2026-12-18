@@ -1,0 +1,70 @@
+.panel { min-width: 0; margin-top: .75rem; overflow-wrap: anywhere }
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .8rem;
+  width: 100%;
+  border-radius: .8rem;
+  background: var(--ivory);
+  text-align: left;
+  font-weight: 500;
+}
+.heading small { display: block; margin-top: .25rem; font-size: .75rem; line-height: 1.4; color: var(--muted) }
+.heading > span:last-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--forest);
+  font-size: 1.25rem;
+}
+.list, .form, .form fieldset:not([hidden]), .pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  min-width: 0;
+  font-size: .875rem;
+  line-height: 1.45;
+}
+.list { margin-top: .75rem }
+.card { border: 1px solid var(--line); border-radius: 1rem; padding: 1rem 1rem .25rem }
+.scope, .legend { color: var(--gold); font-weight: 600 }
+.scope { font-size: .7rem; letter-spacing: .12em; text-transform: uppercase }
+.legend { margin-top: .25rem }
+.card h4 { font: 1.5rem/1.2 Georgia, serif; margin: .25rem 0 .75rem; color: var(--forest) }
+.plan { border-top: 1px solid var(--line); padding: .7rem 0; font-variant-numeric: tabular-nums }
+.plan p, .note { color: var(--muted); font-size: .8rem }
+.line, .total, .actions { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .75rem }
+.line, .actions { color: var(--forest) }
+.total { padding: .65rem .75rem; background: var(--ivory); color: var(--forest); border-radius: .75rem }
+.actions { margin-top: .25rem }
+.actions button { min-height: 44px }
+.plan .soon { color: var(--color-warning) }
+.error, .plan .error { color: var(--color-error) }
+.form label { display: grid; min-width: 0; gap: .3rem; font-size: .82rem }
+.form .toggle { display: flex; align-items: center; gap: .7rem; min-height: 44px; cursor: pointer; font-size: .9rem }
+.toggle input { flex: none; width: 1.2rem; height: 1.2rem }
+.form input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: .55rem;
+  border: 1px solid var(--color-control-border);
+  border-radius: .75rem;
+  background: var(--paper);
+  font-size: 1rem;
+}
+.form input[type="date"] { appearance: none; text-align: left }
+.form input[type="date"]::-webkit-date-and-time-value { text-align: left; min-height: 1.25em }
+.pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) }
+.option { background: var(--ivory); border-radius: .9rem; padding: .15rem .8rem }
+.option fieldset { margin: .35rem 0 .75rem }
+.primary, .remove { min-height: 44px; padding: .8rem; border-radius: .8rem; font-weight: 500; width: 100% }
+.remove { border: 1px solid var(--color-error); color: var(--color-error) }

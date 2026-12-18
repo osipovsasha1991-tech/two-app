@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
 import { partnerTarget } from "@/lib/calendar-reminder";
 import { birthdaySources } from "@/lib/birthday-sources";
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { buildAutomaticCalendarEvents } from "@/lib/calendar-core.mjs";
 import { uuid } from "@/lib/calendar-transaction";
 import { loadNotificationSourceData, persistNotificationCandidates, persistNotificationDeliveryCandidates } from "@/lib/notification-data";
@@ -51,7 +52,7 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise
   try {
     await client.query("BEGIN");
     inTransaction = true;
-    await client.query("SELECT set_config('app.notification_worker', '1', true)");
+    await client.query("SELECT set_config('app.notification_worker', '1', true), set_config('app.vehicle_worker', '1', true)");
     const result = await work(client);
     await client.query("COMMIT");
     inTransaction = false;
@@ -223,6 +224,33 @@ async function getDeliverySettings(userId: string) {
       time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1::uuid`, [userId]);
     return mapSettings(result.rows[0]);
   });
+}
+
+const vehicleKeyPrefix = "automatic:auto-vehicle-";
+
+// Reconcile the claimed job with the currently visible vehicle on every try.
+// A changed deadline, revoked sharing or stale lease invalidates the old key.
+async function vehicleDeliveryTime(item: ClaimedDelivery, settings: ReturnType<typeof mapSettings>, now: Date) {
+  const sourceId = item.deliveryKey.slice(vehicleKeyPrefix.length, vehicleKeyPrefix.length + 36);
+  if (!uuid.test(sourceId) || item.kind !== "event") return null;
+  const rows = await transaction(async (client) => {
+    await setUserScope(client, item.userId);
+    const source = await client.query(`SELECT v.* FROM (${vehicleSelect}) v
+      WHERE v.id=$1 AND EXISTS (
+        SELECT FROM notification_delivery_outbox o
+        JOIN user_push_subscriptions s ON s.id=o.subscription_id AND s.user_id=o.user_id
+        JOIN sessions a ON a.id=s.session_id AND a.user_id=s.user_id AND a.expires_at>now()
+        WHERE o.id=$2 AND o.lease_token=$3 AND o.lease_until>now()
+          AND o.user_id=$4 AND o.delivery_key=$5 AND o.delivered_at IS NULL AND o.dead_at IS NULL
+      )`, [sourceId, item.id, item.leaseToken, item.userId, item.deliveryKey]);
+    return source.rows;
+  });
+  if (!rows.length) return null;
+  // The longest lead is seven days. Allow for quiet hours and both edges of UTC.
+  const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const automaticEvents = buildVehicleEvents(rows, new Date(day - 2*86400000), new Date(day + 9*86400000));
+  const deliveries = buildNotificationDeliveryCandidates({ automaticEvents, settings, now });
+  return deliveries.find((delivery) => delivery.deliveryKey === item.deliveryKey)?.scheduledAt ?? null;
 }
 
 async function settleDelivery(item: ClaimedDelivery, plan: { action: string; statusCode?: number | null; nextAttemptAt?: string | null }) {
@@ -426,6 +454,11 @@ export async function runNotificationWorker(now = new Date(), fast=false) {
       const nextAllowed = deferDuringQuietHours(now, settings);
       if (!nextAllowed) return { cancel: true };
       if (nextAllowed.getTime() > now.getTime()) return { deferUntil: nextAllowed.toISOString() };
+      if (item.deliveryKey.startsWith(vehicleKeyPrefix)) {
+        const scheduledAt = await vehicleDeliveryTime(item, settings, now);
+        if (!scheduledAt) return { cancel: true };
+        if (Date.parse(scheduledAt) > now.getTime()) return { deferUntil: scheduledAt };
+      }
       const response = await dispatchPush(subscription, payload, _deliveryKey, vapidDetails);
       return { statusCode: response.statusCode };
     },
