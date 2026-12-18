@@ -173,14 +173,16 @@ private struct DeviceAdmission: View {
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityIdentifier("stage.setup.run")
                     }
-                    Text("Вставьте значение TWO_STAGE_APPROVAL. При повторном запуске используйте тот же код и того же участника.")
+                    Text("Вставьте код от владельца стенда. При повторном запуске используйте тот же код и того же участника.")
                         .font(.footnote).foregroundStyle(Ink.detail)
                 }.card()
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Backend и PWA").font(.headline)
                     Text(verbatim: StageLaunch.release).font(.footnote.monospaced())
                         .fixedSize(horizontal: false, vertical: true)
-                    Toggle("Я сверил версию, изоляцию базы, хранилища и почты. Внешние push отключены.", isOn: $confirmed)
+                    Text("Перед выдачей кода владелец сверяет версию, проверяет изоляцию базы, хранилища и почты и отключение внешних push.")
+                        .font(.footnote).foregroundStyle(Ink.detail)
+                    Toggle("Я получил допуск к этой версии стенда и буду использовать только тестовые данные.", isOn: $confirmed)
                 }.card()
                 if invalid { Text("Проверьте код допуска и выбранного участника.").foregroundStyle(.red) }
                 Button("Перейти к проверке доступа") {
