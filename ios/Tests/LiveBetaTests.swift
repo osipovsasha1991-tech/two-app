@@ -24,8 +24,23 @@ private actor GuestTransport: Transport {
 }
 
 final class LiveBetaTests: XCTestCase {
-)
-edit("Tests/LiveBetaTests.swift","    func testVehicleReminder",KeepsItsCalendarDestination() throws {
+    @MainActor func testSilentReceiptRecovery() async throws {
+        var attempts = 0
+        let result = try await guestReceipt(delay: 1) {
+            attempts += 1
+            if attempts == 1 { throw Failure.unavailable }
+            return 7
+        }
+        XCTAssertEqual(result, 7)
+        XCTAssertEqual(attempts, 2)
+        do {
+            let _: Int = try await guestReceipt(delay: 1) { attempts += 1; throw CancellationError() }
+            XCTFail("Cancelled receipt read must not retry")
+        } catch is CancellationError {}
+        XCTAssertEqual(attempts, 3)
+    }
+
+    func testVehicleReminderKeepsItsCalendarDestination() throws {
         let data = Data(#"{"id":"notice","kind":"event","title":"ТО","body":"Скоро","target_date":"2027-01-03","vehicle_event_id":"auto-vehicle-1-service-2027-01-03"}"#.utf8)
         let note = try JSONDecoder().decode(Notice.self,from:data)
         XCTAssertEqual(note.route,SpaceRoute(tab:.calendar,eventDate:"2027-01-03",eventID:"auto-vehicle-1-service-2027-01-03"))

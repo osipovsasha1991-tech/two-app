@@ -17,7 +17,7 @@ import FoundationNetworking
 }
 #endif
 
-enum Failure: Erro, Equatable, LocalizedError {
+enum Failure: Error, Equatable, LocalizedError {
     case offline, unauthorized, blocked, invalid, unavailable, conflict, rateLimit, missing, busy, locked, verification
     case http(Int), input(String), uncertain, stageAccess
 
