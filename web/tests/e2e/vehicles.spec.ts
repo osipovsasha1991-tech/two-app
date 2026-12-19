@@ -264,6 +264,27 @@ test("vehicle validation leaves make and error visible below the sticky dialog h
   })).toBe(true);
 });
 
+test("home event editor closes without reopening on history navigation", async ({page}) => {
+  await vehicleFixture(page);
+  await page.goto("/space?tab=home");
+  const editor = page.getByRole("dialog",{name:"Новое событие"});
+  const close = editor.getByRole("button",{name:"Закрыть окно события"});
+  await page.getByRole("button",{name:"Создать событие"}).click();
+  await expect(editor).toBeVisible();
+  await closeDialogAndWaitForHistory(page,()=>close.click());
+  await expect(editor).toHaveCount(0);
+  await expect(page).toHaveURL(/tab=calendar$/);
+  await page.goBack();
+  await expect(page.getByRole("button",{name:"Создать событие"})).toBeVisible();
+  await page.goto("/space?tab=calendar&createEvent=1");
+  await expect(editor).toBeVisible();
+  await closeDialogAndWaitForHistory(page,()=>page.keyboard.press("Escape"));
+  await expect(editor).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('[aria-controls="calendar-period"]')).toBeVisible();
+  await expect(editor).toHaveCount(0);
+});
+
 test("Escape closes only the sharing confirmation and keeps the draft album", async ({page}) => {
   await vehicleFixture(page);
   await page.route("**/api/couples/{photos,albums}*",r=>r.fulfill({json:{photos:[],albums:[]}}));

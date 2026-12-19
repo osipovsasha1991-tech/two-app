@@ -506,7 +506,14 @@ export default function Home() {
       setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
       // Empty string opens the vehicle list without targeting a particular car.
       setVehicleTarget(vehicle ? (params.get("car") ?? "") : null);
-      setCalendarCreateEventRequested(params.get("createEvent") === "1");
+      // Consume deep links before AppDialog pushes its own history entry.
+      const requestEditor = params.get("createEvent") === "1";
+      if (requestEditor) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("createEvent");
+        window.history.replaceState(window.history.state, "", url);
+      }
+      setCalendarCreateEventRequested(requestEditor && tab === "calendar");
     };
     syncTab();
     window.addEventListener("popstate", syncTab);
@@ -555,7 +562,7 @@ export default function Home() {
       if (eventId) params.set("event", eventId);
       if (eventDate) params.set("eventDate", eventDate);
       if (photoId && tab === "memories") params.set("photo", photoId);
-      if (data.createEvent === true && tab === "calendar") params.set("createEvent", "1");
+      // Opening the editor is a one-shot action, not the underlying calendar URL.
       const vehicle = tab === "profile" && typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId)
         ? data.vehicleId : null;
       if (vehicle) {
