@@ -209,7 +209,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const vehicleUpgrade = await runMigrationQueueOnClient(client, migrations);
         assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
         assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
-          ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql"]);
+          ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -297,6 +297,22 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
 
     for (const id of fixtureUsers) await pool.query("INSERT INTO users (id, email, password_hash, email_verified_at) VALUES ($1, $2, 'integration-only', NOW())", [id, `${id}@integration.invalid`]);
     fixtureUsersCreated = true;
+
+    const deletion = await runtimePool.connect();
+    try {
+      await deletion.query("BEGIN");
+      await setContext(deletion, fixtureUsers[0]);
+      const enqueue = "INSERT INTO account_deletion_requests (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING";
+      assert.equal((await deletion.query(enqueue, [fixtureUsers[0]])).rowCount, 1);
+      assert.equal((await deletion.query(enqueue, [fixtureUsers[0]])).rowCount, 0);
+      assert.equal((await deletion.query("SELECT FROM account_deletion_requests WHERE due_at-requested_at=interval '168 hours'")).rowCount, 1);
+      await setContext(deletion, fixtureUsers[1]);
+      assert.equal((await deletion.query("SELECT FROM account_deletion_requests")).rowCount, 0);
+      await assert.rejects(deletion.query(enqueue, [fixtureUsers[0]]), { code:"42501" });
+    } finally {
+      await deletion.query("ROLLBACK");
+      deletion.release();
+    }
 
     const setup = await pool.connect();
     let firstCoupleId;
