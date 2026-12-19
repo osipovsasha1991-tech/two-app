@@ -682,8 +682,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const closeCalendar = calendarDialog.getByRole("button", { name: "Закрыть окно события" });
     await expect(closeCalendar).toBeVisible();
     const timeZoneSelect = calendarDialog.getByRole("combobox", { name: "Часовой пояс события" });
-    await expect(timeZoneSelect.locator("option:checked")).toContainText("Москва · UTC+03:00");
-    expect(await timeZoneSelect.locator("option").allTextContents()).not.toContain("Europe/Moscow");
+    await expect(timeZoneSelect).toHaveCount(0);
     const startDateInput = calendarDialog.getByLabel("Дата начала");
     const startTimeInput = calendarDialog.getByLabel("Время начала");
     if (testInfo.project.name !== "chromium-desktop") {

@@ -134,7 +134,9 @@ test("a late thumbnail above the newest message cannot push it behind the compos
   await expectLatest(page);
   const before = await image.evaluate(el => el.clientHeight);
   photo.resolve();
-  await expect.poll(() => image.evaluate(el => el.clientHeight)).toBeGreaterThan(before + 60);
+  await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  expect(before).toBeGreaterThan(60);
+  await expect.poll(() => image.evaluate(el => el.clientHeight)).toBe(before);
   await expectLatest(page);
 });
 
@@ -173,7 +175,9 @@ test("a late card keeps the end visible but does not interrupt reading history",
   await expect(page.locator(".chat-down")).toBeVisible();
   const top = await history.evaluate(el => el.scrollTop);
   photo.resolve();
-  await expect.poll(() => image.evaluate(el => el.clientHeight)).toBeGreaterThan(before + 60);
+  await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  expect(before).toBeGreaterThan(60);
+  await expect.poll(() => image.evaluate(el => el.clientHeight)).toBe(before);
   await expect(page.locator(".chat-down")).toBeVisible();
   expect(await history.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
   await page.locator(".chat-down").click();

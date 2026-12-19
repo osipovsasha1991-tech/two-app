@@ -2040,7 +2040,10 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .two-card {display:block;text-align:left;background:var(--ivory);color:var(--forest);border-radius:14px;padding:12px;min-width:0;overflow-wrap:anywhere;border:1px solid var(--line)}
 .chat-history .two-card {min-height:166px}
 .chat-history .two-card.unavailable {min-height:0;font-size:14px;color:var(--muted)}
-.chat-history {overflow-anchor:auto}
+/* The transcript restores its own anchor when older pages arrive. */
+.chat-history {overflow-anchor:none;padding-bottom:10px}
+.chat-history .chat-files .photo img {display:block;aspect-ratio:4/3;object-fit:contain}
+.chat-room header .chat-down {touch-action:manipulation}
 .two-card-body {display:block;font-size:13px;line-height:1.45}
 .two-card-body strong {display:block;font:normal 21px/1.12 Georgia,serif;margin:6px 0}
 .two-card-kind {display:flex;align-items:center;gap:7px;letter-spacing:.08em;text-transform:uppercase;font-size:10px}

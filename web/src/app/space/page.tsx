@@ -634,16 +634,21 @@ export default function Home() {
   const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
     <main className="app-shell">
-      <header className="topbar">
-        <div className="brand">TWO<span>.</span></div>
-      </header>
 
       <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
         activateTab("profile", false);
         setProfileSettings(true);
         window.history.pushState({ ...window.history.state, twoTab: "profile", twoProfileSettings: true, twoScrollY: 0 }, "", "/space?tab=profile&settings=1");
       }}>
-      <ConfirmationProvider><ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
+      <ConfirmationProvider>
+        <header className="topbar">
+          {activeTab==="home" && <button type="button" aria-label="Добавить событие" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-xl text-[var(--ink)] shadow-sm transition hover:border-[var(--gold)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.7" strokeLinecap="round"><path d="M12 4v16M4 12h16"/></svg>
+          </button>}
+          <div className="brand">TWO<span>.</span></div>
+          {activeTab==="home" && <NotificationCenter />}
+        </header>
+        <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
@@ -759,7 +764,7 @@ export default function Home() {
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
-                <NotificationCenter />
+                {activeTab!=="home" && <NotificationCenter />}
               </section>
               <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
               <p className="eyebrow">АККАУНТ</p><h3 className="mt-1 font-serif text-lg">Безопасность аккаунта</h3>

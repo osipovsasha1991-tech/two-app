@@ -2,7 +2,7 @@
 
 import carCatalog from "@/lib/car-catalog.json";
 import Image from "next/image";
-import { catalogValue, modelName } from "@/lib/car-selection.mjs";
+import { catalogValue, modelName, searchMakes } from "@/lib/car-selection.mjs";
 import { useEffect, useState } from "react";
 import type { Vehicle, VehicleFile } from "@/lib/vehicle-core.mjs";
 import styles from "./vehicles.module.css";
@@ -74,20 +74,40 @@ function CatalogField({name, label, options, value, match, disabled, onChange}: 
 
 export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]}) {
   const [make,setMake] = useState(vehicle?.make ?? "");
+  const [query,setQuery] = useState("");
+  const matches = searchMakes(makes,query);
   const [model,setModel] = useState(vehicle?.model ?? "");
   const [preview,setPreview] = useState("");
   useEffect(()=>()=>{if(preview) URL.revokeObjectURL(preview);},[preview]);
   const brand = catalogValue(makes,make,true);
   const models = brand ? catalog[brand] : [];
   const selected = catalogValue(models,brand ? modelName(brand,model) : model);
+  function chooseMake(next:string) {
+    setQuery("");
+    setMake(next);
+    if (!brand || catalogValue(makes,next,true) !== brand) setModel("");
+  }
   const photo = vehicle?.files?.find(f=>f.kind==="photo" && !removed.includes(f.id));
   return <>
+    <div className={styles.catalog}>
+      <label>Поиск по названию
+        <input type="search" autoComplete="off" maxLength={60} placeholder="Например, Тойота или BMW"
+          value={query} onChange={event=>setQuery(event.target.value)}
+          onKeyDown={event=>{
+            if(event.key==="Enter" && query.trim()){
+              event.preventDefault();
+              if(matches[0]) chooseMake(matches[0]);
+            }
+          }}/>
+      </label>
+      {query.trim() && <div className={styles.results}>
+        {matches.map(item=><button type="button" key={item} onClick={()=>chooseMake(item)}>{item}</button>)}
+        {!matches.length && <p role="status">Такой марки нет. Выберите «Ввести вручную» в списке ниже.</p>}
+      </div>}
+    </div>
     <div className={styles.pair}>
-      <CatalogField name="make" label="Марка" options={makes} value={make} match={brand}
-        disabled={false} onChange={next => {
-          setMake(next);
-          if (!brand || catalogValue(makes,next,true) !== brand) setModel("");
-        }}/>
+      <CatalogField key={"make-"+(brand ?? "")} name="make" label="Марка" options={makes} value={make} match={brand}
+        disabled={false} onChange={chooseMake}/>
       <CatalogField key={brand ?? "unknown"} name="model" label="Модель" options={models}
         value={model} match={selected} disabled={!make.trim()} onChange={setModel}/>
     </div>

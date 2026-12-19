@@ -1,4 +1,5 @@
 "use client";
+import {ChatPhotos,PhotoContext} from "./chat-photo";
 import {useConfirmation} from "@/components/confirmation";
 import {CardFeed, SmartCard, useShare,type CardRef} from "./smart-cards";
 import {labels} from "@/lib/messaging/cards.mjs";
@@ -57,6 +58,9 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   const [list,setList]=useState<List>();
   const [chat,setChat]=useState<Batch>();
   const [rows,setRows]=useState<Msg[]>([]);
+  const [photos]=useState(()=>new ChatPhotos());
+  const windowCache=useRef<Batch|null>(null);
+  useLayoutEffect(()=>{windowCache.current=chat&&!chat.archived?chat:null;},[chat]);
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const [queue,setQueue]=useState<Record<string,Draft[]>>({});
   const [error,setError]=useState("");
@@ -111,6 +115,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     }
     function connection(e:Event){setOffline(e.type==="offline");}
     function clear(){
+      photos.clear();windowCache.current=null;
       setList(undefined);setChat(undefined);setRows([]);setQueue({});setDrafts({});badge(0);
       transport.current?.stop();
       location.reload();
@@ -130,7 +135,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       window.removeEventListener("online",connection);
       window.removeEventListener("offline",connection);
     };
-  },[badge]);
+  },[badge,photos]);
 
   function open(target:string){
     history.pushState({...history.state,twoChat:target},"","/space?tab=chats&conversation="+target);
@@ -145,7 +150,12 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   }
 
   useEffect(()=>{
-    let cursor="",revision="0";
+    // The mounted account keeps its merged history across tab changes.
+    // Reconcile edits and deletions using the last verified cursor.
+    const saved=windowCache.current;
+    const resume=!!id && saved?.id===id;
+    let cursor=resume?saved.cursor:"", revision=resume?saved.revision:"0";
+    if(resume){bottom.current=true;anchor.current=0;}
     let cancelled=false;
     const run=pollChat(async signal=>{
       const get=async<T,>(url:string,body?:object)=>{
@@ -235,8 +245,11 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     },e=>{
       if(e instanceof TypeError)setOffline(true);
       if(e instanceof MessagingFailure && e.status===401){location.reload();return;}
-      if(e instanceof MessagingFailure && e.message==="resync_required"){cursor="";revision="0";return;}
-      if(e instanceof MessagingFailure && e.status===404){setChat(undefined);setRows([]);}
+      if(e instanceof MessagingFailure && (e.message==="resync_required" || [403,404].includes(e.status))){
+        cursor="";revision="0";photos.clear();windowCache.current=null;
+        setChat(undefined);setRows([]);setPins([]);
+        if(e.message==="resync_required")return;
+      }
       setError(e instanceof MessagingFailure && e.status===429?"Слишком много запросов. Подождите немного.":"Не удалось обновить чат.");
     });
     transport.current=run;
@@ -245,7 +258,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       if(id && typing.current) void chatApi(account,route+"/typing",{active:false}).catch(()=>{});
       typing.current=0;
     };
-  },[account,id,active,badge,route,refresh,archivePages,push]);
+  },[account,id,active,badge,route,refresh,archivePages,push,photos]);
 
   useLayoutEffect(()=>{
     const el=scroller.current;
@@ -479,12 +492,19 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   </section>;
   if(chat?.id!==id)return <section><button onClick={back}>← К чатам</button>{alert||"Загружаем…"}</section>;
   const firstUnread=rows.find(m=>!m.deleted&&!m.mine && BigInt(m.seq)>BigInt(initialRead));
-  return <section className="chat-room" data-space-tab="chats">
+  return <PhotoContext.Provider value={archived?null:photos}><section className="chat-room" data-space-tab="chats">
     <header><button aria-label="Назад к чатам" onClick={back}>←</button><Portrait chat={chat}/>
       <div className="min-w-0 flex-1"><strong className="block truncate">{title(chat)}</strong>
       {!offline&&chat.typing&&!archived&&<small>печатает…</small>}</div>
-      {away&&<button type="button" className="chat-down" aria-label="К последнему сообщению" title="К последнему сообщению"
-        onClick={()=>{const el=scroller.current;if(el){bottom.current=true;followEnd(el);setAway(false);}}}>
+      {(away || BigInt(chat.cursor)<BigInt(chat.last))&&<button type="button" className="chat-down" aria-label="К последнему сообщению" title="К последнему сообщению"
+        onMouseDown={event=>event.preventDefault()}
+        onClick={()=>{
+          const el=scroller.current;
+          if(!el)return;
+          anchor.current=0;startUnread.current=false;bottom.current=true;followEnd(el);setAway(false);
+          if(BigInt(chat.cursor)<BigInt(chat.last))transport.current?.wake();
+          requestAnimationFrame(()=>{if(scroller.current===el && bottom.current)followEnd(el);});
+        }}>
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></svg>
       </button>}
@@ -576,5 +596,5 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       <button onClick={()=>void settings()}>{archived?"Скрыть из моего архива":chat.muted?"Включить уведомления":"Отключить уведомления"}</button>
       {!archived&&push&&<div className="mt-2 flex flex-wrap gap-2">{[1,8,24].map(h=><button key={h} className="min-h-11 rounded-full border border-[var(--line)] px-3 text-xs" onClick={()=>void settings(h)}>Без звука на {h} ч</button>)}</div>}
     </AppDialog>}
-  </section>;
+  </section></PhotoContext.Provider>;
 }

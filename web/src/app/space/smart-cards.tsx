@@ -1,7 +1,7 @@
 "use client";
 
 import {notifyCalendarDataUpdated} from "@/lib/calendar-refresh.mjs";
-import Image from "next/image";
+import {ChatPhoto} from "./chat-photo";
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
 import AppDialog from "@/components/app-dialog";
 import {chatApi,MessagingFailure} from "@/lib/messaging/transport";
@@ -50,7 +50,7 @@ function Summary({item}:{item:Card}){
  const kind=item.ref.type as Kind;
  return <span className="two-card-body">
    <span className="two-card-kind"><svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"><path d={icons[kind]}/></svg>{labels[kind]}</span>
-   {item.image&&<Image unoptimized src={item.image} alt="" width={100} height={100} className="float-right ml-2 size-14 rounded-xl object-cover"/>}
+   {item.image&&<ChatPhoto src={item.image} alt="" width={100} height={100} className="float-right ml-2 size-14 rounded-xl object-cover"/>}
    <strong>{item.title}</strong><span>{cardInfo(item)}</span>
  </span>;
 }
@@ -142,6 +142,8 @@ export function CardFeed({account,chat,children}:{account:string;chat:string;chi
  const refresh=()=>update(v=>v+1);
  useEffect(()=>{
    if(!chat)return;
+   const root=document.querySelector(".chat-history");
+   if(!root)return;
    const observer=new IntersectionObserver(entries=>set(prev=>{
      const copy={...prev};
      for(const e of entries){
@@ -150,9 +152,7 @@ export function CardFeed({account,chat,children}:{account:string;chat:string;chi
        else delete copy[el.id];
      }
      return copy;
-   }),{rootMargin:"200px"});
-   const root=document.querySelector(".chat-history");
-   if(!root)return;
+   }),{root,rootMargin:"480px 0px"});
    const watch=(el:Element,add:boolean)=>el.querySelectorAll<HTMLElement>("[data-card]").forEach(node=>{
      if(add)observer.observe(node);
      else{observer.unobserve(node);set(prev=>{const next={...prev};delete next[node.id];return next;});}

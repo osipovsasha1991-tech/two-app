@@ -208,10 +208,14 @@ test("model catalog, nickname, cover, documents and independent leads",async({pa
   await page.getByRole("button",{name:"Добавить автомобиль"}).click();
   const d=page.getByRole("dialog");
   await expect(d.getByLabel("Модель")).toBeDisabled();
-  await d.getByRole("combobox",{name:"Марка"}).selectOption("Lada (ВАЗ)");
+  const search = d.getByRole("searchbox",{name:"Поиск по названию"});
+  await search.fill("лад");
+  await d.getByRole("button",{name:"Lada (ВАЗ)",exact:true}).click();
+  await expect(search).toHaveValue("");
   await expect(d.locator('select[name=model] option[value="Vesta"]')).toHaveCount(1);
   await d.getByLabel("Модель").selectOption("Vesta");
-  await d.getByLabel("Марка").selectOption("Toyota");
+  await search.fill("Тойта");
+  await d.getByRole("button",{name:"Toyota",exact:true}).click();
   await expect(d.getByLabel("Модель")).toHaveValue("");
   await expect(d.locator('select[name=model] option[value="Camry"]')).toHaveCount(1);
   await d.getByLabel("Модель").selectOption("Camry");
@@ -276,6 +280,10 @@ test("home event editor closes without reopening on history navigation", async (
   await expect(page).toHaveURL(/tab=calendar$/);
   await page.goBack();
   await expect(page.getByRole("button",{name:"Создать событие"})).toBeVisible();
+  await page.locator(".topbar").getByRole("button",{name:"Добавить событие"}).click();
+  await expect(editor).toBeVisible();
+  await expect(editor.getByText(/Часовой пояс/)).toHaveCount(0);
+  await closeDialogAndWaitForHistory(page,()=>close.click());
   await page.goto("/space?tab=calendar&createEvent=1");
   await expect(editor).toBeVisible();
   await closeDialogAndWaitForHistory(page,()=>page.keyboard.press("Escape"));
