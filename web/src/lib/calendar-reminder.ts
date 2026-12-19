@@ -39,7 +39,8 @@ async function sharedEvent(client:PoolClient,pair:string,{eventId,occurrenceId}:
   const match=/^auto-(birthday|date)-([0-9a-f-]{36})-(?:[a-z]+-\d+-)?\d{4}-\d{2}-\d{2}$/u.exec(eventId);
   if (!match || !uuid.test(match[2]) || original!==actual) return null;
   if (match[1]==="birthday") {
-    const rows=(await client.query(`SELECT * FROM (${birthdaySources()}) b WHERE id=$1 AND visibility='partner'
+    const rows=(await client.query(`SELECT id,display_name,birthday,visibility,birth_day,birth_month,birth_year
+      FROM (${birthdaySources()}) b WHERE id=$1 AND visibility='partner'
       UNION ALL SELECT p.user_id,p.display_name,p.birthday,'partner',NULL,NULL,NULL
       FROM profiles p JOIN couple_members cm ON cm.user_id=p.user_id
       WHERE cm.couple_id=$2 AND p.user_id=$1 AND p.birthday_visibility='partner' AND p.birthday IS NOT NULL`,[match[2],pair])).rows;
