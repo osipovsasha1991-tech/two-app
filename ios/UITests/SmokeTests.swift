@@ -349,6 +349,22 @@ final class SmokeTests: XCTestCase {
         tap(app,"editor.cancel")
     }
 
+    @MainActor func testStoreScreens() {
+        let app = launch(["--rich", "--light"])
+        signIn(app)
+        home(app)
+        capture("store-home")
+        app.buttons["space.tab.calendar"].tap()
+        XCTAssertTrue(element(app,"calendar.picker").waitForExistence(timeout: 10))
+        capture("store-calendar")
+        app.buttons["space.tab.memories"].tap()
+        XCTAssertTrue(element(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf").waitForExistence(timeout: 10))
+        capture("store-albums")
+        app.buttons["space.tab.collection"].tap()
+        XCTAssertTrue(element(app,"module.shopping").waitForExistence(timeout: 10))
+        capture("store-collection")
+    }
+
     @MainActor func testSpaceLayout() {
         let app = launch(["--rich","--chat","--light","--long-chat"])
         signIn(app)

@@ -25,7 +25,33 @@ private actor EmailTransport: Transport {
     }
 }
 
+private actor DeletionTransport: Transport {
+    func cancel() {}
+    func execute(_ request: URLRequest) async throws -> Reply {
+        XCTAssertEqual(request.url?.absoluteString, "https://only-two.ru/api/auth/delete-account")
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "Cookie"))
+        if request.httpMethod == "GET" {
+            return Reply(status: 200, data: Data(#"{"available":true,"days":7}"#.utf8))
+        }
+        XCTAssertEqual(request.httpMethod, "POST")
+        return Reply(status: 202, data: Data(#"{"accepted":true,"days":7}"#.utf8))
+    }
+}
+
 final class LiveBetaTests: XCTestCase {
+    func testAuthenticatedDeletionRequest() async throws {
+        let vault = MemoryVault()
+        await vault.write(Credentials(value:String(repeating:"a",count:64), expires:Date().addingTimeInterval(600)))
+        let client = Client(environment:.production,transport:DeletionTransport(),vault:vault)
+        let repo = Repository(client:client,cache:OfflineCache())
+        let terms = try await repo.deletion()
+        XCTAssertTrue(terms.available)
+        XCTAssertEqual(terms.days, 7)
+        let receipt = try await client.write(.deletion,body:["confirm":true],as:Receipt.self)
+        XCTAssertTrue(receipt.accepted)
+        XCTAssertEqual(receipt.days, terms.days)
+    }
+
     func testEmailFirstDistinguishesLoginAndRegistration() async throws {
         let transport = EmailTransport()
         let vault = MemoryVault()

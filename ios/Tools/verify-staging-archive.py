@@ -114,7 +114,7 @@ def verify(archive):
         value = info.get(key)
         if not isinstance(value, str) or not value.strip() or value != widget.get(key):
             raise ValueError(f"App and widget must have the same nonempty {key}")
-    for key, expected in (("CFBundleShortVersionString", "1.0.0"), ("CFBundleVersion", "9")):
+    for key, expected in (("CFBundleShortVersionString", "1.0.0"), ("CFBundleVersion", "10")):
         if info[key] != expected or properties.get(key, expected) != expected:
             raise ValueError(f"Staging: expected {key} {expected}")
     assets = app / "Assets.car"

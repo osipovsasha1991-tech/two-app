@@ -478,7 +478,7 @@ actor Client {
              body: Data? = nil, type: String? = nil, chatAccount: String? = nil) async throws -> Reply {
         let version = epoch
         let resource = Resource(rawValue: String(path.dropFirst(5)))
-        if environment != .mock && path == Resource.deletion.path { throw Failure.unavailable }
+        if environment == .staging && path == Resource.deletion.path { throw Failure.unavailable }
         if method != .get && !mutations.insert(path).inserted { throw Failure.busy }
         defer { if method != .get { mutations.remove(path) } }
         let item = try await session()

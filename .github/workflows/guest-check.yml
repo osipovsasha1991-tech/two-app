@@ -1,7 +1,7 @@
-name: TWO email beta validation
+name: TWO App Store validation
 on:
   push:
-    branches: [codex/two-testflight-guest]
+    branches: [codex/two-testflight-guest, codex/store-ios-prep]
 permissions:
   contents: read
 jobs:
@@ -40,12 +40,14 @@ jobs:
       - name: Check iPhone navigation and chat using synthetic accounts
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name|startswith("iPhone"))][0].udid')
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name == "iPhone 17 Pro Max")][0].udid')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
           xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time "9:41" --batteryState charged --batteryLevel 100
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
+            -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testStoreScreens -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
       - if: always()
         run: |
@@ -57,7 +59,7 @@ jobs:
           folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
           for test in json.loads((folder/"manifest.json").read_text()):
               for image in test["attachments"]:
-                  for name in ("space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest"):
+                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest"):
                       if image["suggestedHumanReadableName"].startswith(name):
                           shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
           PY

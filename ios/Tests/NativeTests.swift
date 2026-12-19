@@ -1591,8 +1591,8 @@ final class StagingTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy { $0.url?.host == ServiceEnvironment.staging.host })
     }
 
-    func testNoSpeculativeDeletionOutsideMock() async throws {
-        for env in [ServiceEnvironment.staging,.production] {
+    func testNoSpeculativeDeletionOnStaging() async throws {
+        for env in [ServiceEnvironment.staging] {
             let driver = GateRecorder()
             let client = Client(environment:env,transport:driver,vault:MemoryVault())
             let repo = Repository(client:client,cache:OfflineCache())
