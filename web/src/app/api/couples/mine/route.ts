@@ -128,11 +128,13 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Общее пространство не найдено." }, { status: 404 });
     }
     const coupleId = membership.rows[0].couple_id;
+    if (!setCover) await client.query("SELECT set_config('app.rename_space', '1', true)");
     await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
-    const currentMembership = await client.query("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE", [user.id, coupleId]);
-    if (currentMembership.rows[0]?.role !== "owner") {
+    const currentMembership = await client.query("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2", [user.id, coupleId]);
+    const role = currentMembership.rows[0]?.role;
+    if (role !== "owner" && (setCover || role !== "member")) {
       await client.query("ROLLBACK"); transactionOpen = false;
-      return NextResponse.json({ error: setCover ? "Общую фотографию может изменить владелец пространства." : "Изменить название может только владелец пространства." }, { status: 403 });
+      return NextResponse.json({ error: setCover ? "Общую фотографию может изменить владелец пространства." : "Нет доступа к пространству." }, { status: 403 });
     }
     if (setCover) {
       const photo = await client.query("SELECT id FROM couple_photos WHERE id=$1 AND couple_id=$2 FOR KEY SHARE", [photoId, coupleId]);
@@ -150,8 +152,9 @@ export async function PATCH(request: Request) {
         RETURNING id, name, created_at, CASE WHEN cover_photo_id IS NOT NULL THEN '/api/couples/photos/' || cover_photo_id::text ELSE NULL END AS "coverPhotoUrl"`,
       [coupleId, name]
     );
+    if (result.rowCount !== 1) throw new Error("Space rename failed");
     await client.query("COMMIT"); transactionOpen = false;
-    return NextResponse.json({ couple: { ...result.rows[0], role: "owner" } }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ couple: { ...result.rows[0], role } }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     if (client && transactionOpen) {
       try { await client.query("ROLLBACK"); } catch { destroy = true; }

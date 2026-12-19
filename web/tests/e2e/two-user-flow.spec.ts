@@ -421,6 +421,11 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const second = await registerAndVerify(partner, "TWO E2E Two");
     expect(second.email.endsWith("@example.invalid")).toBe(true);
     await api(partner, "POST", "/api/couples/join", { token: inviteToken }, 200);
+    const renamed = await api(partner, "PATCH", "/api/couples/mine", { name: "Together" }, 200);
+    expect(renamed.data.couple).toMatchObject({ name: "Together", role: "member" });
+    await api(partner, "PATCH", "/api/couples/mine", { action: "set_cover", photoId: "11111111-1111-4111-8111-111111111111" }, 403);
+    expect((await api(owner, "GET", "/api/couples/mine", undefined, 200)).data.couple).toMatchObject({ name: "Together", role: "owner" });
+    await api(owner, "PATCH", "/api/couples/mine", { name: "Our space" }, 200);
     const sharedCouple = await api(partner, "GET", "/api/couples/mine", undefined, 200);
     expect(Boolean(sharedCouple.data.couple ?? sharedCouple.data.id ?? sharedCouple.data.members)).toBe(true);
 

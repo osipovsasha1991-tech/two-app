@@ -124,7 +124,7 @@ test("recent memory cards open the selected private photo in the memories viewer
 
 test("shared couple cover can only be set by the owner from a photo in the same couple", () => {
   assert.match(coupleApi, /cover_photo_id IS NOT NULL THEN '\/api\/couples\/photos\/' \|\| c\.cover_photo_id::text/u);
-  assert.match(coupleApi, /if \(currentMembership\.rows\[0\]\?\.role !== "owner"\)/u);
+  assert.match(coupleApi, /role !== "owner" && \(setCover \|\| role !== "member"\)/u);
   assert.match(coupleApi, /SELECT id FROM couple_photos WHERE id=\$1 AND couple_id=\$2 FOR KEY SHARE/u);
   assert.match(coupleApi, /UPDATE couples SET cover_photo_id=\$2/u);
   assert.match(photos, /canManageCoupleCover && selectedPhoto\.visibility === "shared" && <button/u);

@@ -12,7 +12,7 @@ async function historicalQueue() {
   assert.deepEqual(migrations.slice(30), [
     "2026121501_finance_member_scope.sql", "2026121502_serialize_member_limit.sql",
     "2026121701_calendar_partner_reminders.sql", "2026121801_calendar_rollback_safety.sql",
-    "2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql"
+    "2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql"
   ]);
   return verifyMessengerQueue(migrations.slice(0,30));
 }

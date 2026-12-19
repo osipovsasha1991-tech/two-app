@@ -386,7 +386,7 @@ test("owners can create replacement invitations only while the space has a free 
   assert.match(component, /Отозвать приглашение/);
 });
 
-test("couple name changes require same-origin owner membership and bounded input", async () => {
+test("couple name changes require same-origin membership and bounded input", async () => {
   const route = await readFile(new URL("../src/app/api/couples/mine/route.ts", import.meta.url), "utf8");
   const page = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
   assert.match(route, /export async function PATCH/);
@@ -394,7 +394,7 @@ test("couple name changes require same-origin owner membership and bounded input
   assert.match(route, /role !== "owner"/);
   assert.match(route, /name\.length > 60/);
   assert.ok(route.indexOf("SELECT id FROM users WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT couple_id FROM couple_members WHERE user_id = $1 LIMIT 1"));
-  assert.ok(route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE"));
+  assert.ok(route.indexOf("SELECT id FROM couples WHERE id = $1 FOR UPDATE") < route.indexOf("SELECT role FROM couple_members WHERE user_id = $1 AND couple_id = $2"));
   assert.match(route, /await client\.query\("COMMIT"\)/);
   assert.match(route, /WHERE id = \$1\s+RETURNING id, name, created_at/);
   assert.match(page, /method: "PATCH"/);
