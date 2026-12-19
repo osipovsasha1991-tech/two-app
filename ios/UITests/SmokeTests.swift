@@ -350,10 +350,11 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor func testStoreScreens() {
-        let app = launch(["--rich", "--light", "--store-screens"])
+        let app = launch(["--rich", "--light", "--chat", "--store-screens"])
         signIn(app)
         XCTAssertTrue(element(app, "home.days").waitForExistence(timeout:15))
         XCTAssertFalse(element(app, "home.environment").exists)
+        XCTAssertTrue(element(app, "home.chat").waitForExistence(timeout: 8))
         capture("store-home")
         app.buttons["space.tab.calendar"].tap()
         XCTAssertTrue(element(app,"calendar.picker").waitForExistence(timeout: 10))
