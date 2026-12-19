@@ -209,7 +209,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         const vehicleUpgrade = await runMigrationQueueOnClient(client, migrations);
         assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
         assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
-          ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql"]);
+          ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql", "2026122002_vehicle_file_authorship.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -638,6 +638,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await denied("UPDATE vehicles SET osago_days=31 WHERE id=$1",[car],"23514");
       await garage.query("UPDATE vehicles SET service_days=0,osago_days=30,nickname='Бусинка' WHERE id=$1",[car]);
       await garage.query("INSERT INTO vehicle_files(id,vehicle_id,kind,file_name,byte_size) VALUES($1,$2,'osago','test.pdf',42)",[fileId,car]);
+      assert.equal(await affected("SELECT FROM vehicle_files WHERE id=$1 AND uploaded_by=$2",[fileId,ownerId]),1);
+      await denied("INSERT INTO vehicle_files(id,vehicle_id,kind,file_name,byte_size,uploaded_by) VALUES($1,$2,'document','example.pdf',10,$3)", [randomUUID(),car,partnerId]);
       assert.equal(await fileCount(),1);
       await denied("UPDATE vehicles SET osago=$2 WHERE id=$1", [car, { startDate:"2028-01-03", endDate:"2028-01-01" }], "23514");
       await denied("UPDATE vehicles SET service=$2 WHERE id=$1", [car, { date:"2027-02-29" }], "23514");
