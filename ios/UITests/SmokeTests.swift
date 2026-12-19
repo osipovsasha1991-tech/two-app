@@ -397,7 +397,9 @@ final class SmokeTests: XCTestCase {
         capture("space-keyboard")
         let latestButton = element(app,"chat.latest")
         for _ in 0..<3 {
-            app.scrollViews.firstMatch.swipeDown()
+            let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.48,dy:0.24))
+            let finish = app.coordinate(withNormalizedOffset:CGVector(dx:0.48,dy:0.50))
+            start.press(forDuration:0.05,thenDragTo:finish)
             if latestButton.waitForExistence(timeout:3) && !latest.isHittable { break }
         }
         capture("space-above")

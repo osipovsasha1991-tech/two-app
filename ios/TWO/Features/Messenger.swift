@@ -159,14 +159,9 @@ private struct ChatBounds: PreferenceKey {
 
 private struct TranscriptVisibility: ViewModifier {
     @Binding var visible:Set<String>
-    @Binding var atEnd:Bool
     func body(content:Content) -> some View {
         if #available(iOS 18, *) {
-            content.onScrollGeometryChange(for:Bool.self) { geometry in
-                geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height <= 12
-            } action: { _,near in
-                atEnd = near
-            }.onScrollTargetVisibilityChange(idType:String.self,threshold:0.5) { ids in
+            content.onScrollTargetVisibilityChange(idType:String.self,threshold:0.5) { ids in
                 let next = Set(ids)
                 if visible != next { visible = next }
             }
@@ -395,7 +390,12 @@ private struct ChatRoom: View {
                                 .id(msg.id)
                                 .background {
                                     if #available(iOS 18, *) {
-                                        EmptyView()
+                                        if msg.id == rows.last?.id {
+                                            Color.clear.frame(height:4)
+                                                .onScrollVisibilityChange(threshold:0.2) { atEnd = $0 }
+                                                .onDisappear { atEnd = false }
+                                                .frame(maxHeight:.infinity,alignment:.bottom)
+                                        }
                                     } else {
                                         GeometryReader { proxy in
                                             Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
@@ -408,7 +408,8 @@ private struct ChatRoom: View {
                 }
                 .coordinateSpace(name:"transcript")
                 .scrollPosition(id:$position,anchor:.bottom)
-                .modifier(TranscriptVisibility(visible:$visible,atEnd:$atEnd))
+                .modifier(TranscriptVisibility(visible:$visible))
+                .accessibilityIdentifier("chat.transcript")
                 .onChange(of:writing) { _,focused in
                     if focused, let last = history.rows.last {
                         reader.scrollTo(last.id,anchor:.bottom)
@@ -417,15 +418,11 @@ private struct ChatRoom: View {
                 // Follow the keyboard animation and multi-line composer, without
                 // moving the reading position on ordinary scrolls or older-page loads.
                 .onChange(of:frame.size.height) { previous,height in
-                    guard writing, height < previous, let last = history.rows.last else { return }
+                    guard writing, atEnd, height < previous, let last = history.rows.last else { return }
                     reader.scrollTo(last.id,anchor:.bottom)
                 }
-                .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
-                    if writing, let last = history.rows.last {
-                        reader.scrollTo(last.id,anchor:.bottom)
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.never)
+                .simultaneousGesture(TapGesture().onEnded { writing = false })
                 .refreshable { await refresh() }
                 .onPreferenceChange(ChatBounds.self) { bounds in
                     if #available(iOS 18, *) { return }
@@ -481,11 +478,12 @@ private struct ChatRoom: View {
         let outgoing = msg.mine && simple
         return VStack(alignment:.leading,spacing:3) {
             if simple {
-                ViewThatFits(in:.horizontal) {
+                if msg.text.count < 17 && !msg.text.contains("\n") {
                     HStack(spacing:10) {
-                        Text(msg.text).fixedSize()
+                        Text(msg.text).fixedSize(horizontal:false,vertical:true)
                         stamp(msg).fixedSize()
                     }
+                } else {
                     VStack(alignment:.trailing,spacing:3) {
                         Text(msg.text).fixedSize(horizontal:false,vertical:true)
                         stamp(msg)
