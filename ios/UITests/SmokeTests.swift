@@ -379,6 +379,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.chat")
         XCTAssertTrue(element(app,"chat.text").waitForExistence(timeout:15))
         capture("space-chat")
+        tap(app,"chat.older")
         let input = element(app,"chat.text")
         focus(input,in:app)
         let keyboard = app.keyboards.firstMatch
@@ -394,13 +395,18 @@ final class SmokeTests: XCTestCase {
         XCTAssertLessThanOrEqual(latest.frame.maxY,input.frame.minY + 1)
         XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
         capture("space-keyboard")
-        let list = app.scrollViews.firstMatch
-        list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)).press(forDuration:0.05,thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.92)))
         let latestButton = element(app,"chat.latest")
-        XCTAssertTrue(latestButton.waitForExistence(timeout:6))
+        for _ in 0..<3 {
+            app.scrollViews.firstMatch.swipeDown()
+            if latestButton.waitForExistence(timeout:3) && !latest.isHittable { break }
+        }
+        capture("space-above")
+        XCTAssertFalse(latest.isHittable)
+        XCTAssertTrue(latestButton.isHittable)
         latestButton.tap()
         let endWait = Date().addingTimeInterval(8)
         while !latest.isHittable && Date() < endWait { RunLoop.current.run(until:Date().addingTimeInterval(0.1)) }
+        capture("space-latest")
         XCTAssertTrue(latest.isHittable)
         if !keyboard.exists { focus(input,in:app) }
         let keyboardTop = keyboard.frame.minY

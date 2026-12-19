@@ -159,9 +159,14 @@ private struct ChatBounds: PreferenceKey {
 
 private struct TranscriptVisibility: ViewModifier {
     @Binding var visible:Set<String>
+    @Binding var atEnd:Bool
     func body(content:Content) -> some View {
         if #available(iOS 18, *) {
-            content.onScrollTargetVisibilityChange(idType:String.self,threshold:0.5) { ids in
+            content.onScrollGeometryChange(for:Bool.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height <= 12
+            } action: { _,near in
+                atEnd = near
+            }.onScrollTargetVisibilityChange(idType:String.self,threshold:0.5) { ids in
                 let next = Set(ids)
                 if visible != next { visible = next }
             }
@@ -239,6 +244,7 @@ private struct ChatRoom: View {
     @State private var read:Int64 = 0
     @State private var onScreen = false
     @State private var soundReady = false
+    @State private var atEnd = true
     @State private var followLatest = false
     @State private var lastCardsCheck = Date.distantPast
     @State private var cardRefs = [CardRef]()
@@ -402,7 +408,7 @@ private struct ChatRoom: View {
                 }
                 .coordinateSpace(name:"transcript")
                 .scrollPosition(id:$position,anchor:.bottom)
-                .modifier(TranscriptVisibility(visible:$visible))
+                .modifier(TranscriptVisibility(visible:$visible,atEnd:$atEnd))
                 .onChange(of:writing) { _,focused in
                     if focused, let last = history.rows.last {
                         reader.scrollTo(last.id,anchor:.bottom)
@@ -424,6 +430,7 @@ private struct ChatRoom: View {
                 .onPreferenceChange(ChatBounds.self) { bounds in
                     if #available(iOS 18, *) { return }
                     let next = Set(bounds.filter { $0.value > 0 && $0.value <= frame.size.height + 1 }.keys)
+                    atEnd = history.rows.last.map { next.contains($0.id) } ?? true
                     if next != visible { visible = next }
                 }
                 .task(id:visible) {
@@ -436,10 +443,10 @@ private struct ChatRoom: View {
                     }
                 }
                 .overlay(alignment:.bottomTrailing) {
-                    if !history.rows.isEmpty && (history.moreForward || history.rows.last.map { !visible.contains($0.id) } == true) {
+                    if !history.rows.isEmpty && (history.moreForward || !atEnd) {
                         Button {
                             followLatest = history.moreForward && !store.offline
-                            position = nil
+                            position = history.rows.last?.id
                             reader.scrollTo("transcript-end",anchor:.bottom)
                             if followLatest { Task { await refresh() } }
                         } label: {
@@ -702,7 +709,7 @@ private struct ChatRoom: View {
         defer { syncing = false }
         do {
             let initial = history.page == nil
-            let lastVisible = history.rows.last.map { visible.contains($0.id) } ?? false
+            let lastVisible = atEnd
             let old = history.rows.last?.id
             let page = try await api.page(id,after:history.page)
             try Task.checkCancellation()
@@ -720,7 +727,7 @@ private struct ChatRoom: View {
             if followLatest {
                 position = history.rows.last?.id
                 followLatest = history.moreForward
-            } else if lastVisible && !initial && old != history.rows.last?.id && jump == nil { jump = history.rows.last?.id }
+            } else if lastVisible && atEnd && !initial && old != history.rows.last?.id && jump == nil { jump = history.rows.last?.id }
             if let jump, history.rows.contains(where:{ $0.id == jump }) { position = jump; self.jump = nil }
             if page.soundAllowed == true && soundReady && !archive { AudioServicesPlaySystemSound(1104) }
             soundReady = true
