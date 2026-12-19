@@ -58,10 +58,10 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         home(app)
         capture(theme + "-home")
-        let sections = [("Планы","calendar.picker","calendar"),("Фото","albums.title","albums"),
-                        ("Коллекция","module.recipe","collection"),("Мы","profile.edit","profile")]
+        let sections = [("calendar","calendar.picker","calendar"),("memories","albums.title","albums"),
+                        ("collection","module.recipe","collection"),("profile","profile.edit","profile")]
         for (tab, marker, filename) in sections {
-            let button = app.tabBars.buttons[tab]
+            let button = app.buttons["space.tab." + tab]
             XCTAssertTrue(button.waitForExistence(timeout: 6))
             button.tap()
             // The gallery title is a static label. Avoid enumerating every
@@ -72,7 +72,7 @@ final class SmokeTests: XCTestCase {
             XCTAssertTrue(content.waitForExistence(timeout: 10), tab)
             capture(theme + "-" + filename)
         }
-        app.tabBars.buttons["Главная"].tap()
+        app.buttons["space.tab.home"].tap()
         XCTAssertTrue(app.staticTexts["home.title"].waitForExistence(timeout: 6))
         app.terminate()
     }
@@ -89,7 +89,7 @@ final class SmokeTests: XCTestCase {
         for _ in 0..<5 {
             if control.waitForExistence(timeout: 1), control.isHittable {
                 // A partially visible final row can hit the floating tab bar at its centre.
-                if key != "profile.settings" || control.frame.maxY <= app.tabBars.firstMatch.frame.minY { break }
+                if key != "profile.settings" || control.frame.maxY <= app.buttons["space.tab.home"].frame.minY { break }
             }
             if key == "share.shopping" { app.swipeDown() }
             else { app.swipeUp() }
@@ -133,8 +133,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(environment.waitForExistence(timeout: 6))
         XCTAssertEqual(environment.label, "Демо")
         XCTAssertEqual(environment.value as? String, "Светлая")
-        XCTAssertTrue(app.tabBars.buttons["Главная"].isHittable)
-        let tab = app.tabBars.buttons["Главная"].frame
+        XCTAssertTrue(app.buttons["space.tab.home"].isHittable)
+        let tab = app.buttons["space.tab.home"].frame
         print("TWO_TARGET tab.home w=\(tab.width) h=\(tab.height)")
     }
 
@@ -193,7 +193,7 @@ final class SmokeTests: XCTestCase {
         field.typeText("Together")
         tap(app,"setup.create")
         home(app)
-        app.tabBars.buttons["Мы"].tap()
+        app.buttons["space.tab.profile"].tap()
         tap(app,"profile.pair")
         XCTAssertTrue(app.textFields["pair.name"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.textFields["pair.name"].value as? String,"Together")
@@ -219,14 +219,14 @@ final class SmokeTests: XCTestCase {
         capture("settings")
         tap(app,"settings.logout")
         XCTAssertTrue(app.textFields["auth.email"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        XCTAssertFalse(app.buttons["space.tab.home"].exists)
     }
 
     @MainActor func testCreateAndEditEvent() {
         let app = launch(["--light"])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Планы"].tap()
+        app.buttons["space.tab.calendar"].tap()
         tap(app,"calendar.picker")
         XCTAssertTrue(element(app,"month.done").waitForExistence(timeout: 6))
         capture("month")
@@ -284,7 +284,7 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--light"])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Фото"].tap()
+        app.buttons["space.tab.memories"].tap()
         tap(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf")
         XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout: 8))
         capture("album-grid")
@@ -296,7 +296,7 @@ final class SmokeTests: XCTestCase {
         capture("photo-edit")
         tap(app,"editor.cancel")
         tap(app,"photo.close")
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.shopping")
         tap(app,"lists.manage")
         let name = app.textFields["lists.name"]
@@ -319,9 +319,9 @@ final class SmokeTests: XCTestCase {
         tap(app,"trip.budget")
         XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 8))
         capture("finance")
-        app.tabBars.buttons["Фото"].tap()
+        app.buttons["space.tab.memories"].tap()
         XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 5))
     }
 
@@ -336,7 +336,7 @@ final class SmokeTests: XCTestCase {
         skeleton.tap()
         home(app)
         capture("large-text-home")
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.recipe")
         XCTAssertTrue(element(app,"entries.empty").waitForExistence(timeout: 6))
         capture("empty-recipes")
@@ -349,6 +349,29 @@ final class SmokeTests: XCTestCase {
         tap(app,"editor.cancel")
     }
 
+    @MainActor func testSpaceLayout() {
+        let app = launch(["--rich","--chat","--light"])
+        signIn(app)
+        XCTAssertTrue(app.buttons["space.tab.home"].waitForExistence(timeout:15))
+        capture("space-home")
+        let controls = ["space.tab.home", "space.tab.calendar", "space.tab.memories",
+                        "space.tab.collection", "home.chat", "space.tab.profile"]
+        var end: CGFloat = 0
+        for key in controls {
+            let item = element(app,key)
+            XCTAssertTrue(item.isHittable)
+            XCTAssertGreaterThanOrEqual(item.frame.minX, end - 1)
+            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+            end = item.frame.maxX
+        }
+        tap(app,"space.tab.profile")
+        XCTAssertTrue(element(app,"profile.edit").waitForExistence(timeout:8))
+        capture("space-profile")
+        tap(app,"home.chat")
+        XCTAssertTrue(element(app,"chat.text").waitForExistence(timeout:15))
+        capture("space-chat")
+    }
+
     @MainActor func testMainScreensInLightMode() { screens("light") }
     @MainActor func testMainScreensKeepLightUnderSystemAppearance() { screens("system") }
 
@@ -356,7 +379,7 @@ final class SmokeTests: XCTestCase {
         let app = launch([])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Мы"].tap()
+        app.buttons["space.tab.profile"].tap()
         tap(app,"profile.edit")
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
         capture("profile-form")
@@ -412,7 +435,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
         capture("inbox-form")
         tap(app,"editor.cancel")
-        app.tabBars.buttons["Фото"].tap()
+        app.buttons["space.tab.memories"].tap()
         tap(app,"photos.add")
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 6))
         let submit = element(app,"editor.save")
@@ -439,7 +462,7 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--rich"])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.finance")
         XCTAssertTrue(element(app,"finance.total").waitForExistence(timeout: 8))
         XCTAssertTrue(element(app,"finance.total").label.contains("EUR"))
@@ -465,7 +488,7 @@ final class SmokeTests: XCTestCase {
         capture("home-bottom")
         app.swipeUp()
         capture("home-more")
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.recipe")
         XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 8))
         capture("recipe")
@@ -473,7 +496,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"editor.cancel").waitForExistence(timeout: 8))
         capture("recipe-form")
         tap(app,"editor.cancel")
-        app.tabBars.buttons["Фото"].tap()
+        app.buttons["space.tab.memories"].tap()
         tap(app,"photos.next")
         let last = element(app,"photo.13396836-bfe3-4767-aa44-8dcdb6449028")
         for _ in 0..<4 {
@@ -499,7 +522,7 @@ final class SmokeTests: XCTestCase {
         let app = launch([])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Мы"].tap()
+        app.buttons["space.tab.profile"].tap()
         let count = app.frame.width >= 430 ? 20 : 6
         for index in 1...count {
             let action = index.isMultiple(of:2) ? "editor.done" : "editor.cancel"
@@ -545,7 +568,7 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         home(app)
         capture("home-summary")
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.shopping")
         tap(app,"shopping.list.market")
         let total = element(app,"shopping.total")
@@ -579,14 +602,14 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Утро у моря"].waitForExistence(timeout:8))
         tap(app,"photo.close")
         XCTAssertTrue(app.navigationBars["Первые выходные"].waitForExistence(timeout:8))
-        XCTAssertTrue(app.tabBars.buttons["Фото"].isSelected)
+        XCTAssertTrue(app.buttons["space.tab.memories"].isSelected)
     }
 
     @MainActor func testHabitProgressGoalAndReading() {
         let app = launch(["--rich"])
         signIn(app)
         home(app)
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.goal")
         XCTAssertTrue(app.staticTexts["40 %"].waitForExistence(timeout:8))
         capture("goal-progress")
@@ -625,8 +648,8 @@ final class SmokeTests: XCTestCase {
             signIn(app)
             home(app)
             sample("tabs",trial) {
-                for (title,key) in [("Планы","calendar.picker"),("Коллекция","module.recipe"),("Мы","profile.edit"),("Фото","albums.title")] {
-                    app.tabBars.buttons[title].tap()
+                for (title,key) in [("calendar","calendar.picker"),("collection","module.recipe"),("profile","profile.edit"),("memories","albums.title")] {
+                    app.buttons["space.tab." + title].tap()
                     XCTAssertTrue(element(app,key).waitForExistence(timeout:8))
                 }
             }
@@ -644,8 +667,8 @@ final class SmokeTests: XCTestCase {
                 tap(app,"photo.close")
             }
             sample("after",trial) {
-                XCTAssertTrue(app.tabBars.buttons["Главная"].waitForExistence(timeout:8))
-                app.tabBars.buttons["Главная"].tap()
+                XCTAssertTrue(app.buttons["space.tab.home"].waitForExistence(timeout:8))
+                app.buttons["space.tab.home"].tap()
                 home(app)
             }
             app.terminate()
@@ -660,7 +683,7 @@ final class SmokeTests: XCTestCase {
         }
         signIn(app)
         home(app)
-        app.tabBars.buttons["Фото"].tap()
+        app.buttons["space.tab.memories"].tap()
         let first = "photo.40e216bb-ded5-4591-8c89-d281bf6c4a4b"
         let second = "photo.13396836-bfe3-4767-aa44-8dcdb6449000"
         let third = "photo.13396836-bfe3-4767-aa44-8dcdb6449001"
@@ -698,16 +721,16 @@ final class SmokeTests: XCTestCase {
             mark("zoom",cycle)
             if [1,15,30].contains(cycle) { capture(key) }
             app.buttons["photo.close"].firstMatch.tap()
-            requireState(app.tabBars.buttons["Фото"].waitForExistence(timeout:8) &&
+            requireState(app.buttons["space.tab.memories"].waitForExistence(timeout:8) &&
                          tile.isHittable && !raster.exists,app,key + "-close")
             mark("closed",cycle)
             if [1,10,15,20,30].contains(cycle) { sampleIdle() }
         }
-        app.tabBars.buttons["Главная"].tap()
+        app.buttons["space.tab.home"].tap()
         home(app)
         sampleIdle()
         mark("home",30)
-        app.tabBars.buttons["Мы"].tap()
+        app.buttons["space.tab.profile"].tap()
         tap(app,"profile.settings")
         tap(app,"settings.logout")
         let email = app.textFields["auth.email"]
@@ -721,7 +744,7 @@ final class SmokeTests: XCTestCase {
         password.typeText("12345678\n")
         requireState(element(app,"setup.name").waitForExistence(timeout:10),app,"memory-guest")
         XCTAssertFalse(element(app,first).exists)
-        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        XCTAssertFalse(app.buttons["space.tab.home"].exists)
         sampleIdle()
         mark("guest",30)
     }
@@ -767,7 +790,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(card.exists)
         capture("51-revoked")
         back(app)
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.shopping")
         XCTAssertTrue(element(app,"shopping.list.market").waitForExistence(timeout:6))
         XCTAssertFalse(element(app,list).exists)
@@ -857,7 +880,7 @@ final class SmokeTests: XCTestCase {
         tap(app,"calendar.day.2027-02-22")
         capture("51-transferred")
         XCTAssertTrue(label.label.hasPrefix("Перенесённый выходной"),label.label)
-        app.tabBars.buttons["Главная"].tap()
+        app.buttons["space.tab.home"].tap()
         home(app)
         tap(app,"home.event.0b4b12b1-e0f3-490c-ac72-739198c24a34")
         XCTAssertTrue(element(app,"event.more").waitForExistence(timeout:8))
@@ -884,7 +907,7 @@ final class SmokeTests: XCTestCase {
         tap(app, "calendar.end")
         XCTAssertTrue(app.navigationBars["В планах"].waitForExistence(timeout: 8))
         back(app)
-        XCTAssertTrue(app.tabBars.buttons["Планы"].isSelected)
+        XCTAssertTrue(app.buttons["space.tab.calendar"].isSelected)
         app.swipeDown()
         XCTAssertTrue(day.waitForExistence(timeout: 8) && day.isSelected)
         XCTAssertTrue(label.label.hasPrefix("Перенесённый выходной"))
@@ -921,7 +944,7 @@ final class SmokeTests: XCTestCase {
     @MainActor func testEmptyShopping() {
         let app = launch([])
         signIn(app); home(app)
-        app.tabBars.buttons["Коллекция"].tap()
+        app.buttons["space.tab.collection"].tap()
         tap(app,"module.shopping")
         XCTAssertTrue(app.staticTexts["Первый список"].waitForExistence(timeout:8))
         capture("51-shopping-empty")
@@ -931,7 +954,7 @@ final class SmokeTests: XCTestCase {
         let app = launch(["--offline"])
         signIn(app, offline: true)
         XCTAssertTrue(app.staticTexts["Проверьте интернет и повторите попытку."].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        XCTAssertFalse(app.buttons["space.tab.home"].exists)
         capture("offline")
     }
 }

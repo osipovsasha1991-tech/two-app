@@ -113,6 +113,7 @@ struct SpaceTabs: View {
                     .frame(maxWidth:.infinity,minHeight:52)
                     .contentShape(Rectangle())
                 }
+                .accessibilityIdentifier("space.tab." + section.rawValue)
                 .foregroundStyle(nav.selected == section ? Ink.forest : Ink.detail)
                 .accessibilityAddTraits(nav.selected == section ? .isSelected : [])
             }

@@ -311,10 +311,11 @@ private struct ChatRoom: View {
                             .disabled(working).accessibilityIdentifier("chat.older")
                     }
                     if history.rows.isEmpty { Text("Здесь можно писать друг другу и делиться планами.").padding() }
+                    let rows = history.rows
                     LazyVStack(spacing:7) {
-                        ForEach(Array(history.rows.enumerated()), id: \.element.id) { index, msg in
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, msg in
                             bubble(msg)
-                                .padding(.top,index > 0 && history.rows[index-1].mine == msg.mine ? -3 : 0)
+                                .padding(.top,index > 0 && rows[index-1].mine == msg.mine ? -3 : 0)
                                 .id(msg.id)
                                 .background(GeometryReader { proxy in
                                     Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
@@ -349,9 +350,40 @@ private struct ChatRoom: View {
         }
     }
 
+    private func stamp(_ msg: ChatMessage, light:Bool = true) -> some View {
+        HStack(spacing:4) {
+            if msg.pinned { Image(systemName:"pin.fill").accessibilityLabel("Закреплено") }
+            if msg.version > 1 && !msg.deleted { Text("Изменено") }
+            if let time = Dates.parse(msg.createdAt) {
+                if Calendar.current.isDateInToday(time) { Text(time,format:.dateTime.hour().minute()) }
+                else { Text(time,format:.dateTime.day().month().hour().minute()) }
+            }
+            if msg.mine && !msg.deleted {
+                let seen = msg.number <= (Int64(history.page?.peerSeen ?? "") ?? 0)
+                let delivered = msg.number <= (Int64(history.page?.peerDelivered ?? "") ?? 0)
+                Text(seen || delivered ? "✓✓" : "✓").fontWeight(seen ? .bold : .regular)
+                    .foregroundStyle(seen ? (light ? Ink.champagne : Ink.forest) : (light && msg.mine ? Color.white : Ink.detail)).accessibilityLabel(receipt(msg))
+            }
+        }.font(.caption2).foregroundStyle((light && msg.mine ? Color.white : Ink.detail))
+    }
+
     private func bubble(_ msg:ChatMessage) -> some View {
-        VStack(alignment:.leading,spacing:3) {
-            if msg.deleted || msg.hidden || msg.unknown {
+        let simple = !msg.deleted && !msg.hidden && !msg.unknown && !msg.text.isEmpty &&
+            msg.card == nil && msg.files.isEmpty && msg.reactions.isEmpty && msg.replyId == nil && msg.quote == nil
+        let outgoing = msg.mine && simple
+        return VStack(alignment:.leading,spacing:3) {
+            if simple {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:10) {
+                        Text(msg.text).fixedSize()
+                        stamp(msg).fixedSize()
+                    }
+                    VStack(alignment:.trailing,spacing:3) {
+                        Text(msg.text).fixedSize(horizontal:false,vertical:true)
+                        stamp(msg)
+                    }
+                }
+            } else if msg.deleted || msg.hidden || msg.unknown {
                 Text(msg.snippet).italic().font(.callout)
             } else {
                 if let quote = msg.quote {
@@ -381,23 +413,12 @@ private struct ChatRoom: View {
                     .frame(minHeight:44).disabled(archive || !msg.reactions.contains(where:\.mine))
                 }
             }
-            HStack(spacing:4) {
-                if msg.pinned { Image(systemName:"pin.fill").accessibilityLabel("Закреплено") }
-                if msg.version > 1 && !msg.deleted { Text("Изменено") }
-                if let time = Dates.parse(msg.createdAt) {
-                    if Calendar.current.isDateInToday(time) { Text(time,format:.dateTime.hour().minute()) }
-                    else { Text(time,format:.dateTime.day().month().hour().minute()) }
-                }
-                if msg.mine && !msg.deleted {
-                    let seen = msg.number <= (Int64(history.page?.peerSeen ?? "") ?? 0)
-                    let delivered = msg.number <= (Int64(history.page?.peerDelivered ?? "") ?? 0)
-                    Text(seen || delivered ? "✓✓" : "✓").fontWeight(seen ? .bold : .regular)
-                        .foregroundStyle(seen ? Ink.forest : Ink.detail).accessibilityLabel(receipt(msg))
-                }
-            }.font(.caption2).foregroundStyle(Ink.detail)
+            if !simple { stamp(msg, light:false) }
         }
         .padding(.horizontal,13).padding(.top,8).padding(.bottom,5)
-        .background(msg.mine ? Ink.wash : Ink.surface,in:UnevenRoundedRectangle(
+        .frame(minHeight:31)
+        .foregroundStyle(outgoing ? Color.white : Ink.text)
+        .background(outgoing ? Ink.forest : (msg.mine ? Ink.wash : Ink.surface),in:UnevenRoundedRectangle(
             topLeadingRadius:17,bottomLeadingRadius:msg.mine ? 17 : 4,
             bottomTrailingRadius:msg.mine ? 4 : 17,topTrailingRadius:17))
         .contextMenu { if !archive && !msg.deleted && !msg.unknown && !msg.hidden { actions(msg) } }

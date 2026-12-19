@@ -24,3 +24,42 @@ jobs:
           python3 Tools/verify-staging-archive.py "$RUNNER_TEMP/Guest.xcarchive"
       - name: Check email authentication, session and links
         run: swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests
+  layout:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+      - name: Check iPhone navigation and chat using synthetic accounts
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name|startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$device"
+          xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
+      - if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Layout.xcresult" --output-path "$RUNNER_TEMP/images"
+          mkdir -p review
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
+          for test in json.loads((folder/"manifest.json").read_text()):
+              for image in test["attachments"]:
+                  for name in ("space-home","space-profile","space-chat"):
+                      if image["suggestedHumanReadableName"].startswith(name):
+                          shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
+          PY
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: space-layout
+          path: ios/review/*.png
+          retention-days: 2
