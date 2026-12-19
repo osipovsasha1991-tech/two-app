@@ -90,6 +90,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
     service: { date: "2027-01-04", cost: 12000 },
   }]);
   const car = panel.getByRole("article");
+  await expect(car.locator("img")).toHaveCount(0);
   await expect(car).toContainText(/65\s?500,50?\s*₽/);
   await car.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
   await car.screenshot({ path: info.outputPath("vehicle.png"), scale: "css" });
@@ -167,6 +168,11 @@ test("birthday shifts focus and accepts a 30-day lead", async ({page})=>{
   await expect(dialog.getByPlaceholder("ММ")).toBeFocused();
   await page.keyboard.type("05");
   await expect(dialog.getByPlaceholder("ГГГГ")).toBeFocused();
+  await page.keyboard.type("89");
+  await dialog.getByPlaceholder("ГГГГ").blur();
+  await expect(dialog.getByPlaceholder("ГГГГ")).toHaveValue("1989");
+  await dialog.getByPlaceholder("ГГГГ").clear();
+  await expect(dialog.getByLabel("Когда напомнить").locator("option")).toHaveCount(31);
   await dialog.getByLabel("Когда напомнить").selectOption("30");
   const post=page.waitForRequest(r=>r.url().endsWith("/birthdays")&&r.method()==="POST");
   await dialog.getByRole("button",{name:/Сохранить/}).click();
@@ -175,6 +181,11 @@ test("birthday shifts focus and accepts a 30-day lead", async ({page})=>{
 
 test("model catalog, nickname, cover, documents and independent leads",async({page})=>{
   const cars=await vehicleFixture(page);
+  const pixel=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+  const automatic:string[]=[];
+  page.on("request",request=>{
+    if (request.url().includes("/api/vehicles/catalog-photo")) automatic.push(request.url());
+  });
   const files:string[]=[];
   await page.route("**/api/vehicles/files?*",route=>{
     files.push(new URL(route.request().url()).searchParams.get("kind")!);
@@ -186,11 +197,23 @@ test("model catalog, nickname, cover, documents and independent leads",async({pa
   await page.getByRole("button",{name:"Добавить автомобиль"}).click();
   const d=page.getByRole("dialog");
   await expect(d.getByLabel("Модель")).toBeDisabled();
-  await d.getByLabel("Марка").fill("Toyota");
+  await d.getByLabel("Марка").fill("Лада");
+  await expect(d.locator('#car-models option[value="Vesta"]')).toHaveCount(1);
+  await d.getByLabel("Модель").fill("Vesta");
+  await d.getByLabel("Марка").fill("Тойота");
+  await expect(d.getByLabel("Модель")).toHaveValue("");
   await expect(d.locator('#car-models option[value="Camry"]')).toHaveCount(1);
   await d.getByLabel("Модель").fill("Camry");
   await d.getByLabel("Название автомобиля").fill("Бусинка");
-  await d.locator('[name=photo]').setInputFiles({name:"test.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
+  const selectedPhoto={name:"test.png",mimeType:"image/png",buffer:pixel};
+  await expect(d.locator("img")).toHaveCount(0);
+  await expect(d.getByLabel("Добавить фото")).toBeAttached();
+  await d.locator('[name=photo]').setInputFiles(selectedPhoto);
+  await expect(d.getByRole("img",{name:"Ваше фото"})).toBeVisible();
+  await d.getByRole("button",{name:"Отменить выбор фото"}).click();
+  await expect(d.locator("img")).toHaveCount(0);
+  await expect(d.getByLabel("Добавить фото")).toBeAttached();
+  await d.locator('[name=photo]').setInputFiles(selectedPhoto);
   for (const [label,days] of [["ОСАГО","30"],["КАСКО","1"]]) {
     await d.getByRole("checkbox",{name:label,exact:true}).check();
     await d.getByLabel("Начало "+label).fill("2026-01-01");
@@ -198,12 +221,17 @@ test("model catalog, nickname, cover, documents and independent leads",async({pa
     await d.getByLabel("Когда напомнить · "+label).selectOption(days);
     await d.getByLabel("Документы "+label).setInputFiles({name:"policy.pdf",mimeType:"application/pdf",buffer:Buffer.from("test")});
   }
+  await d.getByRole("checkbox",{name:"Техобслуживание"}).check();
+  await d.getByLabel("Дата ТО").fill("2027-01-03");
+  await expect(d.locator('[name=serviceDays] option')).toHaveCount(31);
+  await d.locator('[name=serviceDays]').selectOption("0");
   await d.getByLabel("Другие документы").setInputFiles({name:"check.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
   expect(await d.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   await d.getByRole("button",{name:"Сохранить"}).click();
   await expect(d).toHaveCount(0);
-  expect(cars()[0]).toMatchObject({nickname:"Бусинка",osagoDays:30,kaskoDays:1});
+  expect(cars()[0]).toMatchObject({make:"Toyota",model:"Camry",nickname:"Бусинка",osagoDays:30,kaskoDays:1,serviceDays:0});
   expect(files).toEqual(["photo","osago","kasko","document"]);
+  expect(automatic).toEqual([]);
 });
 
 test("vehicle validation leaves make and error visible below the sticky dialog header", async ({page}) => {
@@ -290,4 +318,35 @@ test("device hint follows a saved reminder and respects dismissal", async ({page
   await hint.getByRole("button",{name:"Скрыть подсказку об уведомлениях"}).click();
   await save();
   await expect(hint).toHaveCount(0);
+});
+
+test("saved personal photo stays until explicitly removed, without any catalog requests",async({page})=>{
+  const cars=await vehicleFixture(page);
+  const photoId="e47a1d85-1504-4139-bffd-38fe5de7a4cd";
+  cars().push({
+    id:"8c2bb0f7-a8c7-4bfc-a0af-22aefb3bf895",isOwner:true,revision:1,scope:"personal",
+    make:"Toyota",model:"Camry",osago:null,kasko:null,service:null,
+    files:[{kind:"photo",id:photoId,name:"Автомобиль.webp"}],
+  });
+  const requests:string[]=[];
+  page.on("request",r=>{if(r.url().includes("/api/vehicles/catalog-photo")) requests.push(r.url());});
+  const photoUrl=new RegExp("^/api/vehicles/files[?]id="+photoId+"(?:&dpl=[^&]+)?$");
+  await page.route(url=>photoUrl.test(url.pathname+url.search),r=>r.fulfill({
+    contentType:"image/png",
+    body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64"),
+  }));
+  await page.goto("/space?tab=profile&vehicles=1");
+  const car=page.getByRole("region",{name:"Автомобиль",exact:true}).getByRole("article");
+  const sourcePattern=new RegExp("^(?:"+new URL(page.url()).origin.replaceAll(".","\\.")+")?"+photoUrl.source.slice(1));
+  await expect(car.getByRole("img")).toHaveAttribute("src",sourcePattern);
+  await expect.poll(()=>car.getByRole("img").evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await car.getByRole("button",{name:"Изменить"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Модель").fill("Corolla");
+  await expect(dialog.getByRole("img")).toHaveAttribute("src",sourcePattern);
+  await dialog.getByRole("button",{name:"Убрать",exact:true}).click();
+  await expect(dialog.locator("img")).toHaveCount(0);
+  await dialog.getByRole("button",{name:"Вернуть",exact:true}).click();
+  await expect(dialog.getByRole("img")).toBeVisible();
+  expect(requests).toEqual([]);
 });

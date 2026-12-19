@@ -4,7 +4,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
 import ReminderDays from "./reminder-days";
 import AppDialog from "@/components/app-dialog";
 import {useUpdateBlocker} from "../pwa-activity";
-import {birthdayLabel, normalizeBirthday, RELATIONS, upcomingBirthdays, type BirthdayPerson, type BirthdayRelation} from "@/lib/close-birthdays.mjs";
+import {birthdayLabel, fullBirthdayYear, normalizeBirthday, RELATIONS, upcomingBirthdays, type BirthdayPerson, type BirthdayRelation} from "@/lib/close-birthdays.mjs";
 import {russianAge} from "@/lib/calendar-core.mjs";
 import {CALENDAR_DATA_UPDATED_EVENT,notifyCalendarDataUpdated} from "@/lib/calendar-refresh.mjs";
 
@@ -42,8 +42,9 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
     const text=(name:string)=>String(form.get(name)??"").trim();
     setBusy(true);
     try {
+      const date=today();
       const input=normalizeBirthday({id:person?.id??"new",name:text("name"),relation,relativeOfId:text("side"),
-        customLabel:text("custom"),day:text("day"),month:text("month"),year:text("year")},today());
+        customLabel:text("custom"),day:text("day"),month:text("month"),year:fullBirthdayYear(text("year"),text("month"),text("day"),date)},date);
       if (relation==="child" && !input.year) throw new RangeError("Укажите год рождения ребёнка.");
       const body={...input,visibility:form.has("private")?"private":"partner",showInCalendar:form.has("calendar"),remindersEnabled:calendar && remind,reminderDays:form.has("reminderDays")?Number(text("reminderDays")):person?.reminderDays??0};
       const serialized=JSON.stringify(body);
@@ -78,18 +79,26 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
         <div className="mt-1 grid grid-cols-[1fr_1fr_1.35fr] gap-2">
           {(["day","month","year"] as const).map((part,i)=><label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]" key={part}>
             {["День","Месяц","Год"][i]}
-            <input name={part} className={field+" text-[var(--ink)]"} inputMode="numeric" pattern={i===2?"[0-9]{4}":"[0-9]{1,2}"}
+            <input name={part} className={field+" text-[var(--ink)]"} inputMode="numeric" pattern={i===2?"[0-9]{2}([0-9]{2})?":"[0-9]{1,2}"}
               onChange={event=>{
                 const input=event.currentTarget;
                 if(i===2 || !/^\d{2}$/.test(input.value) || Number(input.value)<1 || Number(input.value)>(i===0?31:12)) return;
                 const next=input.form?.elements.namedItem(i===0?"month":"year");
                 if(next instanceof HTMLInputElement){next.focus();next.select();}
               }}
+              onBlur={i===2 ? e=>{
+                const input=e.currentTarget;
+                if (!input.form || input.value.length!==2) return;
+                const f=new FormData(input.form);
+                input.value=fullBirthdayYear(input.value,String(f.get("month")),String(f.get("day")),today());
+              } : undefined}
               enterKeyHint={i===2?"done":"next"}
               placeholder={["ДД","ММ","ГГГГ"][i]} maxLength={i===2?4:2} defaultValue={person?.[part]??""} required={i!==2 || relation==="child"}/>
           </label>)}
         </div>
-        {relation!=="child" && <p className="mt-1 text-xs text-[var(--muted)]">Год можно не указывать</p>}
+        <p className="mt-1 text-xs text-[var(--muted)]">
+          {relation!=="child" && "Год можно не указывать. "}Введите 2 или 4 цифры года. Для возраста от 100 лет укажите все 4.
+        </p>
       </fieldset>
       <div className="text-sm">
         {(!person || person.isMine) && <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="private" defaultChecked={person?.visibility==="private"}/>Только мне</label>}

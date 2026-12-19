@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { catalogValue, modelName } from "@/lib/car-selection.mjs";
 import { useEffect, useState } from "react";
 import type { Vehicle, VehicleFile } from "@/lib/vehicle-core.mjs";
 import styles from "./vehicles.module.css";
@@ -9,32 +10,15 @@ const endpoint = "/api/vehicles/files";
 const source = (id: string) => endpoint + "?id=" + id;
 const titles = { photo:"Фото", osago:"ОСАГО", kasko:"КАСКО", document:"Документ" };
 
-function Preview({ url, alt }: { url:string; alt:string }) {
-  const [image,setImage] = useState<{src:string;credit:string|null} | null>(null);
+function SavedPhoto({ photo, alt }: {photo:VehicleFile; alt:string}) {
   const [missing,setMissing] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    let local = "";
-    fetch(url,{signal:controller.signal}).then(async response => {
-      if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw Error();
-      const blob = await response.blob();
-      if (controller.signal.aborted) return;
-      local = URL.createObjectURL(blob);
-      setImage({src:local,credit:response.headers.get("X-Photo-Source")});
-    }).catch(()=>{ if (!controller.signal.aborted) setMissing(true); });
-    return () => { controller.abort(); if (local) URL.revokeObjectURL(local); };
-  },[url]);
-  if (!image) return <p className={styles.note}>{missing ? "Фото недоступно. Можно выбрать своё." : "Загружаем фото…"}</p>;
-  return <figure>
-    <Image unoptimized src={image.src} alt={alt} width={600} height={340} className={styles.cover}/>
-    {image.credit && <figcaption className={styles.note}>Пример модели · <a target="_blank" rel="noreferrer" href={image.credit}>Автор и лицензия на Wikimedia Commons</a></figcaption>}
-  </figure>;
+  if (missing) return <p className={styles.note}>Не удалось загрузить фото автомобиля.</p>;
+  return <Image unoptimized src={source(photo.id)} alt={alt} onError={()=>setMissing(true)}
+    width={600} height={340} className={styles.cover}/>;
 }
 
 export function CarImage({make, model, photo}: {make:string;model:string;photo?:VehicleFile}) {
-  if (!photo && (!make || !model)) return null;
-  const url = photo ? source(photo.id) : "/api/vehicles/catalog-photo?" + new URLSearchParams({make,model});
-  return <Preview key={url} url={url} alt={make+" "+model}/>;
+  return photo ? <SavedPhoto key={photo.id} photo={photo} alt={make+" "+model}/> : null;
 }
 
 export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]}) {
@@ -49,16 +33,20 @@ export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]
   },[]);
   useEffect(()=>()=>{if(preview) URL.revokeObjectURL(preview);},[preview]);
   const makes = Object.keys(catalog);
-  const matching = (list:string[],value:string) => list.find(item=>item.toLowerCase()===value.trim().toLowerCase());
-  const brand = matching(makes,make);
+  const brand = catalogValue(makes,make,true);
   const models = brand ? catalog[brand] : [];
-  const selected = matching(models,model);
+  const selected = catalogValue(models,brand ? modelName(brand,model) : model);
   const photo = vehicle?.files?.find(f=>f.kind==="photo" && !removed.includes(f.id));
   return <>
     <div className={styles.pair}>
       <label>Марка<input required name="make" list="car-makes" autoComplete="off" maxLength={60}
         pattern=".*\S.*" aria-describedby={invalidMake ? "make-error" : undefined} aria-invalid={invalidMake} onInvalid={() => setInvalidMake(true)} aria-label="Марка"
-        value={make} onChange={e=>{setInvalidMake(false);setInvalidModel(false);setMake(e.target.value);setModel("");}} onBlur={()=>{if(brand)setMake(brand);}} placeholder="Toyota"/>
+        value={make} onChange={e=>{
+          setInvalidMake(false);
+          setInvalidModel(false);
+          setMake(e.target.value);
+          if (!brand || catalogValue(makes,e.target.value,true)!==brand) setModel("");
+        }} onBlur={()=>{if(brand)setMake(brand);}} placeholder="Toyota"/>
         {invalidMake && <span id="make-error" role="alert" className={styles.error}>Укажите марку автомобиля.</span>}</label>
       <datalist id="car-makes">{makes.map(item=><option key={item} value={item}/>)}</datalist>
       <label>Модель<input required name="model" list="car-models" autoComplete="off" maxLength={60} disabled={!make.trim()}
@@ -67,14 +55,21 @@ export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]
         {invalidModel && <span id="model-error" role="alert" className={styles.error}>Укажите модель автомобиля.</span>}</label>
       <datalist id="car-models">{models.map(item=><option key={item} value={item}/>)}</datalist>
     </div>
+    <input type="hidden" name="catalogMake" value={brand ?? ""}/>
+    <input type="hidden" name="catalogModel" value={selected ?? ""}/>
     <p className={styles.note}>Выберите из списка или введите свою марку и модель.</p>
     <label>Название автомобиля · необязательно<input name="nickname" defaultValue={vehicle?.nickname ?? ""} placeholder="Бусинка" maxLength={60}/></label>
     {preview ? <Image unoptimized width={600} height={340} className={styles.cover} src={preview} alt="Ваше фото" />
-      : <CarImage make={brand ?? ""} model={selected ?? ""} photo={photo}/>}
-    <label className={styles.pick}>{preview || photo || selected ? "Изменить фото" : "Добавить фото"}
+      : <CarImage make={make} model={model} photo={photo}/>}
+    <label className={styles.pick}>{preview || photo ? "Изменить фото" : "Добавить фото"}
       <input type="file" name="photo" accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
         onChange={e=>{const file=e.target.files?.[0]; setPreview(file ? URL.createObjectURL(file) : "");}}/>
     </label>
+    {preview && <button type="button" onClick={e=>{
+      const field=e.currentTarget.form?.elements.namedItem("photo");
+      if (field instanceof HTMLInputElement) field.value="";
+      setPreview("");
+    }}>Отменить выбор фото</button>}
   </>;
 }
 

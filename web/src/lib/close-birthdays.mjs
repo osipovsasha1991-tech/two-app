@@ -161,3 +161,11 @@ export function upcomingBirthdays(people, todayISO, leapPolicy = "feb28") {
   }
   return result.sort((a, b) => a.daysUntil - b.daysUntil || a.person.name.localeCompare(b.person.name, "ru"));
 }
+
+// Expand only short form input, never a stored date or an API year.
+export function fullBirthdayYear(year, month, day, todayISO) {
+  if (!/^\d{2}$/.test(year)) return year;
+  const current = Number(todayISO.slice(0,4));
+  const candidate = Math.floor(current / 100) * 100 + Number(year);
+  return String(iso(candidate, month, day) > todayISO ? candidate - 100 : candidate);
+}

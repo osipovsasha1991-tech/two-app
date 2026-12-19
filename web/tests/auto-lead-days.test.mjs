@@ -44,3 +44,23 @@ test("zero lead never duplicates an event and February 29 is projected before su
   const leap=buildAutomaticCalendarEvents({children:[{...person,birth_day:29,birth_month:2,reminder_days:1}]},"2027-02-01","2027-03-01");
   assert.deepEqual(leap.map(e=>e.startsAt.slice(0,10)).sort(),["2027-02-27","2027-02-28"]);
 });
+
+test("each 0–30 day lead produces one delivery per birthday, policy and service, even across New Year",()=>{
+  const policy={startDate:"2027-01-03",endDate:car.service.date,cost:null};
+  for(let lead=0;lead<=30;lead++) {
+    const vehicle={...car,osago:policy,kasko:policy,osagoDays:lead,kaskoDays:lead,serviceDays:lead};
+    const automaticEvents=[
+      ...buildVehicleEvents([vehicle],from,to),
+      ...buildAutomaticCalendarEvents({children:[{...person,reminder_days:lead}]},from,to),
+    ];
+    const due=new Date(Date.UTC(2028,0,2-lead)).toISOString().slice(0,10);
+    assert.equal(automaticEvents.length,lead===0 ? 4 : 8);
+    assert.equal(automaticEvents.filter(e=>e.startsAt.startsWith(due)).length,4);
+    const jobs=buildNotificationDeliveryCandidates({
+      automaticEvents,settings:{timeZone:"Europe/Moscow"},now:new Date(due+"T00:00:00Z"),
+    });
+    assert.equal(jobs.length,4);
+    assert.equal(new Set(jobs.map(j=>j.deliveryKey)).size,4);
+    assert.ok(jobs.every(j=>j.scheduledAt===due+"T06:00:00.000Z"));
+  }
+});

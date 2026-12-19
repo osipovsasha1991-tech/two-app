@@ -107,7 +107,7 @@ function readDraft(form: FormData, original?: Vehicle): VehicleDraft {
     ? { startDate: text(kind + "Start"), endDate: text(kind + "End"), cost: cost(kind) } : null;
   if (!text("make") || !text("model")) throw new RangeError("Заполните марку и модель.");
   return {
-    make: text("make"), model: text("model"), nickname: text("nickname") || null,
+    make: text("catalogMake") || text("make"), model: text("catalogModel") || text("model"), nickname: text("nickname") || null,
     osagoDays:days("osago"), kaskoDays:days("kasko"), serviceDays:days("service"),
     scope: original && !original.isOwner ? original.scope : form.has("shared") ? "couple" : "personal",
     osago: policy("osago"), kasko: policy("kasko"),

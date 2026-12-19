@@ -52,3 +52,5 @@ export function birthdayForYear(
 export function upcomingBirthdays(
   people: readonly BirthdayPerson[], todayISO: string, leapPolicy?: LeapPolicy,
 ): Array<BirthdayOccurrence & { daysUntil: number }>;
+
+export function fullBirthdayYear(year:string, month:string, day:string, todayISO:string):string;
