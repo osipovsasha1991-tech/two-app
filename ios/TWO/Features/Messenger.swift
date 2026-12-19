@@ -205,6 +205,7 @@ private struct ChatRoom: View {
     @Environment(\.openURL) private var openURL
     @State private var history = ChatHistory()
     @State private var cards = [CardRef:LiveCard]()
+    @FocusState private var writing: Bool
     @State private var position:String?
     @State private var jump:String?
     @State private var visible = Set<String>()
@@ -248,7 +249,7 @@ private struct ChatRoom: View {
                 transcript
                 if archive { Text("Архив бывшей пары · только чтение").font(.footnote).padding() }
                 else if store.offline { Text("Сохранённые сообщения · только чтение").font(.footnote).padding() }
-                else { composer }
+                else { composer.layoutPriority(1) }
             }
         }
         .paper().navigationTitle(history.page?.partner ?? "Чат пары")
@@ -373,10 +374,26 @@ private struct ChatRoom: View {
                                     Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
                                 })
                         }
-                    }.scrollTargetLayout().padding(.horizontal,12)
+                    }.scrollTargetLayout().padding(.horizontal,12).padding(.bottom,6)
                 }
                 .coordinateSpace(name:"transcript")
-                .scrollPosition(id:$position,anchor:.top)
+                .scrollPosition(id:$position,anchor:.bottom)
+                .onChange(of:writing) { _,focused in
+                    if focused, let last = history.rows.last {
+                        reader.scrollTo(last.id,anchor:.bottom)
+                    }
+                }
+                // Follow the keyboard animation and multi-line composer, without
+                // moving the reading position on ordinary scrolls or older-page loads.
+                .onChange(of:frame.size.height) { previous,height in
+                    guard writing, height < previous, let last = history.rows.last else { return }
+                    reader.scrollTo(last.id,anchor:.bottom)
+                }
+                .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
+                    if writing, let last = history.rows.last {
+                        reader.scrollTo(last.id,anchor:.bottom)
+                    }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await refresh() }
                 .onPreferenceChange(ChatBounds.self) { bounds in
@@ -570,6 +587,7 @@ private struct ChatRoom: View {
                 HStack(alignment:.bottom,spacing:6) {
                     ChatFileButton(draft:draft,issue:$issue) { choosing = true }
                     TextField("Сообщение",text:$model.text,axis:.vertical)
+                        .focused($writing)
                         .lineLimit(1...5).textFieldStyle(.roundedBorder).padding(.vertical,5)
                         .disabled(draft.frozen).accessibilityIdentifier("chat.text")
                     Button { send() } label: {

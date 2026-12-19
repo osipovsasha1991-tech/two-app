@@ -350,7 +350,7 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor func testSpaceLayout() {
-        let app = launch(["--rich","--chat","--light"])
+        let app = launch(["--rich","--chat","--light","--long-chat"])
         signIn(app)
         XCTAssertTrue(app.buttons["space.tab.home"].waitForExistence(timeout:15))
         capture("space-home")
@@ -364,12 +364,36 @@ final class SmokeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(item.frame.height, 44)
             end = item.frame.maxX
         }
+        tap(app,"home.background")
+        let photo = app.buttons["Утро у моря"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout:10))
+        photo.tap()
+        let apply = app.buttons["Установить фон"].firstMatch
+        XCTAssertTrue(apply.waitForExistence(timeout:5))
+        capture("space-background")
+        apply.tap()
+        XCTAssertTrue(element(app,"home.background.saved").waitForExistence(timeout:8))
         tap(app,"space.tab.profile")
         XCTAssertTrue(element(app,"profile.edit").waitForExistence(timeout:8))
         capture("space-profile")
         tap(app,"home.chat")
         XCTAssertTrue(element(app,"chat.text").waitForExistence(timeout:15))
         capture("space-chat")
+        let input = element(app,"chat.text")
+        focus(input,in:app)
+        let keyboard = app.keyboards.firstMatch
+        let latest = app.staticTexts["Идея на выходные · 85"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout:8))
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if input.isHittable && latest.isHittable && latest.frame.maxY <= input.frame.minY + 1 &&
+                input.frame.maxY <= keyboard.frame.minY + 1 { break }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+        }
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThanOrEqual(latest.frame.maxY,input.frame.minY + 1)
+        XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
+        capture("space-keyboard")
     }
 
     @MainActor func testMainScreensInLightMode() { screens("light") }

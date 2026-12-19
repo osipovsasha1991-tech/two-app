@@ -7,7 +7,7 @@ permissions:
 jobs:
   verify:
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: ios
@@ -28,7 +28,7 @@ jobs:
           swift test --filter ChatTests
   layout:
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: ios
@@ -41,6 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name|startswith("iPhone"))][0].udid')
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
           xcrun simctl boot "$device"
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
@@ -55,7 +56,7 @@ jobs:
           folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
           for test in json.loads((folder/"manifest.json").read_text()):
               for image in test["attachments"]:
-                  for name in ("space-home","space-profile","space-chat"):
+                  for name in ("space-home","space-profile","space-chat","space-keyboard","space-background"):
                       if image["suggestedHumanReadableName"].startswith(name):
                           shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
           PY

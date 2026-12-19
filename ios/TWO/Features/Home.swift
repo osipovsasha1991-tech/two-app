@@ -1,11 +1,117 @@
 import SwiftUI
 
+
+private struct DayBackgroundPicker: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let saved: () -> Void
+    let openGallery: () -> Void
+    @State private var photos = [Photo]()
+    @State private var selected: Photo?
+    @State private var cursor: String?
+    @State private var loading = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text("Выберите общее фото. Оно появится за числом дней на главной у вас обоих.")
+                        .foregroundStyle(Ink.detail)
+                    if let selected {
+                        Picture(path:selected.url).frame(height:156).clipped()
+                            .overlay(alignment:.bottomLeading) {
+                                Text("Пример фона").font(.headline).padding().foregroundStyle(.white)
+                                    .frame(maxWidth:.infinity,alignment:.leading).background(.black.opacity(0.45))
+                            }.clipShape(RoundedRectangle(cornerRadius:20))
+                    }
+                    if let error { Issue(message:error) }
+                    if !loading && photos.isEmpty && error == nil {
+                        Text("Общих фотографий пока нет").editorial(.title2)
+                        Text("В «Историях» добавьте фото с доступом для двоих. Затем вернитесь к счётчику.")
+                        Button("Открыть истории") { dismiss(); openGallery() }.buttonStyle(SoftButton())
+                    }
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:88),spacing:8)],spacing:8) {
+                        ForEach(photos) { photo in
+                            Button { selected = photo } label: {
+                                Color.clear.aspectRatio(1,contentMode:.fit)
+                                    .overlay { Picture(path:photo.thumbnailUrl ?? photo.url,resolution:360) }
+                                    .clipShape(RoundedRectangle(cornerRadius:12))
+                                    .overlay(alignment:.topTrailing) {
+                                        if selected?.id == photo.id {
+                                            Image(systemName:"checkmark.circle.fill").font(.title2)
+                                                .foregroundStyle(.white,Ink.forest).padding(5)
+                                        }
+                                    }
+                            }.accessibilityLabel(photo.caption.isEmpty ? "Общая фотография" : photo.caption)
+                        }
+                    }
+                    if loading { ProgressView() }
+                    else if cursor != nil || (error != nil && photos.isEmpty) {
+                        Button(error == nil ? "Показать ещё" : "Повторить") { Task { await load() } }
+                            .minimumTapTarget()
+                    }
+                }.padding(Ink.gutter).disabled(saving)
+            }
+            .navigationTitle("Фон счётчика дней").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() }.disabled(saving) }
+            }
+            .safeAreaInset(edge:.bottom) {
+                if let selected {
+                    Button(saving ? "Сохраняем…" : "Установить фон") {
+                        Task { await save(selected) }
+                    }.buttonStyle(ForestButton()).padding().background(Ink.paper).disabled(saving || loading)
+                }
+            }
+            .interactiveDismissDisabled(saving)
+            .task { if photos.isEmpty { await load() } }
+        }
+    }
+
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            var params = ["scope":"shared"]
+            params["cursor"] = cursor
+            let page:PhotoPage = try await store.repository.get(.photos,query:params)
+            try Task.checkCancellation()
+            var seen = Set(photos.map(\.id))
+            photos += page.photos.filter { Permission.mayCover($0,membership:store.membership) && seen.insert($0.id).inserted }
+            cursor = page.nextCursor
+        } catch is CancellationError {} catch {
+            self.error = Failure.message(error)
+            await store.handle(error)
+        }
+    }
+
+    private func save(_ photo: Photo) async {
+        guard !saving, Permission.mayCover(photo,membership:store.membership) else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await store.change(.mine,.patch,["action":"set_cover","photoId":.s(photo.id)])
+            saved()
+            dismiss()
+        } catch {
+            self.error = Failure.message(error)
+            await store.handle(error)
+        }
+    }
+}
+
 struct Home: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
     @Environment(\.colorScheme) private var appearance
     @State private var day = Dates.day(Date())
     @State private var adding = false
+    @State private var choosingBackground = false
+    @State private var backgroundSaved = false
     @State private var datesExpanded = false
     @State private var milestone: Milestone?
 
@@ -31,14 +137,12 @@ struct Home: View {
                         Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                     }
                     TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
-                    TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
-                        if !store.offline { ShoppingLists(home:true) }
-                    NotificationDevice(banner:true)
-                    if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
-                        NavigationLink(value: Destination.gallery("")) {
-                            Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
-                        }.buttonStyle(SoftButton())
+                    if backgroundSaved {
+                        Text("Фон счётчика обновлён").font(.footnote).accessibilityIdentifier("home.background.saved")
                     }
+                    TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
+                    if !store.offline { ShoppingLists(home:true) }
+                    NotificationDevice(banner:true)
                     extras(result.value)
                     #if TWO_LIVE_BETA
                     NavigationLink { WebWorkspace() } label: {
@@ -58,6 +162,14 @@ struct Home: View {
             ToolbarItem(placement: .principal) {
                 Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.forest)
                     .accessibilityAddTraits(.isHeader)
+            }
+            ToolbarItem(placement:.topBarLeading) {
+                Menu {
+                    Button("Событие", systemImage:"calendar.badge.plus") { nav.go(SpaceRoute(tab:.calendar,newEvent:true)) }
+                    Button("План", systemImage:"checklist") { adding = true }
+                } label: {
+                    Image(systemName:"plus").frame(width:44,height:44).background(Ink.surface,in:Circle())
+                }.accessibilityLabel("Добавить событие или план").disabled(store.offline)
             }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
@@ -83,6 +195,17 @@ struct Home: View {
             } catch { await store.handle(error) }
         }
         .sheet(isPresented: $adding) { EntryEditor(module: .plan, entry: nil) }
+        .sheet(isPresented:$choosingBackground) {
+            DayBackgroundPicker {
+                backgroundSaved = true
+            } openGallery: {
+                nav.go(SpaceRoute(tab:.memories))
+            }
+        }
+        .task(id:backgroundSaved) {
+            guard backgroundSaved else { return }
+            do { try await Task.sleep(for:.seconds(3)); backgroundSaved = false } catch {}
+        }
     }
 
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 62
@@ -129,59 +252,62 @@ struct Home: View {
             }.clipShape(RoundedRectangle(cornerRadius: 28))
         }.buttonStyle(.plain).disabled(!expandable)
         .accessibilityIdentifier("home.days")
+        .overlay(alignment:.topTrailing) {
+            if store.membership.owner && !store.offline {
+                Button { choosingBackground = true } label: {
+                    Image(systemName:"photo").foregroundStyle(.white)
+                        .frame(width:44,height:44).background(.black.opacity(0.23),in:Circle())
+                }.padding(8).accessibilityLabel("Фон счётчика дней").accessibilityIdentifier("home.background")
+            }
+        }
     }
 
     static func days(_ n: Int) -> String { CivilDay.noun(n) }
 
-    private func quickActions(showEvent: Bool) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96))], spacing: 12) {
-            if showEvent { quick("Событие", "calendar.badge.plus") { nav.go(SpaceRoute(tab: .calendar, newEvent: true)) } }
-            quick("План", "checklist") { adding = true }
-            quick("Истории", "photo.stack") { nav.go(SpaceRoute(tab: .memories)) }
-        }
-    }
-
-    private func quick(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 10) {
-                Image(systemName: symbol).font(.title3).frame(width: 40, height: 40).background(Ink.wash, in: Circle())
-                Text(title).font(.subheadline)
-            }.padding(.vertical, 16).frame(maxWidth: .infinity)
-                .background(Ink.surface, in: RoundedRectangle(cornerRadius: 18))
-        }
-    }
-
     @ViewBuilder private func agenda(_ data: Summary,now:Date) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-
-            if let events = data.nextEvents, !events.isEmpty {
-                ForEach(Array(events.prefix(1).enumerated()), id: \.offset) { _, event in
-                    Button {
-                        nav.go(event.calendarRoute)
-                    } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
-                }
-            } else if data.nextEvents != nil {
-                HStack {
-                    Text("Планов пока нет")
-                    Spacer()
-                    Button("Добавить") { nav.go(SpaceRoute(tab: .calendar, newEvent: true)) }.minimumTapTarget()
-                }
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("Ближайшее").editorial(.title2)
+                Spacer()
+                Button("Календарь") { nav.go(SpaceRoute(tab:.calendar)) }.minimumTapTarget()
             }
-            quickActions(showEvent: data.nextEvents?.isEmpty != true)
-            if let trip = data.nextTrip, let id = trip.tripId {
+            if let event = data.nextEvents?.first {
+                Button { nav.go(event.calendarRoute) } label: {
+                    Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
+            } else if data.nextEvents != nil {
+                Button("Добавить событие",systemImage:"calendar.badge.plus") {
+                    nav.go(SpaceRoute(tab:.calendar,newEvent:true))
+                }.buttonStyle(SoftButton()).disabled(store.offline)
+            }
+        }
+        if let trip = data.nextTrip, let id = trip.tripId {
+            VStack(alignment:.leading,spacing:10) {
+                Text("Поездка").editorial(.title2)
                 let when = trip.daysUntil.map { $0 == 0 ? "Сегодня" : "Через \($0) \(Self.days($0))" } ?? ""
                 NavigationLink(value: Destination.trip(id)) {
-                    Row(icon: "airplane", title: trip.title, detail: [Dates.label(String(trip.startsAt.prefix(10))),when].filter{!$0.isEmpty}.joined(separator:" · "))
+                    Row(icon: "airplane", title: trip.title, detail: [Dates.label(String(trip.startsAt.prefix(10))),when].filter{!$0.isEmpty}.joined(separator:" · ")).card()
                 }
             }
-            ForEach(data.nextTasks ?? []) { task in
-                Button { nav.go(SpaceRoute(tab:.collection,destination:.lookup(task.id),entryID:task.id)) } label: {
-                    Row(icon: task.priority?.text == "high" ? "exclamationmark.circle" : "checklist", title: task.title, detail: Dates.label(task.dueDate))
+        }
+        if let tasks = data.nextTasks, !tasks.isEmpty {
+            VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Text("Дела").editorial(.title2)
+                    Spacer()
+                    NavigationLink("Все дела",value:Destination.module(.task)).minimumTapTarget()
                 }
+                VStack(spacing:12) {
+                    ForEach(tasks.prefix(3)) { task in
+                        if task.id != tasks.first?.id { Divider() }
+                        Button { nav.go(SpaceRoute(tab:.collection,destination:.lookup(task.id),entryID:task.id)) } label: {
+                            Row(icon:task.priority?.text == "high" ? "exclamationmark.circle" : "checklist",title:task.title,detail:Dates.label(task.dueDate))
+                        }.buttonStyle(.plain)
+                    }
+                }.card()
             }
-            NavigationLink(value: Destination.module(.plan)) { Label("Все планы", systemImage: "arrow.right").frame(minHeight: 44) }
-        }.card()
+        }
+        NavigationLink(value:Destination.module(.plan)) { Label("Все планы",systemImage:"arrow.right").minimumTapTarget() }
     }
 
     @ViewBuilder private func extras(_ data: Summary) -> some View {

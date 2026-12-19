@@ -594,7 +594,7 @@ struct PhotoViewer: View {
                                 }
                             }
                             if Permission.mayCover(photo, membership: store.membership) {
-                                Button("Обложка пары") {
+                                Button("Сделать фоном счётчика дней у обоих") {
                                     Task { await apply { try await store.change(.mine, .patch, ["action":"set_cover","photoId":.s(photo.id)]) } }
                                 }
                             }
