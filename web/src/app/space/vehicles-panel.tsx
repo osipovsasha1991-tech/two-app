@@ -192,7 +192,7 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
     <form className={styles.form} onSubmit={submit} onInvalidCapture={event => {
       // The first two fields have inline, translated errors. Don't let another
       // invalid field steal focus while either of them is still incomplete.
-      const first = event.currentTarget.querySelector<HTMLInputElement>('input[name="make"]:invalid, input[name="model"]:invalid');
+      const first = event.currentTarget.querySelector<HTMLElement>('[name="make"]:invalid, [name="model"]:invalid');
       if (!first) return;
       event.preventDefault();
       if (event.target === first) first.focus();

@@ -69,8 +69,14 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   const dialog = page.getByRole("dialog");
   const submit = (name = "Сохранить") => closeDialogAndWaitForHistory(page,
     () => dialog.getByRole("button", { name, exact: true }).click());
-  await dialog.getByLabel("Марка").fill("Toyota");
-  await dialog.getByLabel("Модель").fill("Camry");
+  await dialog.getByLabel("Марка").selectOption({label:"Ввести вручную"});
+  await dialog.getByLabel("Введите марку").fill("Тойота");
+  await dialog.getByLabel("Модель").selectOption({label:"Ввести вручную"});
+  await dialog.getByLabel("Введите модель").fill("Своя модель");
+  await dialog.getByLabel("Марка").selectOption("Honda");
+  await expect(dialog.getByLabel("Модель")).toHaveValue("");
+  await dialog.getByLabel("Марка").selectOption("Toyota");
+  await dialog.getByLabel("Модель").selectOption("Camry");
   await expect(dialog.getByRole("checkbox", { name: "Показывать партнёру" })).not.toBeChecked();
   for (const [label, end, cost] of [["ОСАГО", "2026-12-23", "8500,50"], ["КАСКО", "2026-12-28", "45000"]]) {
     await dialog.getByRole("checkbox", { name: label, exact: true }).check();
@@ -197,13 +203,13 @@ test("model catalog, nickname, cover, documents and independent leads",async({pa
   await page.getByRole("button",{name:"Добавить автомобиль"}).click();
   const d=page.getByRole("dialog");
   await expect(d.getByLabel("Модель")).toBeDisabled();
-  await d.getByLabel("Марка").fill("Лада");
-  await expect(d.locator('#car-models option[value="Vesta"]')).toHaveCount(1);
-  await d.getByLabel("Модель").fill("Vesta");
-  await d.getByLabel("Марка").fill("Тойота");
+  await d.getByRole("combobox",{name:"Марка"}).selectOption("Lada (ВАЗ)");
+  await expect(d.locator('select[name=model] option[value="Vesta"]')).toHaveCount(1);
+  await d.getByLabel("Модель").selectOption("Vesta");
+  await d.getByLabel("Марка").selectOption("Toyota");
   await expect(d.getByLabel("Модель")).toHaveValue("");
-  await expect(d.locator('#car-models option[value="Camry"]')).toHaveCount(1);
-  await d.getByLabel("Модель").fill("Camry");
+  await expect(d.locator('select[name=model] option[value="Camry"]')).toHaveCount(1);
+  await d.getByLabel("Модель").selectOption("Camry");
   await d.getByLabel("Название автомобиля").fill("Бусинка");
   const selectedPhoto={name:"test.png",mimeType:"image/png",buffer:pixel};
   await expect(d.locator("img")).toHaveCount(0);
@@ -248,7 +254,7 @@ test("vehicle validation leaves make and error visible below the sticky dialog h
   await expect(dialog.getByLabel("Марка")).toBeFocused();
   await expect.poll(()=>dialog.evaluate(el=>{
     const header = el.firstElementChild!.getBoundingClientRect();
-    const label = el.querySelector('input[name="make"]')!.closest("label")!.getBoundingClientRect();
+    const label = el.querySelector('select[name="make"]')!.closest("label")!.getBoundingClientRect();
     return label.top >= header.bottom - 1 && label.bottom < el.getBoundingClientRect().bottom;
   })).toBe(true);
 });
@@ -342,7 +348,7 @@ test("saved personal photo stays until explicitly removed, without any catalog r
   await expect.poll(()=>car.getByRole("img").evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
   await car.getByRole("button",{name:"Изменить"}).click();
   const dialog=page.getByRole("dialog");
-  await dialog.getByLabel("Модель").fill("Corolla");
+  await dialog.getByLabel("Модель").selectOption("Corolla");
   await expect(dialog.getByRole("img")).toHaveAttribute("src",sourcePattern);
   await dialog.getByRole("button",{name:"Убрать",exact:true}).click();
   await expect(dialog.locator("img")).toHaveCount(0);

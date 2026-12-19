@@ -21,10 +21,56 @@ export function CarImage({make, model, photo}: {make:string;model:string;photo?:
   return photo ? <SavedPhoto key={photo.id} photo={photo} alt={make+" "+model}/> : null;
 }
 
+function CatalogField({name, label, options, value, match, disabled, onChange}: {
+  name: "make" | "model";
+  label: string;
+  options: string[];
+  value: string;
+  match?: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [manual, setManual] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const custom = manual || (!!value && !match);
+  const errorId = name + "-error";
+  const validation = {
+    required: true, name, disabled,
+    "aria-invalid": invalid,
+    "aria-describedby": invalid ? errorId : undefined,
+    onInvalid: () => setInvalid(true),
+  };
+  return <div className={styles.catalog}>
+    <label>{label}
+      <select {...(!custom ? validation : {})} disabled={disabled} aria-label={label}
+        value={custom ? "__other" : match ?? ""}
+        onChange={event => {
+          const next = event.target.value;
+          setInvalid(false);
+          setManual(next === "__other");
+          onChange(next === "__other" ? "" : next);
+        }}>
+        <option value="" disabled>{disabled ? "Сначала марка" : name === "make" ? "Выберите марку" : "Выберите модель"}</option>
+        <option value="__other">Ввести вручную</option>
+        {options.map(item => <option key={item} value={item}>{item}</option>)}
+      </select>
+    </label>
+    {custom && <label>Введите {name === "make" ? "марку" : "модель"}
+      <input {...validation} autoComplete="off" maxLength={60} pattern=".*\S.*"
+        value={value} onChange={event => {
+          setManual(true);
+          setInvalid(false);
+          onChange(event.target.value);
+        }}/>
+    </label>}
+    {invalid && <span id={errorId} role="alert" className={styles.error}>
+      {name === "make" ? "Укажите марку автомобиля." : "Укажите модель автомобиля."}
+    </span>}
+  </div>;
+}
+
 export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]}) {
   const [catalog,setCatalog] = useState<Record<string,string[]>>({});
-  const [invalidMake, setInvalidMake] = useState(false);
-  const [invalidModel, setInvalidModel] = useState(false);
   const [make,setMake] = useState(vehicle?.make ?? "");
   const [model,setModel] = useState(vehicle?.model ?? "");
   const [preview,setPreview] = useState("");
@@ -39,21 +85,13 @@ export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]
   const photo = vehicle?.files?.find(f=>f.kind==="photo" && !removed.includes(f.id));
   return <>
     <div className={styles.pair}>
-      <label>Марка<input required name="make" list="car-makes" autoComplete="off" maxLength={60}
-        pattern=".*\S.*" aria-describedby={invalidMake ? "make-error" : undefined} aria-invalid={invalidMake} onInvalid={() => setInvalidMake(true)} aria-label="Марка"
-        value={make} onChange={e=>{
-          setInvalidMake(false);
-          setInvalidModel(false);
-          setMake(e.target.value);
-          if (!brand || catalogValue(makes,e.target.value,true)!==brand) setModel("");
-        }} onBlur={()=>{if(brand)setMake(brand);}} placeholder="Toyota"/>
-        {invalidMake && <span id="make-error" role="alert" className={styles.error}>Укажите марку автомобиля.</span>}</label>
-      <datalist id="car-makes">{makes.map(item=><option key={item} value={item}/>)}</datalist>
-      <label>Модель<input required name="model" list="car-models" autoComplete="off" maxLength={60} disabled={!make.trim()}
-        pattern=".*\S.*" aria-describedby={invalidModel ? "model-error" : undefined} aria-invalid={invalidModel} onInvalid={() => setInvalidModel(true)} aria-label="Модель"
-        value={model} onChange={e=>{setInvalidModel(false);setModel(e.target.value);}} onBlur={()=>{if(selected)setModel(selected);}} placeholder="Camry"/>
-        {invalidModel && <span id="model-error" role="alert" className={styles.error}>Укажите модель автомобиля.</span>}</label>
-      <datalist id="car-models">{models.map(item=><option key={item} value={item}/>)}</datalist>
+      <CatalogField name="make" label="Марка" options={makes} value={make} match={brand}
+        disabled={false} onChange={next => {
+          setMake(next);
+          if (!brand || catalogValue(makes,next,true) !== brand) setModel("");
+        }}/>
+      <CatalogField key={brand ?? "unknown"} name="model" label="Модель" options={models}
+        value={model} match={selected} disabled={!make.trim()} onChange={setModel}/>
     </div>
     <input type="hidden" name="catalogMake" value={brand ?? ""}/>
     <input type="hidden" name="catalogModel" value={selected ?? ""}/>
