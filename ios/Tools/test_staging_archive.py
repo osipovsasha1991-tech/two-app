@@ -62,6 +62,12 @@ class StagingArchive(unittest.TestCase):
     def test_unsigned_device_archive(self):
         self.check_cli()
 
+    def test_store_name_requires_both_targets(self):
+        write_info(self.app, TWOServiceHost="only-two.ru", CFBundleDisplayName="TWO")
+        self.check_cli("CFBundleDisplayName")
+        write_info(self.widget, CFBundleDisplayName="TWO")
+        self.check_cli()
+
     def test_wrong_archive_path(self):
         write_info(self.archive, ApplicationProperties={"ApplicationPath": "Applications/Other.app"})
         self.check_cli("ApplicationPath")

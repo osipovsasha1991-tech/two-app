@@ -89,8 +89,6 @@ def check_bundle(bundle, bundle_id):
         raise ValueError(f"{bundle.name}: expected CFBundleIdentifier {bundle_id}")
     if info.get("CFBundleExecutable") != bundle.stem:
         raise ValueError(f"{bundle.name}: expected CFBundleExecutable {bundle.stem}")
-    if info.get("CFBundleDisplayName") != "TWO Stage":
-        raise ValueError(f"{bundle.name}: expected CFBundleDisplayName TWO Stage")
     if info.get("MinimumOSVersion") not in ("17.0", "17.0.0"):
         raise ValueError(f"{bundle.name}: expected MinimumOSVersion 17.0")
     for marker in ("embedded.mobileprovision", "_CodeSignature"):
@@ -110,10 +108,10 @@ def verify(archive):
     app = archive / "Products" / "Applications" / "TWO.app"
     info = check_bundle(app, APP_ID)
     widget = check_bundle(app / "PlugIns" / "TwoWidgets.appex", APP_ID + ".widgets")
-    if info.get("TWOServiceHost") == "only-two.ru" and any(
-        item.get("CFBundleDisplayName") != "TWO" for item in (info, widget)
-    ):
-        raise ValueError("Unexpected public app or widget name")
+    expected_name = "TWO" if info.get("TWOServiceHost") == "only-two.ru" else "TWO Stage"
+    for item in (info, widget):
+        if item.get("CFBundleDisplayName") != expected_name:
+            raise ValueError(f"Expected CFBundleDisplayName {expected_name}")
     for key in ("CFBundleShortVersionString", "CFBundleVersion"):
         value = info.get(key)
         if not isinstance(value, str) or not value.strip() or value != widget.get(key):

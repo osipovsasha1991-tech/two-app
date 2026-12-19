@@ -21,6 +21,8 @@ jobs:
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-TestFlight -configuration TestFlight \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Guest.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
+          test "$(plutil -extract TWOServiceHost raw "$RUNNER_TEMP/Guest.xcarchive/Products/Applications/TWO.app/Info.plist")" = only-two.ru
+          python3 Tools/test_staging_archive.py
           python3 Tools/verify-staging-archive.py "$RUNNER_TEMP/Guest.xcarchive"
       - name: Check email authentication, session and links
         run: |
