@@ -289,7 +289,11 @@ function VehicleList({ hasCouple, focusId }: Props) {
 
 export default function VehiclesPanel({ hasCouple, initialOpen = false, focusId }: Props) {
   const [open, setOpen] = useState(initialOpen);
-  return <section id="vehicles" className={styles.panel} aria-label="Автомобиль">
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (initialOpen) panel.current?.scrollIntoView({ block: "start" });
+  }, [initialOpen]);
+  return <section ref={panel} id="vehicles" className={styles.panel} aria-label="Автомобиль">
     <h3>
       <button type="button" className={styles.heading} aria-expanded={open} aria-label="Автомобиль"
         aria-controls="vehicle-list" onClick={() => setOpen(!open)}>

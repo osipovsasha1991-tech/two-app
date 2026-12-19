@@ -504,7 +504,8 @@ export default function Home() {
       const vehicle = tab === "profile" && params.get("vehicles") === "1";
       if (vehicle) setProfileSection("basic");
       setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
-      setVehicleTarget(vehicle ? params.get("car") : null);
+      // Empty string opens the vehicle list without targeting a particular car.
+      setVehicleTarget(vehicle ? (params.get("car") ?? "") : null);
       setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
     syncTab();
@@ -778,7 +779,7 @@ export default function Home() {
 
               {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
                 <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
-                  hasCouple={Boolean(couple)} initialOpen={Boolean(vehicleTarget)} focusId={vehicleTarget} />
+                  hasCouple={Boolean(couple)} initialOpen={vehicleTarget !== null} focusId={vehicleTarget || null} />
                 <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
                   <p className="eyebrow">ОСНОВНОЕ</p>
                   {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
@@ -802,7 +803,7 @@ export default function Home() {
               {profileSection === "we" && <div id="profile-panel-we" role="tabpanel" aria-labelledby="profile-tab-we" className="mt-5 grid gap-5">
                 {couple && <>
                   <div className="member-profile-grid" aria-label="Участники пары">{members.map((member) => <article className="member-profile" key={member.user_id}>{member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}<h2>{member.display_name || "Участник TWO"}</h2><p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p></article>)}</div>
-                  <div className="couple-names"><h2>{coupleNames || couple.name}</h2><p>{couple.name}</p></div>
+                  <div className="couple-names"><h2>{coupleNames || couple.name}</h2>{coupleNames && coupleNames !== couple.name && <p>{couple.name}</p>}</div>
                   <form onSubmit={handleCoupleNameChange} className="grid gap-2 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><label className="grid gap-1 text-sm">Название пространства<input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><button data-button-variant="primary" disabled={savingCoupleName} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем…" : "Сохранить название"}</button>{coupleNameMessage && <p role="status" className="text-sm text-[var(--forest)]">{coupleNameMessage}</p>}</form>
                   <div className="couple-counter"><p className="eyebrow light">{homeSummary?.daysFromRelationshipStart ? "ВАШЕ ВРЕМЯ ВМЕСТЕ" : "КАЖДЫЙ ДЕНЬ — ВАШ"}</p><div className="couple-number">{russianDayCount(homeSummary?.daysFromRelationshipStart ? homeSummary.daysTogether ?? -1 : homeSummary?.daysInTwo ?? -1)}</div><h3>{homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h3><p>{homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p></div>
                   {homeSummary?.daysFromRelationshipStart && <div className="couple-counter"><p className="eyebrow light">ВРЕМЯ В TWO</p><div className="couple-number">{russianDayCount(homeSummary.daysInTwo ?? -1)}</div><h3>своё пространство</h3><p>Создано {coupleCreatedDate}</p></div>}

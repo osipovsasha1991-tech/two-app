@@ -48,6 +48,15 @@ async function vehicleFixture(page: Page) {
   return () => vehicles;
 }
 
+test("the app link opens the vehicle list without a selected car", async ({ page }) => {
+  await vehicleFixture(page);
+  await page.goto("/space?tab=profile&vehicles=1");
+  const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
+  await expect(panel.getByRole("button", { name: "Автомобиль", exact: true })).toBeInViewport();
+  await expect(panel.getByRole("button", { name: "Добавить автомобиль" })).toBeVisible();
+  await expect(panel.getByText("Автомобиль больше недоступен.")).toHaveCount(0);
+});
+
 test("vehicle deadlines open from upcoming events without arrows and follow edits and deletion", async ({ page }, info) => {
   if (info.project.name === "webkit-compact-mobile") await page.setViewportSize({ width: 320, height: 720 });
   const vehicles = await vehicleFixture(page);
