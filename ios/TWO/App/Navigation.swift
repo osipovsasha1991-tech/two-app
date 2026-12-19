@@ -60,11 +60,16 @@ struct SpaceTabs: View {
                     get: { nav.paths[section] ?? [] }, set: { nav.paths[section] = $0 }
                 )) {
                     root(section)
+                        .safeAreaInset(edge:.bottom, spacing:0) {
+                            if nav.selected == section && (nav.paths[section] ?? []).isEmpty {
+                                spaceBar
+                            }
+                        }
                         .navigationDestination(for: Destination.self) { target in destination(target) }
                         .toolbarBackground(Ink.paper, for: .navigationBar)
                 }
                 .tabItem { Label(section.title, systemImage: section.symbol) }
-                .tag(section).toolbarBackground(Ink.surface, for: .tabBar).toolbarBackground(.visible, for: .tabBar)
+                .tag(section).toolbar(.hidden, for: .tabBar)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -90,6 +95,32 @@ struct SpaceTabs: View {
             nav.paths = saved.paths
             nav.selected = saved.tab
         }
+    }
+
+    private var spaceBar: some View {
+        HStack(spacing:0) {
+            ForEach(SectionID.allCases, id: \.self) { section in
+                if section == .profile, let api = store.chat {
+                    ChatEntry(api:api)
+                }
+                Button {
+                    nav.selected = section
+                } label: {
+                    VStack(spacing:4) {
+                        Image(systemName:section.symbol).font(.system(size:20)).frame(height:23)
+                        Text(section.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth:.infinity,minHeight:52)
+                    .contentShape(Rectangle())
+                }
+                .foregroundStyle(nav.selected == section ? Ink.forest : Ink.detail)
+                .accessibilityAddTraits(nav.selected == section ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical,4)
+        .background(Ink.surface)
+        .overlay(alignment:.top) { Divider() }
     }
 
     @ViewBuilder private func root(_ section: SectionID) -> some View {

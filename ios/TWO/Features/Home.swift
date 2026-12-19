@@ -59,9 +59,6 @@ struct Home: View {
                 Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.forest)
                     .accessibilityAddTraits(.isHeader)
             }
-            ToolbarItem(placement: .topBarLeading) {
-                if let api = store.chat { ChatEntry(api:api) }
-            }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
                     Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)
@@ -235,7 +232,8 @@ import WebKit
 
 // The optional full site shares only the current authenticated session. Keep
 // its website data in memory and discard it when the screen closes.
-@MainActor private struct WebWorkspace: View {
+@MainActor struct WebWorkspace: View {
+    var vehicles = false
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var browser: WKWebView?
@@ -251,7 +249,7 @@ import WebKit
                     retry += 1
                 }
             } else if let browser {
-                WorkspacePage(browser:browser, failed:$failed) {
+                WorkspacePage(browser:browser, vehicles:vehicles, failed:$failed) {
                     dismiss()
                     Task { await store.restore() }
                 }
@@ -263,7 +261,7 @@ import WebKit
             do {
                 guard store.access == .ready, store.environment == .production,
                       let credentials = try await store.client.session(),
-                      let url = URL(string:"https://only-two.ru/space"),
+                      let url = URL(string:vehicles ? "https://only-two.ru/space?tab=profile&vehicles=1" : "https://only-two.ru/space"),
                       let cookie = HTTPCookie.cookies(withResponseHeaderFields:[
                         "Set-Cookie":"two_session=\(credentials.value); Path=/; Secure; HttpOnly; SameSite=Lax"
                       ],for:url).first, cookie.isHTTPOnly, cookie.isSecure, cookie.domain == url.host else {
@@ -287,13 +285,14 @@ import WebKit
 
 private struct WorkspacePage: UIViewRepresentable {
     let browser: WKWebView
+    let vehicles: Bool
     @Binding var failed: Bool
     var exit: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context:Context) -> WKWebView {
         browser.navigationDelegate = context.coordinator
         browser.allowsBackForwardNavigationGestures = true
-        browser.load(URLRequest(url:URL(string:"https://only-two.ru/space")!))
+        browser.load(URLRequest(url:URL(string:vehicles ? "https://only-two.ru/space?tab=profile&vehicles=1" : "https://only-two.ru/space")!))
         return browser
     }
     func updateUIView(_ uiView:WKWebView,context:Context) {}

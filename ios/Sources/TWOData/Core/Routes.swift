@@ -36,19 +36,19 @@ enum SectionID: String, CaseIterable, Codable, Hashable {
     var title: String {
         switch self {
         case .home: return "Главная"
-        case .calendar: return "Планы"
-        case .memories: return "Фото"
+        case .calendar: return "Календарь"
+        case .memories: return "Истории"
         case .collection: return "Коллекция"
-        case .profile: return "Мы"
+        case .profile: return "Профиль"
         }
     }
     var symbol: String {
         switch self {
         case .home: return "house"
         case .calendar: return "calendar"
-        case .memories: return "photo.stack"
-        case .collection: return "square.grid.2x2"
-        case .profile: return "person.2"
+        case .memories: return "heart"
+        case .collection: return "diamond"
+        case .profile: return "infinity"
         }
     }
 }

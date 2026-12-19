@@ -55,6 +55,12 @@ struct People: View {
                     Divider()
                     link(.wishes, "gift", "Желания и сюрпризы").accessibilityIdentifier("profile.wishes")
                     Divider()
+                    #if TWO_LIVE_BETA
+                    NavigationLink { WebWorkspace(vehicles:true) } label: {
+                        Row(icon:"car",title:"Автомобили",detail:"Документы, страховка и обслуживание")
+                    }.disabled(store.offline)
+                    Divider()
+                    #endif
                     link(.dates, "calendar.badge.clock", "Памятные даты").accessibilityIdentifier("profile.dates")
                     Divider()
                     link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
@@ -183,23 +189,27 @@ struct PairScreen: View {
                 Row(icon: "person", title: member.display_name ?? "Профиль", detail: member.role == "owner" ? "Владелец" : "Участник")
             }
             }.card()
-            if store.membership.owner {
-                Kicker("Оформление")
+            if store.membership.couple != nil {
                 VStack(alignment: .leading, spacing: 12) {
-                FieldLabel(title: "Название пары") {
-                    TextField("Название пары", text: $name).accessibilityIdentifier("pair.name")
+                FieldLabel(title: "Название пространства") {
+                    TextField("Название пространства", text: $name).accessibilityIdentifier("pair.name")
                 }
                 Button("Сохранить название") {
                     Task { await store.perform {
                         try await store.change(.mine,.patch,["name":.s(name)])
                         await store.restore()
                     } }
-                }.buttonStyle(SoftButton()).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.offline || store.busy)
-                NavigationLink(value: Destination.gallery("")) {
+                }.buttonStyle(SoftButton()).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 60 || store.offline || store.busy)
+                if name.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 60 {
+                    Text("Сократите название до 60 символов.").font(.footnote)
+                }
+                if store.membership.owner {
+                    NavigationLink(value: Destination.gallery("")) {
                     Row(icon: "photo", title: "Общая фотография", detail: "Откройте общий снимок и выберите «Обложка пары» в меню.")
                 }
+                }
                 }.multilineTextAlignment(.leading).card()
-                if solo {
+                if store.membership.owner && solo {
                     Kicker("Приглашение")
                     Loaded(fetch: { try await store.invitationStatus() }) { active in
                         VStack(alignment: .leading, spacing: 14) {

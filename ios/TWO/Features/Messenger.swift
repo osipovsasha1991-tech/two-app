@@ -9,8 +9,11 @@ struct ChatEntry: View {
     @State private var count:Int?
     var body: some View {
         NavigationLink(value:Destination.chats(nil,nil)) {
-            Image(systemName:"bubble.left.and.bubble.right").foregroundStyle(Ink.forest)
-                .minimumTapTarget().background(Ink.surface,in:Circle())
+            VStack(spacing:4) {
+                Image(systemName:"text.bubble").font(.system(size:20)).frame(height:23)
+                Text("Чаты").font(.caption2).lineLimit(1)
+            }.foregroundStyle(Ink.detail)
+                .frame(maxWidth:.infinity,minHeight:52).contentShape(Rectangle())
                 .overlay(alignment:.topTrailing) {
                     if let count, count > 0 {
                         Text(count > 99 ? "99+" : String(count)).font(.caption2.bold()).padding(4)
@@ -308,9 +311,11 @@ private struct ChatRoom: View {
                             .disabled(working).accessibilityIdentifier("chat.older")
                     }
                     if history.rows.isEmpty { Text("Здесь можно писать друг другу и делиться планами.").padding() }
-                    LazyVStack(spacing:10) {
-                        ForEach(history.rows) { msg in
-                            bubble(msg).id(msg.id)
+                    LazyVStack(spacing:7) {
+                        ForEach(Array(history.rows.enumerated()), id: \.element.id) { index, msg in
+                            bubble(msg)
+                                .padding(.top,index > 0 && history.rows[index-1].mine == msg.mine ? -3 : 0)
+                                .id(msg.id)
                                 .background(GeometryReader { proxy in
                                     Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
                                 })
@@ -345,7 +350,7 @@ private struct ChatRoom: View {
     }
 
     private func bubble(_ msg:ChatMessage) -> some View {
-        VStack(alignment:.leading,spacing:6) {
+        VStack(alignment:.leading,spacing:3) {
             if msg.deleted || msg.hidden || msg.unknown {
                 Text(msg.snippet).italic().font(.callout)
             } else {
@@ -379,11 +384,22 @@ private struct ChatRoom: View {
             HStack(spacing:4) {
                 if msg.pinned { Image(systemName:"pin.fill").accessibilityLabel("Закреплено") }
                 if msg.version > 1 && !msg.deleted { Text("Изменено") }
-                if let time = Dates.parse(msg.createdAt) { Text(time,format:.dateTime.day().month().hour().minute()) }
-                if msg.mine && !msg.deleted { Text(receipt(msg)) }
+                if let time = Dates.parse(msg.createdAt) {
+                    if Calendar.current.isDateInToday(time) { Text(time,format:.dateTime.hour().minute()) }
+                    else { Text(time,format:.dateTime.day().month().hour().minute()) }
+                }
+                if msg.mine && !msg.deleted {
+                    let seen = msg.number <= (Int64(history.page?.peerSeen ?? "") ?? 0)
+                    let delivered = msg.number <= (Int64(history.page?.peerDelivered ?? "") ?? 0)
+                    Text(seen || delivered ? "✓✓" : "✓").fontWeight(seen ? .bold : .regular)
+                        .foregroundStyle(seen ? Ink.forest : Ink.detail).accessibilityLabel(receipt(msg))
+                }
             }.font(.caption2).foregroundStyle(Ink.detail)
         }
-        .padding(12).background(msg.mine ? Ink.wash : Ink.surface,in:RoundedRectangle(cornerRadius:18))
+        .padding(.horizontal,13).padding(.top,8).padding(.bottom,5)
+        .background(msg.mine ? Ink.wash : Ink.surface,in:UnevenRoundedRectangle(
+            topLeadingRadius:17,bottomLeadingRadius:msg.mine ? 17 : 4,
+            bottomTrailingRadius:msg.mine ? 4 : 17,topTrailingRadius:17))
         .contextMenu { if !archive && !msg.deleted && !msg.unknown && !msg.hidden { actions(msg) } }
         .padding(msg.mine ? .leading : .trailing,32)
         .frame(maxWidth:.infinity,alignment:msg.mine ? .trailing : .leading)
