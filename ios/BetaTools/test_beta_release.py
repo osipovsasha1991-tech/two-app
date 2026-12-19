@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "beta-release.py"))["main"].__globals__
 APP, WIDGET = G["APP"], G["WIDGET"]
-TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "e3ae2bfd4f337f80b344595a8a49e91682292d34"
+TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "1c512e855a460331ab548ea90ed38d206b63c305"
 FINGERPRINT = hashlib.sha1(LEAF).hexdigest()
 PRINCIPAL = "osipovsasha1991-tech"
 VALUES = dict.fromkeys(G["REQUIRED"], "synthetic-placeholder")
@@ -144,13 +144,13 @@ class BetaTests(unittest.TestCase):
         self.bundles = [(app, APP), (app / "PlugIns/TwoWidgets.appex", WIDGET)]
         for bundle, identifier in self.bundles:
             bundle.mkdir(parents=True)
-            info = {"CFBundleIdentifier": identifier, "CFBundleVersion": "9", "CFBundleShortVersionString": "1.0.0",
+            info = {"CFBundleIdentifier": identifier, "CFBundleVersion": "10", "CFBundleShortVersionString": "1.0.0",
                     "CFBundleExecutable": bundle.stem}
             if identifier == WIDGET:
                 info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
             else:
                 info["TWOServiceHost"] = "stage.only-two.ru" if self.failure == "archive host" else "only-two.ru"
-                info["CFBundleDisplayName"] = "TWO Stage"
+                info["CFBundleDisplayName"] = "TWO"
             (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
             (bundle / bundle.stem).write_bytes(struct.pack("<4I", 0xFEEDFACF, 0x0100000C, 0, 2))
             (bundle / "embedded.mobileprovision").write_bytes(self.blobs[identifier])
