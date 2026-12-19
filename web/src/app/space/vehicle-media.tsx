@@ -1,11 +1,14 @@
 "use client";
 
+import carCatalog from "@/lib/car-catalog.json";
 import Image from "next/image";
 import { catalogValue, modelName } from "@/lib/car-selection.mjs";
 import { useEffect, useState } from "react";
 import type { Vehicle, VehicleFile } from "@/lib/vehicle-core.mjs";
 import styles from "./vehicles.module.css";
 
+const catalog: Record<string, string[]> = carCatalog;
+const makes = Object.keys(catalog);
 const endpoint = "/api/vehicles/files";
 const source = (id: string) => endpoint + "?id=" + id;
 const titles = { photo:"Фото", osago:"ОСАГО", kasko:"КАСКО", document:"Документ" };
@@ -70,15 +73,10 @@ function CatalogField({name, label, options, value, match, disabled, onChange}: 
 }
 
 export function CarFields({vehicle, removed}: {vehicle?:Vehicle;removed:string[]}) {
-  const [catalog,setCatalog] = useState<Record<string,string[]>>({});
   const [make,setMake] = useState(vehicle?.make ?? "");
   const [model,setModel] = useState(vehicle?.model ?? "");
   const [preview,setPreview] = useState("");
-  useEffect(()=>{
-    import("@/lib/car-catalog.json").then(data=>setCatalog(data.default)).catch(()=>setCatalog({}));
-  },[]);
   useEffect(()=>()=>{if(preview) URL.revokeObjectURL(preview);},[preview]);
-  const makes = Object.keys(catalog);
   const brand = catalogValue(makes,make,true);
   const models = brand ? catalog[brand] : [];
   const selected = catalogValue(models,brand ? modelName(brand,model) : model);
