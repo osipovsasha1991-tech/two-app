@@ -36,18 +36,28 @@ export function ChatPhoto({src,alt,...props}:ComponentProps<"img">&{src:string;a
     if(!cache||!node)return;
     const controller=new AbortController();
     let url="";
-    const observer=new IntersectionObserver(entries=>{
-      if(!entries.some(entry=>entry.isIntersecting))return;
-      observer.disconnect();
+    let observer:IntersectionObserver|undefined;
+    function load(){
+      if(!cache)return;
+      observer?.disconnect();
       cache.get(src,controller.signal).then(file=>{
         if(controller.signal.aborted)return;
         url=URL.createObjectURL(file);
         setLoaded({path:src,url});
       }).catch(()=>{if(!controller.signal.aborted)setLoaded({path:src,url:src});});
-    },{root:node.closest(".chat-history"),rootMargin:"480px 0px"});
-    observer.observe(node);
-    return ()=>{observer.disconnect();controller.abort();if(url)URL.revokeObjectURL(url);};
+    }
+    const root=node.closest("dialog,[role=dialog]") ? null : node.closest(".chat-history");
+    if(!root)load();
+    else {
+      observer=new IntersectionObserver(entries=>{
+        if(entries.some(entry=>entry.isIntersecting))load();
+      },{root,rootMargin:"480px 0px"});
+      observer.observe(node);
+    }
+    return ()=>{observer?.disconnect();controller.abort();if(url)URL.revokeObjectURL(url);};
   },[cache,src]);
+  const source=!cache?src:loaded?.path===src?loaded.url:undefined;
+  // Reserve the thumbnail's dimensions while the authenticated request is in flight.
   // eslint-disable-next-line @next/next/no-img-element
-  return <img {...props} alt={alt} ref={el} src={!cache?src:loaded?.path===src?loaded.url:undefined}/>;
+  return <img {...props} alt={alt} ref={el} src={source} style={source?props.style:{...props.style,visibility:"hidden"}}/>;
 }

@@ -125,6 +125,22 @@ test("chat keeps the latest message above the keyboard and a growing draft", asy
   })).toEqual(["", ""]);
 });
 
+test("opening a photo twice reads the original once during the session", async ({ page }) => {
+  let originals=0;
+  page.on("request",request=>{
+    if(request.url().endsWith("/files/"+id)) originals++;
+  });
+  await openChat(page,{releasePhoto:Promise.resolve()});
+  for(let i=0;i<2;i++){
+    await page.locator("#msg-23 .chat-files img").click();
+    const dialog=page.getByRole("dialog");
+    await expect(dialog.locator("img")).toBeVisible();
+    await dialog.locator("img").evaluate((el:HTMLImageElement)=>el.decode());
+    await closeDialogAndWaitForHistory(page,()=>dialog.getByRole("button",{name:"Закрыть окно"}).click());
+  }
+  expect(originals).toBe(1);
+});
+
 test("a late thumbnail above the newest message cannot push it behind the composer", async ({ page }) => {
   const photo = Promise.withResolvers<void>();
   await openChat(page, { releasePhoto: photo.promise });
