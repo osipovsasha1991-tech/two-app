@@ -583,18 +583,17 @@ private struct ChatRoom: View {
                     Button("Проверить и повторить") { send() }.minimumTapTarget()
                     Button("Отменить") { Task { await draft.discard(api,id) } }.minimumTapTarget()
                 }
-            } else {
-                HStack(alignment:.bottom,spacing:6) {
-                    ChatFileButton(draft:draft,issue:$issue) { choosing = true }
-                    TextField("Сообщение",text:$model.text,axis:.vertical)
-                        .focused($writing)
-                        .lineLimit(1...5).textFieldStyle(.roundedBorder).padding(.vertical,5)
-                        .disabled(draft.frozen).accessibilityIdentifier("chat.text")
-                    Button { send() } label: {
-                        Image(systemName:"arrow.up.circle.fill").font(.title).minimumTapTarget()
-                    }.disabled(draft.frozen || !ChatRules.valid(draft.text,files:!draft.files.isEmpty))
-                        .accessibilityLabel("Отправить").accessibilityIdentifier("chat.send")
-                }
+            }
+            HStack(alignment:.bottom,spacing:6) {
+                ChatFileButton(draft:draft,issue:$issue) { choosing = true }
+                TextField("Сообщение",text:$model.text,axis:.vertical)
+                    .focused($writing)
+                    .lineLimit(1...5).textFieldStyle(.roundedBorder).padding(.vertical,5)
+                    .accessibilityIdentifier("chat.text")
+                Button { send() } label: {
+                    Image(systemName:"arrow.up.circle.fill").font(.title).minimumTapTarget()
+                }.disabled(draft.frozen || !ChatRules.valid(draft.text,files:!draft.files.isEmpty))
+                    .accessibilityLabel("Отправить").accessibilityIdentifier("chat.send")
             }
         }.padding(.horizontal,12).padding(.vertical,8).background(Ink.surface)
     }

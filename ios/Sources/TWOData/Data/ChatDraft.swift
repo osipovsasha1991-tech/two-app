@@ -32,12 +32,23 @@ final class ChatDraft {
     func discard(_ api:ChatAPI,_ id:String) async {
         guard !busy else { return }
         let ids = pending?.files ?? []
-        reset()
+        finishAttempt()
         await clean(api,id,ids)
     }
 
     func reset() {
-        pending = nil; text = ""; files.removeAll(); reply = nil
+        text = ""
+        finishAttempt()
+    }
+
+    // Text entered while the network request was running belongs to the next message.
+    private func finishAttempt() {
+        pending = nil; files.removeAll(); reply = nil
+    }
+
+    private func restoreText(_ original:String) {
+        guard !original.isEmpty else { return }
+        text = text.isEmpty ? original : original + "\n" + text
     }
 
     func submit(_ api:ChatAPI, _ id:String, card:CardRef? = nil) async throws -> ChatMessage {
@@ -50,13 +61,14 @@ final class ChatDraft {
             let page = try await api.page(id)
             guard !page.archived else { throw ChatFault.archived }
             if let match = page.messages.first(where:{ $0.mine && $0.clientMessageId == attempt.clientID }) {
-                reset()
+                finishAttempt()
                 return match
             }
         } else {
             guard ChatRules.valid(text,card:card,files:!files.isEmpty) else { throw Failure.input("Проверьте текст сообщения.") }
             try ChatRules.check(files.map(\.data.count))
             var draft = Outgoing(clientID:UUID().uuidString.lowercased(),text:text,reply:reply?.id,card:card)
+            text = ""
             do {
                 for file in files {
                     try Task.checkCancellation()
@@ -68,6 +80,7 @@ final class ChatDraft {
                 _ = try draft.body()
                 pending = draft
             } catch {
+                restoreText(draft.text)
                 await clean(api,id,draft.files)
                 throw error
             }
@@ -78,13 +91,14 @@ final class ChatDraft {
                 guard try await api.resolve(id,[ref])[ref]?.ref == ref else { throw Failure.missing }
             }
             let message = try await api.send(id,attempt)
-            reset()
+            finishAttempt()
             return message
         } catch {
             // Transport, decoding, cancellation and server failures leave acceptance unknown.
             switch error as? Failure {
             case .input, .missing, .conflict, .http(400), .http(413), .http(415), .http(422):
                 pending = nil
+                restoreText(attempt.text)
                 await clean(api,id,attempt.files)
             default: break
             }

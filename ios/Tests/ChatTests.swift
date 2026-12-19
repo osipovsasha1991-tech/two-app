@@ -384,6 +384,26 @@ final class ChatTests:XCTestCase {
         do { _ = try await fresh.page(id); XCTFail() } catch Failure.blocked {}
     }
 
+    @MainActor func testTypingWhileSendingPreservesNextMessage() async throws {
+        let lab = PairLab()
+        let api = try await client(lab), id = try await api.current()
+        let draft = ChatDraft()
+        draft.text = "Привет"
+        await lab.holdNext("POST")
+        let delayed = Task { try await draft.submit(api,id) }
+        try await lab.waitForReply()
+        XCTAssertTrue(draft.text.isEmpty)
+        XCTAssertTrue(draft.frozen)
+        draft.text = "Как дела?"
+        await lab.resume()
+        let first = try await delayed.value
+        XCTAssertEqual(first.text,"Привет")
+        XCTAssertEqual(draft.text,"Как дела?")
+        let second = try await draft.submit(api,id)
+        XCTAssertEqual(second.text,"Как дела?")
+        XCTAssertTrue(draft.text.isEmpty)
+    }
+
     @MainActor func testDoubleTapAndCancelDuringUploadPreserveDraft() async throws {
         let lab = PairLab()
         let api = try await client(lab), id = try await api.current()
@@ -538,7 +558,9 @@ final class ChatTests:XCTestCase {
         await lab.loseReply()
         do { _ = try await draft.submit(api,id); XCTFail() } catch Failure.offline {}
         XCTAssertTrue(draft.frozen)
+        draft.text = "Следующее"
         let confirmed = try await draft.submit(api,id)
+        XCTAssertEqual(draft.text,"Следующее")
         XCTAssertFalse(draft.frozen)
         XCTAssertEqual(confirmed.files.map(\.name),files)
         for file in confirmed.files {

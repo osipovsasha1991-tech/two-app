@@ -394,6 +394,18 @@ final class SmokeTests: XCTestCase {
         XCTAssertLessThanOrEqual(latest.frame.maxY,input.frame.minY + 1)
         XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
         capture("space-keyboard")
+        let keyboardTop = keyboard.frame.minY
+        for line in ["Привет", "Как дела"] {
+            // No extra tap to restore focus between consecutive sends.
+            input.typeText(line)
+            tap(app,"chat.send")
+            let bubble = app.staticTexts[line].firstMatch
+            XCTAssertTrue(bubble.waitForExistence(timeout:8))
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertTrue(input.isEnabled)
+            XCTAssertEqual(keyboard.frame.minY,keyboardTop,accuracy:2)
+            XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
+        }
     }
 
     @MainActor func testMainScreensInLightMode() { screens("light") }
