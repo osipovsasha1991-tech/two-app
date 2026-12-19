@@ -12,14 +12,14 @@ export const FINAL_MIGRATION_TABLES = [
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 export const FINAL_RLS_TABLES = [
   "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_trips",
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 
 const REQUIRED_COLUMNS = {
@@ -39,7 +39,10 @@ const REQUIRED_COLUMNS = {
 };
 
 export const FINAL_MIGRATION_COLUMNS = {
-  vehicles: ["id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
+  couple_children: ["reminder_days"],
+  close_birthdays: ["id", "reminder_days"],
+  vehicle_files: ["id","vehicle_id","request_id","kind","file_name","byte_size","created_at","object_key"],
+  vehicles: ["nickname","osago_days","kasko_days","service_days","id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
   calendar_event_exceptions: ["override"],
   couples: ["cover_photo_id"],
   couple_entries: ["shopping_list_id", "task_list_id", "trip_id"],
@@ -254,6 +257,11 @@ export async function inspectProductionDatabaseReadOnly(client, availableFiles) 
     const queue = planProductionMigrationQueue((versionsResult.rows ?? []).map((row) => row.version), availableFiles);
 
     const ownershipMissing = REQUIRED_OWNER_TABLES.filter((table) => !relationMap.get(table)?.can_alter);
+    if (queue.pending.includes("2026121902_vehicle_files_and_reminders.sql")) {
+      for (const table of ["vehicles","close_birthdays","couple_children","object_storage_deletions"]) {
+        if (relationMap.has(table) && !relationMap.get(table).can_alter) ownershipMissing.push(table);
+      }
+    }
     if (queue.pending.includes("2026121901_vehicles.sql")) {
       for (const table of ["user_notifications", "notification_delivery_outbox"]) {
         if (relationMap.has(table) && !relationMap.get(table).can_alter) ownershipMissing.push(table);

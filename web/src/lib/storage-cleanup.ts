@@ -4,7 +4,7 @@ import { processObjectDeletionBatch } from "@/lib/storage-cleanup-core.mjs";
 import type { PoolClient } from "pg";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-const OBJECT_KEY_PATTERN = new RegExp(`^(?:avatars/${UUID}/${UUID}|wishlists/${UUID}/${UUID}|couples/${UUID}/${UUID}|couples/${UUID}/thumbnails/${UUID}\\.webp|pending/couples/${UUID}/${UUID}|trips/${UUID}/bookings/${UUID}/${UUID})$`, "iu");
+const OBJECT_KEY_PATTERN = new RegExp(`^(?:avatars/${UUID}/${UUID}|wishlists/${UUID}/${UUID}|couples/${UUID}/${UUID}|couples/${UUID}/thumbnails/${UUID}\\.webp|pending/couples/${UUID}/${UUID}|vehicles/${UUID}/${UUID}|trips/${UUID}/bookings/${UUID}/${UUID})$`, "iu");
 
 /** Record server-generated private keys in the same DB transaction as metadata deletion/replacement. */
 export async function enqueueObjectDeletions(client: PoolClient, keys: string[], delaySeconds = 0) {

@@ -26,7 +26,10 @@ export async function GET() {
     const user = await getCurrentUser();
     if (!user) return unauthenticated();
     return await calendarTransaction(async client => {
-      const result = await client.query<Vehicle>(`${vehicleSelect} ORDER BY created_at, id`);
+      const result = await client.query<Vehicle>(`SELECT ${vehicleFields}, coalesce((SELECT json_agg(json_build_object(
+        'id',f.id,'name',f.file_name,'kind',f.kind) ORDER BY f.created_at)
+        FROM vehicle_files f WHERE f.vehicle_id=vehicles.id),'[]') AS files
+        FROM vehicles ORDER BY created_at, id`);
       return reply({ vehicles: result.rows });
     });
   } catch { return failed(); }
@@ -45,6 +48,9 @@ async function change(request: Request) {
     if (typeof key !== "string" || !uuid.test(key)) return invalid();
     if (!creating && (!Number.isSafeInteger(raw.revision) || Number(raw.revision) < 1)) return invalid();
     const id = creating ? creationId(user.id, key) : key;
+    const removed = request.method === "PATCH" ? raw.removeFiles ?? [] : [];
+    if (!Array.isArray(removed) || removed.length > 31 ||
+        removed.some(id => typeof id !== "string" || !uuid.test(id))) return invalid();
     const draft = request.method === "DELETE" ? null : normalizeVehicle(raw);
     return await calendarTransaction(async client => {
       const ctx = await currentPair(client, user.id, true);
@@ -69,12 +75,22 @@ async function change(request: Request) {
       if (!draft) return invalid();
       if (creating && (await client.query("SELECT 1 FROM vehicles WHERE owner_user_id=$1 OFFSET 29 LIMIT 1", [user.id])).rowCount)
         return reply({ error: "Можно добавить до 30 автомобилей." }, 409);
-      const args = [id, shared ? ctx?.pair : null, draft.make, draft.model, draft.osago, draft.kasko, draft.service];
+      const args = [id, shared ? ctx?.pair : null, draft.make, draft.model, draft.osago, draft.kasko, draft.service,
+        "nickname" in raw ? draft.nickname ?? null : prior?.nickname ?? null,
+        ...(["osago", "kasko", "service"] as const).map(kind => {
+          const key = `${kind}Days` as const;
+          return !draft[kind] ? null : key in raw ? draft[key] ?? null : prior?.[key] ?? null;
+        })];
       const result = creating
-        ? await client.query<Vehicle>(`INSERT INTO vehicles(id,couple_id,make,model,osago,kasko,service,owner_user_id)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING RETURNING ${vehicleFields}`, [...args, user.id])
+        ? await client.query<Vehicle>(`INSERT INTO vehicles(id,couple_id,make,model,osago,kasko,service,nickname,osago_days,kasko_days,service_days,owner_user_id)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING RETURNING ${vehicleFields}`, [...args, user.id])
         : await client.query<Vehicle>(`UPDATE vehicles SET couple_id=$2, make=$3, model=$4, osago=$5, kasko=$6, service=$7,
-            revision=revision+1, updated_at=now() WHERE id=$1 AND revision=$8 RETURNING ${vehicleFields}`, [...args, raw.revision]);
+            nickname=$8, osago_days=$9, kasko_days=$10, service_days=$11,
+            revision=revision+1, updated_at=now() WHERE id=$1 AND revision=$12 RETURNING ${vehicleFields}`, [...args, raw.revision]);
+      // Commit file removal and any change of visibility together.
+      if (result.rowCount === 1 && removed.length) {
+        await client.query("DELETE FROM vehicle_files WHERE vehicle_id=$1 AND id=ANY($2::uuid[])",[id,removed]);
+      }
       return result.rowCount === 1 ? reply({ vehicle: result.rows[0] }, creating ? 201 : 200) : conflict();
     });
   } catch (error) {

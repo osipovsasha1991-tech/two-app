@@ -10,6 +10,10 @@ test("landing and Email-first entry render without horizontal overflow", async (
   const landing = await page.goto("/");
   expect(landing?.status()).toBe(200);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  for (const link of await page.getByRole("link", { name: /войти/i }).all()) {
+    await expect(link).toBeVisible();
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
   await page.getByRole("link", { name: /войти/i }).first().click();
   await expect(page.getByRole("heading", { name: "Введите email" })).toBeVisible();
   await expect(page.locator('input[type="email"]')).toBeVisible();

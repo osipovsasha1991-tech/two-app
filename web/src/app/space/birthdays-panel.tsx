@@ -1,5 +1,7 @@
 "use client";
+import { NotificationHint } from "./notification-device";
 import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
+import ReminderDays from "./reminder-days";
 import AppDialog from "@/components/app-dialog";
 import {useUpdateBlocker} from "../pwa-activity";
 import {birthdayLabel, normalizeBirthday, RELATIONS, upcomingBirthdays, type BirthdayPerson, type BirthdayRelation} from "@/lib/close-birthdays.mjs";
@@ -7,7 +9,7 @@ import {russianAge} from "@/lib/calendar-core.mjs";
 import {CALENDAR_DATA_UPDATED_EVENT,notifyCalendarDataUpdated} from "@/lib/calendar-refresh.mjs";
 
 type Person=BirthdayPerson & {
-  canEdit:boolean;isMine:boolean;visibility:"private"|"partner";showInCalendar:boolean;remindersEnabled:boolean;
+  canEdit:boolean;isMine:boolean;visibility:"private"|"partner";showInCalendar:boolean;remindersEnabled:boolean;reminderDays?:number|null;
 };
 type Birthdays={people:Person[];viewer:string;members:{id:string;name:string}[]};
 type Props={
@@ -26,6 +28,8 @@ function today() {
 const calendarDate=new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"long",timeZone:"UTC"});
 
 function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthdays;onSaved:()=>void;onClose:()=>void}) {
+  const [remind,setRemind]=useState(person?.remindersEnabled??true);
+  const [calendar,setCalendar]=useState(person?.showInCalendar??true);
   const [relation,setRelation]=useState<BirthdayRelation>(person?.relation??"child");
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
@@ -41,7 +45,7 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
       const input=normalizeBirthday({id:person?.id??"new",name:text("name"),relation,relativeOfId:text("side"),
         customLabel:text("custom"),day:text("day"),month:text("month"),year:text("year")},today());
       if (relation==="child" && !input.year) throw new RangeError("Укажите год рождения ребёнка.");
-      const body={...input,visibility:form.has("private")?"private":"partner",showInCalendar:form.has("calendar"),remindersEnabled:form.has("remind")};
+      const body={...input,visibility:form.has("private")?"private":"partner",showInCalendar:form.has("calendar"),remindersEnabled:calendar && remind,reminderDays:form.has("reminderDays")?Number(text("reminderDays")):person?.reminderDays??0};
       const serialized=JSON.stringify(body);
       if (key.current?.body!==serialized) key.current={body:serialized,id:crypto.randomUUID()};
       const response=await fetch(endpoint,{method:person?"PATCH":"POST",
@@ -75,6 +79,13 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
           {(["day","month","year"] as const).map((part,i)=><label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]" key={part}>
             {["День","Месяц","Год"][i]}
             <input name={part} className={field+" text-[var(--ink)]"} inputMode="numeric" pattern={i===2?"[0-9]{4}":"[0-9]{1,2}"}
+              onChange={event=>{
+                const input=event.currentTarget;
+                if(i===2 || !/^\d{2}$/.test(input.value) || Number(input.value)<1 || Number(input.value)>(i===0?31:12)) return;
+                const next=input.form?.elements.namedItem(i===0?"month":"year");
+                if(next instanceof HTMLInputElement){next.focus();next.select();}
+              }}
+              enterKeyHint={i===2?"done":"next"}
               placeholder={["ДД","ММ","ГГГГ"][i]} maxLength={i===2?4:2} defaultValue={person?.[part]??""} required={i!==2 || relation==="child"}/>
           </label>)}
         </div>
@@ -82,8 +93,9 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
       </fieldset>
       <div className="text-sm">
         {(!person || person.isMine) && <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="private" defaultChecked={person?.visibility==="private"}/>Только мне</label>}
-        <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="calendar" defaultChecked={person?.showInCalendar??true}/>Показывать в календаре</label>
-        <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="remind" defaultChecked={person?.remindersEnabled??false}/>Напоминать по настройкам календаря</label>
+        <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="calendar" checked={calendar} onChange={e=>setCalendar(e.target.checked)}/>Показывать в календаре</label>
+        {calendar && <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5" name="remind" checked={remind} onChange={e=>setRemind(e.target.checked)}/>Напоминать о дне рождения</label>}
+        <div hidden={!calendar || !remind}><ReminderDays name="reminderDays" days={person?.reminderDays}/></div>
         <p className="text-xs text-[var(--muted)]">Напоминания работают для дат в календаре.</p>
       </div>
       {message && <p role="alert" className="text-[var(--color-error)]">{message}</p>}
@@ -95,6 +107,7 @@ function BirthdayForm({person,data,onSaved,onClose}:{person?:Person;data:Birthda
 export default function BirthdaysPanel({editing,onEdit,onSaved,onDeleteChild}:Props) {
   const [data,setData]=useState<Birthdays|null>(null);
   const [day,setDay]=useState(today);
+  const [savedReminder,setSavedReminder]=useState(false);
   const [error,setError]=useState(false);
   const [removing,setRemoving]=useState<Person|null>(null);
   const [busy,setBusy]=useState(false);
@@ -148,6 +161,7 @@ export default function BirthdaysPanel({editing,onEdit,onSaved,onDeleteChild}:Pr
       <button type="button" className={primary} data-button-variant="primary" disabled={!data} onClick={()=>onEdit("new")}>Добавить</button>
     </div>
     {error && <p role="status">Не удалось обновить список. <button onClick={()=>void load()}>Повторить</button></p>}
+    {savedReminder && <NotificationHint purpose="Разрешите уведомления, чтобы TWO напомнил о дне рождения." />}
     {data && !data.people.length && <p className="mt-3 text-sm text-[var(--muted)]">Добавьте дни рождения детей, родных и друзей.</p>}
     {data && upcomingBirthdays(data.people,day).map(({person,date,daysUntil,age})=>{
       const item=records.get(person.id)!;
@@ -169,7 +183,7 @@ export default function BirthdaysPanel({editing,onEdit,onSaved,onDeleteChild}:Pr
         </div>}
       </article>;
     })}
-    {data && (selected || editing==="new") && <BirthdayForm person={selected} data={data} onSaved={onSaved} onClose={()=>onEdit(null)}/>}
+    {data && (selected || editing==="new") && <BirthdayForm person={selected} data={data} onSaved={()=>{setSavedReminder(true);onSaved();}} onClose={()=>onEdit(null)}/>}
     {removing && <AppDialog title="Удалить день рождения?" description="Дата исчезнет из календаря. Это действие нельзя отменить." onClose={()=>setRemoving(null)} closeDisabled={busy}>
       {deleteFailed && <p role="alert">Не удалось удалить дату.</p>}
       <button type="button" className="mt-4 min-h-11 text-[var(--color-error)]" disabled={busy} onClick={remove}>Удалить</button>

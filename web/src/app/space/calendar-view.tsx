@@ -1,4 +1,5 @@
 "use client";
+import { NotificationHint } from "./notification-device";
 import { PartnerReminderButton } from "./partner-reminder-button";
 import {ShareButton} from "./smart-cards";
 import { russianCalendarDay } from "@/lib/ru-production-calendar.mjs";
@@ -56,6 +57,8 @@ const monthTitle = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "nume
 const weekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 export default function CalendarView({ accountKey,hasCouple, focusEventId, focusEventDate, onFocused, openCreateEvent = false, onCreateEventHandled }: { accountKey:string;hasCouple: boolean; focusEventId?: string | null; focusEventDate?: string | null; onFocused?: () => void; openCreateEvent?: boolean; onCreateEventHandled?: () => void }) {
+  const [savedReminder, setSavedReminder] = useState(false);
+  const [choosingPeriod, setChoosingPeriod] = useState(false);
   const [month, setMonth] = useState(() => {
     const focus = focusDate(focusEventDate);
     if (focus) return new Date(focus.getFullYear(), focus.getMonth(), 1);
@@ -273,6 +276,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось сохранить событие.");
       setShowForm(false);
+      setSavedReminder(true);
       resetForm();
       onCreateEventHandled?.();
       await load();
@@ -337,10 +341,15 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <button type="button" aria-label="Предыдущий месяц" disabled={month.getFullYear() === CALENDAR_MIN_YEAR && month.getMonth() === 0} onClick={() => moveMonth(-1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl disabled:cursor-not-allowed disabled:opacity-40">‹</button>
-        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="mt-1 font-serif text-2xl capitalize">{monthTitle.format(month)}</h2></div>
+        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="font-serif text-lg sm:text-2xl">
+          <button type="button" className="min-h-11 first-letter:uppercase" aria-expanded={choosingPeriod}
+            aria-controls="calendar-period" onClick={() => setChoosingPeriod(value => !value)}>
+            {monthTitle.format(month).replace(/\s*г\.$/u, "")} <span aria-hidden="true">{choosingPeriod ? "⌃" : "⌄"}</span>
+          </button>
+        </h2></div>
         <button type="button" aria-label="Следующий месяц" disabled={month.getFullYear() === CALENDAR_MAX_YEAR && month.getMonth() === 11} onClick={() => moveMonth(1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl disabled:cursor-not-allowed disabled:opacity-40">›</button>
       </div>
-      <div className="calendar-period-selectors relative z-10 mt-3 flex items-center justify-center gap-2">
+      <div id="calendar-period" hidden={!choosingPeriod} className={`calendar-period-selectors relative z-10 mt-3 flex-wrap items-center justify-center gap-2 ${choosingPeriod ? "flex" : "hidden"}`}>
         <label className="relative z-10">
           <span className="sr-only">Месяц</span>
           <select id="calendar-month" aria-label="Месяц" value={month.getMonth()} onChange={(event) => changeMonth(Number(event.target.value))} className="calendar-period-select min-w-32 appearance-none rounded-lg border border-[var(--line)] bg-[var(--paper)] py-2 pl-3 pr-8 text-sm">
@@ -365,11 +374,13 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
           const outOfRange = day.getFullYear() < CALENDAR_MIN_YEAR || day.getFullYear() > CALENDAR_MAX_YEAR;
           const info = russianCalendarDay(key);
           const rest = info && info.kind !== "working";
-          return <button key={key} type="button" disabled={outOfRange} data-day-kind={info?.kind} title={info?.label}
+          const adjacent = day.getMonth() !== month.getMonth();
+          return <button key={key} type="button" disabled={outOfRange} data-adjacent={adjacent || undefined} data-day-kind={info?.kind} title={info?.label}
             data-button-variant={selected ? "primary" : "secondary"} onClick={() => selectDay(day)}
             aria-label={`${day.toLocaleDateString("ru-RU")}, событий: ${dayEvents.length}${info ? ", "+info.label : ""}`}
-            aria-pressed={selected} className={`flex min-h-12 flex-col items-center rounded-xl px-1 py-1 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-14 ${day.getMonth() !== month.getMonth() ? "text-[var(--stone)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
+            aria-pressed={selected} className={`flex min-h-12 flex-col items-center rounded-xl px-1 py-1 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-14 ${adjacent && !selected ? "bg-[var(--ivory)] text-[var(--muted)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
             <span className={rest && !selected ? "font-medium text-[var(--color-error)]" : undefined}>{day.getDate()}</span>
+            {adjacent && day.getDate() === 1 && <span aria-hidden="true" className="text-[11px] leading-3">{day.toLocaleDateString("ru-RU", { month: "short" }).slice(0, 3)}.</span>}
             <span className="mt-1 flex min-h-1 gap-0.5">{dayEvents.slice(0, 3).map((item) => <i key={item.occurrenceId} className={`size-1 rounded-full ${selected ? "bg-white" : "bg-[var(--gold)]"}`} />)}</span>
             {info && <span aria-hidden="true" className={`mt-1 h-0.5 w-3 rounded-full border-t-2 ${info.kind==="transfer" ? "border-dashed" : ""} ${selected ? "border-white" : rest ? "border-[var(--color-error)]" : "border-[var(--forest)]"}`} />}
           </button>;
@@ -377,6 +388,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
       </div>
       <button data-button-variant="primary" type="button" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }} className="mt-5 w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">Добавить событие</button>
       {message && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{message}</p>}
+      {savedReminder && <NotificationHint purpose="Чтобы получить напоминание о событии в выбранное время, разрешите уведомления." />}
       {loading && <p className="mt-3 text-center text-sm text-[var(--muted)]">Обновляем календарь…</p>}
     </div>
 

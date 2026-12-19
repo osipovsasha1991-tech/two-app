@@ -154,7 +154,7 @@ const labels: Record<EntryKind, string> = {
   habit: "привычку",
 };
 
-export default function CoupleEntries({ kind, title, compact = false, fixedCategory, focusEntryId, onFocused, currentUserId, members = [] }: { kind: EntryKind; title: string; compact?: boolean; fixedCategory?: CollectionCategory; focusEntryId?: string | null; onFocused?: () => void; currentUserId?: string; members?: Array<{ user_id: string; display_name: string | null }> }) {
+export default function CoupleEntries({ kind, title, onAddPhoto, compact = false, fixedCategory, focusEntryId, onFocused, currentUserId, members = [] }: { kind: EntryKind; title: string; onAddPhoto?: () => void; compact?: boolean; fixedCategory?: CollectionCategory; focusEntryId?: string | null; onFocused?: () => void; currentUserId?: string; members?: Array<{ user_id: string; display_name: string | null }> }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [shoppingLists, setShoppingLists] = useState<ShoppingList[]>([]);
   const [taskLists, setTaskLists] = useState<TaskList[]>([]);
@@ -193,9 +193,9 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
   const [calendarDateTime, setCalendarDateTime] = useState("");
   const [message, setMessage] = useState("");
   const compactPlans = compact && kind === "plan";
-  const [addingPlan, setAddingPlan] = useState(false);
+  const [creatingEntry, setCreatingEntry] = useState(false);
   const [busy, setBusy] = useState(false);
-  useUpdateBlocker(busy || !!editing || addingPlan);
+  useUpdateBlocker(busy || !!editing || creatingEntry);
 
   const loadShoppingLists = useCallback(async () => {
     const response = await fetch("/api/couples/shopping-lists", { cache: "no-store" });
@@ -284,7 +284,7 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
       setCreateCalendarEvent(false);
       setDetailDraft({ ...emptyDetails });
       setMessage(shouldCreateCalendarEvent ? "Добавлено в коллекцию и календарь." : "Добавлено.");
-      setAddingPlan(false);
+      setCreatingEntry(false);
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось сохранить запись.");
@@ -815,11 +815,21 @@ export default function CoupleEntries({ kind, title, compact = false, fixedCateg
           <form onSubmit={(event) => void createTaskList(event)} className="flex flex-wrap gap-2"><input aria-label="Название нового списка задач" maxLength={100} required value={newTaskListName} onChange={(event) => setNewTaskListName(event.target.value)} placeholder="Например, планы на отпуск" className="min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 text-sm" /><button data-button-variant="primary" disabled={busy} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Создать список</button></form>
           {!taskLists.length && <p className="text-sm text-[var(--muted)]">Создайте первый список, чтобы добавить задачу.</p>}
         </section>}
-        {compactPlans ? (
+        {kind === "memory" ? <>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {onAddPhoto && <button type="button" data-button-variant="primary" onClick={onAddPhoto}
+              className="min-h-11 rounded-xl bg-[var(--forest)] px-2 py-2 text-sm text-white">Добавить фото</button>}
+            <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-xl border border-[var(--line)] px-2 py-2 text-sm text-[var(--forest)]"
+              onClick={() => { setMessage(""); setCreatingEntry(true); }}>Записать историю</button>
+          </div>
+          {creatingEntry ? <AppDialog title="Записать историю" onClose={() => setCreatingEntry(false)} closeDisabled={busy} showCloseButton>
+            {creationForm}
+          </AppDialog> : message && <p role="status" className="mt-2 text-sm">{message}</p>}
+        </> : compactPlans ? (
           <>
-            <button type="button" aria-haspopup="dialog" data-button-variant="primary" className="mt-3 min-h-11 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white" onClick={() => { setMessage(""); setAddingPlan(true); }}>Добавить план</button>
-            {addingPlan ? (
-              <AppDialog title="Добавить план" closeButtonLabel="Закрыть окно плана" onClose={() => setAddingPlan(false)} closeDisabled={busy}>
+            <button type="button" aria-haspopup="dialog" data-button-variant="primary" className="mt-3 min-h-11 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white" onClick={() => { setMessage(""); setCreatingEntry(true); }}>Добавить план</button>
+            {creatingEntry ? (
+              <AppDialog title="Добавить план" closeButtonLabel="Закрыть окно плана" onClose={() => setCreatingEntry(false)} closeDisabled={busy}>
                 {creationForm}
               </AppDialog>
             ) : message && <p role="status" className="mt-2 text-sm">{message}</p>}

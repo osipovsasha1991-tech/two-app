@@ -23,11 +23,11 @@ export async function GET() {
       const result = await client.query(`SELECT id,coalesce(display_name,'') AS name,'child' AS relation,
         NULL::text AS "customLabel",relative_membership_id AS "relativeOfId",
         extract(day from birthday)::int AS day,extract(month from birthday)::int AS month,extract(year from birthday)::int AS year,
-        visibility,show_in_calendar AS "showInCalendar",reminders_enabled AS "remindersEnabled",
+        visibility,show_in_calendar AS "showInCalendar",reminders_enabled AS "remindersEnabled",reminder_days AS "reminderDays",
         true AS "canEdit",coalesce(created_by=$2,false) AS "isMine"
         FROM couple_children WHERE couple_id=$1
         UNION ALL SELECT id,display_name,relation,custom_label,relative_membership_id,birth_day,birth_month,birth_year,
-        visibility,show_in_calendar,reminders_enabled,created_by=$2,created_by=$2
+        visibility,show_in_calendar,reminders_enabled,reminder_days,created_by=$2,created_by=$2
         FROM close_birthdays WHERE couple_id=$1 ORDER BY id`,[ctx.pair,user.id]);
       return reply({people:result.rows, viewer:ctx.self.membership_id, members:ctx.members.map(m=>({
         id:m.membership_id, name:m.display_name || (m.user_id===user.id?"Я":"Партнёр")
@@ -47,6 +47,8 @@ async function change(request:Request) {
     if(typeof raw.relation!=="string" || (request.method!=="DELETE" &&
       (typeof raw.name!=="string" || !("month" in raw) || !("day" in raw)))) return invalid();
     const input = raw as typeof raw & BirthdayInput & {requestId:string;visibility:string;showInCalendar:boolean;remindersEnabled:boolean};
+    const days = raw.reminderDays;
+    if (days != null && (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 30)) return invalid();
     const create = request.method==="POST";
     const child = input.relation==="child";
     const id = create ? randomUUID() : input.id;
@@ -73,7 +75,7 @@ async function change(request:Request) {
         if (typeof input.requestId!=="string" || !uuid.test(input.requestId) ||
           (person.relativeOfId && !ctx.members.some(m=>m.membership_id===person.relativeOfId))) return invalid();
         const hash = createHash("sha256").update(JSON.stringify([ctx.self.membership_id,{...person,id:null},
-          input.visibility,input.showInCalendar,input.remindersEnabled])).digest("hex");
+          input.visibility,input.showInCalendar,input.remindersEnabled,...(days == null ? [] : [days])])).digest("hex");
         const inserted = await client.query(`INSERT INTO birthday_operations(user_id,operation_id,person_id,fingerprint)
           VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[user.id,input.requestId,id,hash]);
         if (!inserted.rowCount) {
@@ -95,6 +97,9 @@ async function change(request:Request) {
             WHERE id=$1 AND couple_id=$2`,
           [...args,person.year,person.month,person.day,person.relation,person.customLabel,...(create?[user.id]:[])]);
       if (result.rowCount!==1) throw Error("birthday write");
+      if (days !== undefined) {
+        await client.query(`UPDATE ${table} SET reminder_days=$2 WHERE id=$1`,[id,days]);
+      }
       return reply({id},create?201:200);
     });
   } catch(error) { return error instanceof RangeError ? invalid() : failed(); }

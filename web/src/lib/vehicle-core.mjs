@@ -3,7 +3,7 @@ import { CALENDAR_MAX_YEAR, CALENDAR_MIN_YEAR, isValidDateOnly } from "./calenda
 
 // Used by both request and worker transactions under the viewer's RLS context.
 // Expose neither the owner's user ID nor the couple ID in API responses.
-export const vehicleFields = `id, make, model, osago, kasko, service, revision,
+export const vehicleFields = `id, make, model, nickname, osago_days AS "osagoDays", kasko_days AS "kaskoDays", service_days AS "serviceDays", osago, kasko, service, revision,
   CASE WHEN couple_id IS NULL THEN 'personal' ELSE 'couple' END AS scope,
   owner_user_id::text=current_setting('app.user_id',true) AS "isOwner"`;
 export const vehicleSelect = `SELECT ${vehicleFields} FROM vehicles`;
@@ -40,8 +40,17 @@ export function normalizeVehicle(input) {
   const make = requiredName(input?.make, "марку");
   const model = requiredName(input.model, "модель");
   if (input.scope !== "personal" && input.scope !== "couple") throw new RangeError("Выберите, кому виден автомобиль.");
+  const extras = {};
+  if (input.nickname != null && input.nickname !== "") extras.nickname = requiredName(input.nickname, "название");
+  for (const kind of ["osago", "kasko", "service"]) {
+    const field = kind + "Days";
+    const days = input[field];
+    if (days == null || !input[kind]) continue;
+    if (!Number.isInteger(days) || days < 0 || days > 30) throw new RangeError("Выберите от 0 до 30 дней.");
+    extras[field] = days;
+  }
   return {
-    make, model, scope: input.scope,
+    make, model, scope: input.scope, ...extras,
     osago: policy(input.osago, "ОСАГО"),
     kasko: policy(input.kasko, "КАСКО"),
     service: input.service === null ? null : {
@@ -66,20 +75,31 @@ export function buildVehicleEvents(rows, rangeStart, rangeEnd) {
       if (!isValidDateOnly(date)) continue;
       const startsAt = date + "T00:00:00.000Z";
       const start = Date.parse(startsAt);
-      if (start >= to || start + 86400000 <= from) continue;
+      const reminderDays = car[kind + "Days"];
+      if (start - (reminderDays ?? 0) * 86400000 >= to || start + 86400000 <= from) continue;
       const details = [];
       if (kind !== "service" && isValidDateOnly(item.startDate))
         details.push(`Срок полиса с ${shortDate(item.startDate)} по ${shortDate(date)}`);
       if (Number.isFinite(item.cost)) details.push(`Ориентировочная стоимость · ${formatCurrencyAmount(item.cost, "RUB")}`);
       const scope = car.scope === "couple" ? "couple" : "personal";
-      events.push({
+      const event = {
         id: `auto-vehicle-${car.id}-${kind}-${date}`, category: "vehicle", vehicleId: car.id,
-        title: `${label} · ${car.make} ${car.model}`, description: details.join("\n"),
+        title: `${label} · ${car.nickname || car.make + " " + car.model}`, description: details.join("\n"),
         startsAt, endsAt: null, allDay: true, location: null, url: null,
         recurrence: { frequency: "none", interval: 1, until: null }, reminders: [],
         visibility: scope === "personal" ? "private" : "partner",
         canEdit: false, exceptions: [], scope, automatic: true,
-      });
+        reminderDays,
+      };
+      if (start < to) events.push(event);
+      if (reminderDays > 0) {
+        const earlier = start - reminderDays * 86400000;
+        if (earlier + 86400000 > from) events.push({
+          ...event, id: "advance-" + event.id, startsAt: new Date(earlier).toISOString(),
+          title: "Напоминание · " + event.title, description: "Дата события · " + shortDate(date) + "\n" + event.description,
+          advance: true,
+        });
+      }
     }
   }
   return events;

@@ -205,6 +205,7 @@ export async function putPrivateTripAttachment(key: string, body: Buffer, conten
   const config = getObjectStorageConfig();
   const s3 = getClient();
   const allowedTypes = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+  if (key.startsWith("vehicles/")) allowedTypes.add("application/octet-stream");
   if (!config || !s3 || !assertAllowedStagingObjectKey(key) || !allowedTypes.has(contentType)
       || !Buffer.isBuffer(body) || body.length < 1 || body.length > MAX_TRIP_ATTACHMENT_BYTES) {
     throw new Error("Trip attachment is not valid for private storage.");
@@ -227,7 +228,7 @@ export async function getPrivateTripAttachment(key: string): Promise<{ body: Buf
   const size = Number(head.ContentLength ?? 0);
   const contentType = head.ContentType ?? "";
   if (!Number.isSafeInteger(size) || size < 1 || size > MAX_TRIP_ATTACHMENT_BYTES
-      || !["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"].includes(contentType)) return null;
+      || (!(key.startsWith("vehicles/") && contentType === "application/octet-stream") && !["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"].includes(contentType))) return null;
   const object = await imageStage("read_trip_attachment", () => s3.send(new GetObjectCommand({ Bucket: config.bucket, Key: key })));
   if (!object.Body) return null;
   const body = await imageStage("read_trip_attachment", () => readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_TRIP_ATTACHMENT_BYTES));

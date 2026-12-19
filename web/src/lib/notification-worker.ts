@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { partnerTarget } from "@/lib/calendar-reminder";
 import { birthdaySources } from "@/lib/birthday-sources";
 import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
-import { buildAutomaticCalendarEvents } from "@/lib/calendar-core.mjs";
+import { addCalendarDays, buildAutomaticCalendarEvents } from "@/lib/calendar-core.mjs";
 import { uuid } from "@/lib/calendar-transaction";
 import { loadNotificationSourceData, persistNotificationCandidates, persistNotificationDeliveryCandidates } from "@/lib/notification-data";
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
@@ -246,9 +246,9 @@ async function vehicleDeliveryTime(item: ClaimedDelivery, settings: ReturnType<t
     return source.rows;
   });
   if (!rows.length) return null;
-  // The longest lead is seven days. Allow for quiet hours and both edges of UTC.
+  // The longest lead is thirty days. Allow for quiet hours and both edges of UTC.
   const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const automaticEvents = buildVehicleEvents(rows, new Date(day - 2*86400000), new Date(day + 9*86400000));
+  const automaticEvents = buildVehicleEvents(rows, new Date(day - 2*86400000), new Date(day + 32*86400000));
   const deliveries = buildNotificationDeliveryCandidates({ automaticEvents, settings, now });
   return deliveries.find((delivery) => delivery.deliveryKey === item.deliveryKey)?.scheduledAt ?? null;
 }
@@ -437,14 +437,14 @@ export async function runNotificationWorker(now = new Date(), fast=false) {
           if (!uuid.test(sourceId)) return false;
           const source=await client.query(`SELECT b.* FROM (
             SELECT * FROM (${birthdaySources(true)}) dates WHERE id=$1
-            UNION ALL SELECT user_id,display_name,birthday,birthday_visibility,NULL,NULL,NULL
+            UNION ALL SELECT user_id,display_name,birthday,birthday_visibility,NULL,NULL,NULL,NULL
               FROM profiles WHERE user_id=$1 AND birthday IS NOT NULL
           ) b WHERE EXISTS (SELECT FROM notification_delivery_outbox o WHERE o.id=$2 AND o.lease_token=$3
             AND o.user_id=$4 AND o.lease_until>now() AND public.two_birthday_source(o.delivery_key,o.user_id) IS NOT NULL)`,
           [sourceId,item.id,item.leaseToken,item.userId]);
           const today=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate());
-          return buildAutomaticCalendarEvents({children:source.rows},new Date(today-2*86400000),new Date(today+4*86400000))
-            .some(e=>"automatic:"+e.id+":"+e.startsAt.slice(0,10)===item.deliveryKey);
+          return buildAutomaticCalendarEvents({children:source.rows},new Date(today-2*86400000),new Date(today+32*86400000))
+            .some(e=>"automatic:"+e.id+":"+addCalendarDays(e.startsAt.slice(0,10),-(source.rows[0]?.reminder_days ?? 0))===item.deliveryKey);
         });
         if (!valid) return {cancel:true};
       }

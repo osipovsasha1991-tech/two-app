@@ -151,7 +151,7 @@ function isoInstant(value) {
 }
 
 function subtractDateOnlyDays(value, days) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isInteger(days) || days < 0 || days > 7) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isInteger(days) || days < 0 || days > 30) return null;
   const date = new Date(`${value}T00:00:00.000Z`);
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
   date.setUTCDate(date.getUTCDate() - days);
@@ -162,6 +162,8 @@ function subtractDateOnlyDays(value, days) {
 // across a DST change. Each delivery points back to the same due-date event.
 function automaticReminderDates(event) {
   const date = String(event.startsAt ?? "").slice(0, 10);
+  if (event.advance) return [];
+  if (Number.isInteger(event.reminderDays)) return [subtractDateOnlyDays(date, event.reminderDays)].filter(Boolean);
   return event.category === "vehicle"
     ? [7, 1, 0].map((days) => subtractDateOnlyDays(date, days)).filter(Boolean)
     : [date];

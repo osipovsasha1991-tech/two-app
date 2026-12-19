@@ -398,7 +398,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -702,6 +702,24 @@ a:focus-visible:not([data-button-variant="primary"]) {
   font-size: 24px;
 }
 
+.profile-basic-form,
+#profile-panel-wishlist,
+:is(.profile-basic-form, #profile-panel-wishlist) :is(form, label, div, input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:is(.profile-basic-form, #profile-panel-wishlist) :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  width: 100%;
+}
+
+@media (max-width: 430px) {
+  .bottom-nav .nav-item { flex: 1 0 auto; min-width: 44px; font-size: 11px; }
+}
+@media (max-width: 359px) {
+  .bottom-nav:has(button:nth-child(6)) .nav-item { margin-inline: 0; letter-spacing: -0.02em; }
+}
+
 .profile-basic-form > .eyebrow,
 .profile-basic-form > .member-avatar,
 .profile-basic-form > button,
@@ -834,9 +852,7 @@ a:focus-visible:not([data-button-variant="primary"]) {
     padding-right: 12px;
   }
 
-  .nav-item {
-    font-size: 8.5px;
-  }
+
 }
 .gold-amp {
   color: var(--gold);
@@ -1208,6 +1224,13 @@ a:focus-visible:not([data-button-variant="primary"]) {
 .landing-nav a:hover,
 .header-login:hover {
   color: var(--landing-gold);
+}
+
+.header-login, .secondary-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
 }
 
 .header-login {
@@ -1932,7 +1955,7 @@ html[data-theme="dark"] textarea::placeholder {
 .bottom-nav:has(.chat-badge) .nav-item { min-width:44px }
 @media(max-width:390px){
   .bottom-nav:has(button:nth-child(6)) {padding-inline: 2px}
-  .bottom-nav:has(button:nth-child(6)) .nav-item {white-space:normal;overflow-wrap:anywhere;line-height:1.05;min-width:44px}
+  .bottom-nav:has(button:nth-child(6)) .nav-item {line-height:1.15;min-width:44px}
 }
 .chat-list h1,.chat-list h2 {font:normal 28px Georgia,serif;color:var(--forest);margin:8px 0 16px}
 .chat-list h2 {font-size:21px;margin-top:22px}

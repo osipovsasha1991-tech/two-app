@@ -52,8 +52,9 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   if (info.project.name === "webkit-compact-mobile") await page.setViewportSize({ width: 320, height: 720 });
   const vehicles = await vehicleFixture(page);
   await page.goto("/space?tab=profile");
-  await page.getByRole("button", { name: "Настройки аккаунта" }).click();
-  const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
+  const basic = page.getByRole("tabpanel", { name: "Основное" });
+  const panel = basic.getByRole("region", { name: "Автомобиль", exact: true });
+  await expect(panel).toBeVisible();
   await panel.getByRole("button", { name: "Автомобиль", exact: true }).click();
   await panel.getByRole("button", { name: "Добавить автомобиль" }).click();
   const dialog = page.getByRole("dialog");
@@ -96,7 +97,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   await expect(selected).toContainText(/8\s?500,50?\s*₽/);
   await selected.screenshot({ path: info.outputPath("vehicle-deadline.png"), scale: "css" });
   await selected.getByRole("button", { name: "Открыть автомобиль" }).click();
-  await expect(page).toHaveURL(/tab=profile&settings=1&vehicles=1/);
+  await expect(page).toHaveURL(/tab=profile&section=basic&vehicles=1/);
   expect(new URL(page.url()).searchParams.get("car")).toBe(vehicles()[0].id);
   await car.getByRole("button", { name: "Изменить" }).click();
   await dialog.getByLabel("Окончание ОСАГО").fill("2026-12-29");
@@ -136,4 +137,148 @@ test("the selected deadline opens its own car when there are two cars", async ({
   await expect(cars.last()).toContainText("Honda Civic");
   await page.goBack();
   await expect(page.locator(".calendar-workspace")).toBeVisible();
+  await page.goto("/space?tab=profile&settings=1&vehicles=1&car=" + b.id);
+  await expect(page.getByRole("tabpanel", { name: "Основное" })).toBeVisible();
+  await expect(cars.first()).toContainText("Honda Fit");
+  await page.getByRole("button", { name: "Настройки аккаунта" }).click();
+  await expect(page.getByRole("heading", { name: "Настройки", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Автомобиль", exact: true })).toHaveCount(0);
+});
+
+test("birthday shifts focus and accepts a 30-day lead", async ({page})=>{
+  await vehicleFixture(page);
+  await page.route("**/api/couples/birthdays",route=>route.fulfill({json:{people:[],members:[],viewer:"me"}}));
+  await page.goto("/space?tab=profile");
+  await page.getByRole("tab",{name:"Мы",exact:true}).click();
+  await page.getByRole("region",{name:"Дни рождения"}).getByRole("button",{name:"Добавить"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Кем приходится").selectOption("mother");
+  await dialog.getByLabel("Имя").fill("Анна");
+  await dialog.getByPlaceholder("ДД").pressSequentially("17");
+  await expect(dialog.getByPlaceholder("ММ")).toBeFocused();
+  await page.keyboard.type("05");
+  await expect(dialog.getByPlaceholder("ГГГГ")).toBeFocused();
+  await dialog.getByLabel("Когда напомнить").selectOption("30");
+  const post=page.waitForRequest(r=>r.url().endsWith("/birthdays")&&r.method()==="POST");
+  await dialog.getByRole("button",{name:/Сохранить/}).click();
+  expect((await post).postDataJSON()).toMatchObject({day:17,month:5,year:null,reminderDays:30});
+});
+
+test("model catalog, nickname, cover, documents and independent leads",async({page})=>{
+  const cars=await vehicleFixture(page);
+  const files:string[]=[];
+  await page.route("**/api/vehicles/files?*",route=>{
+    files.push(new URL(route.request().url()).searchParams.get("kind")!);
+    return route.fulfill({status:201,json:{}});
+  });
+  await page.goto("/space?tab=profile");
+  await expect(page.getByRole("tab",{name:"Основное"})).toHaveAttribute("aria-selected","true");
+  await page.getByRole("button",{name:"Автомобиль",exact:true}).click();
+  await page.getByRole("button",{name:"Добавить автомобиль"}).click();
+  const d=page.getByRole("dialog");
+  await expect(d.getByLabel("Модель")).toBeDisabled();
+  await d.getByLabel("Марка").fill("Toyota");
+  await expect(d.locator('#car-models option[value="Camry"]')).toHaveCount(1);
+  await d.getByLabel("Модель").fill("Camry");
+  await d.getByLabel("Название автомобиля").fill("Бусинка");
+  await d.locator('[name=photo]').setInputFiles({name:"test.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
+  for (const [label,days] of [["ОСАГО","30"],["КАСКО","1"]]) {
+    await d.getByRole("checkbox",{name:label,exact:true}).check();
+    await d.getByLabel("Начало "+label).fill("2026-01-01");
+    await d.getByLabel("Окончание "+label).fill("2027-01-01");
+    await d.getByLabel("Когда напомнить · "+label).selectOption(days);
+    await d.getByLabel("Документы "+label).setInputFiles({name:"policy.pdf",mimeType:"application/pdf",buffer:Buffer.from("test")});
+  }
+  await d.getByLabel("Другие документы").setInputFiles({name:"check.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
+  expect(await d.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await d.getByRole("button",{name:"Сохранить"}).click();
+  await expect(d).toHaveCount(0);
+  expect(cars()[0]).toMatchObject({nickname:"Бусинка",osagoDays:30,kaskoDays:1});
+  expect(files).toEqual(["photo","osago","kasko","document"]);
+});
+
+test("vehicle validation leaves make and error visible below the sticky dialog header", async ({page}) => {
+  await vehicleFixture(page);
+  await page.goto("/space?tab=profile");
+  await page.getByRole("button",{name:"Автомобиль",exact:true}).click();
+  await page.getByRole("button",{name:"Добавить автомобиль"}).click();
+  const dialog = page.getByRole("dialog");
+  for (const name of ["ОСАГО","КАСКО","Техобслуживание"]) {
+    await dialog.getByRole("checkbox",{name,exact:true}).check();
+  }
+  await dialog.getByRole("button",{name:"Сохранить",exact:true}).click();
+  await expect(dialog.getByText("Укажите марку автомобиля.")).toBeVisible();
+  await expect(dialog.getByLabel("Марка")).toBeFocused();
+  await expect.poll(()=>dialog.evaluate(el=>{
+    const header = el.firstElementChild!.getBoundingClientRect();
+    const label = el.querySelector('input[name="make"]')!.closest("label")!.getBoundingClientRect();
+    return label.top >= header.bottom - 1 && label.bottom < el.getBoundingClientRect().bottom;
+  })).toBe(true);
+});
+
+test("narrow profile, memories, collection and calendar remain usable", async ({page}) => {
+  await page.setViewportSize({width:320,height:680});
+  await vehicleFixture(page);
+  await page.route("**/api/auth/me",r=>r.fulfill({json:{user:{id:"11b9d260-8ccf-4128-8531-e1b862e75505"},messagingEnabled:true}}));
+  await page.route("**/api/couples/{photos,albums}*",r=>r.fulfill({json:{photos:[],albums:[]}}));
+  await page.goto("/space?tab=profile");
+  await expect(page.locator(".nav-item")).toHaveCount(6);
+  const fits = async () => {
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll(".nav-item")].every(el=>el.clientWidth>=44 && el.scrollWidth<=el.clientWidth+1 &&
+       el.getBoundingClientRect().right<=innerWidth))).toBe(true);
+  };
+  await fits();
+  await page.getByRole("tab",{name:"Желания"}).click();
+  await expect(page.getByText("Новое желание")).toBeVisible();
+  await fits();
+  await page.locator(".nav-item").filter({hasText:"Истории"}).click();
+  await expect(page.getByRole("button",{name:"Добавить фото"})).toBeInViewport();
+  await page.getByRole("button",{name:"Записать историю"}).click();
+  const story = page.getByRole("dialog",{name:"Записать историю"});
+  await expect(story.getByLabel("Название")).toBeVisible();
+  await closeDialogAndWaitForHistory(page,()=>story.getByRole("button",{name:"Закрыть окно"}).click());
+  await page.getByRole("button",{name:"Добавить фото"}).click();
+  await expect(page.locator("#couple-photo-file")).toBeInViewport();
+  await page.locator(".nav-item").filter({hasText:"Коллекция"}).click();
+  await expect(page.locator(".module-card")).toHaveCount(12);
+  await page.locator(".module-card").filter({hasText:"Заметки"}).click();
+  await page.getByRole("button",{name:"← Вся коллекция"}).click();
+  await expect(page.getByRole("region",{name:"Недавно открытые разделы"})).toContainText("Заметки");
+  await page.getByRole("button",{name:"Календарь",exact:true}).click();
+  await expect(page.locator("#calendar-year")).toBeHidden();
+  await page.locator('[aria-controls="calendar-period"]').click();
+  await expect(page.locator("#calendar-year")).toBeVisible();
+  await expect(page.locator("button[data-adjacent]").filter({hasText:"янв."})).toHaveCount(1);
+  await fits();
+});
+
+test("device hint follows a saved reminder and respects dismissal", async ({page}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "standalone", {configurable:true,value:true});
+    Object.defineProperty(window, "PushManager", {configurable:true,value:class {}});
+    Object.defineProperty(window, "Notification", {configurable:true,value:{
+      permission:"default",
+      requestPermission:()=>{throw Error("No automatic permission request");}
+    }});
+    if (!navigator.serviceWorker) Object.defineProperty(navigator,"serviceWorker",{value:new EventTarget()});
+  });
+  await vehicleFixture(page);
+  await page.route("**/api/calendar/events",route=>route.fulfill({status:201,json:{}}));
+  await page.goto("/space?tab=home");
+  const hint = page.getByRole("complementary",{name:"Подсказка об уведомлениях"});
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await page.locator(".nav-item").filter({hasText:"Календарь"}).click();
+  async function save() {
+    await page.getByRole("button",{name:"Добавить событие",exact:true}).click();
+    const modal = page.getByRole("dialog",{name:"Новое событие"});
+    await modal.getByLabel("Название").fill("Вечер вдвоём");
+    await closeDialogAndWaitForHistory(page,()=>modal.getByRole("button",{name:"Сохранить событие"}).click());
+  }
+  await save();
+  await expect(hint).toContainText("напоминание о событии");
+  await hint.getByRole("button",{name:"Скрыть подсказку об уведомлениях"}).click();
+  await save();
+  await expect(hint).toHaveCount(0);
 });

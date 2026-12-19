@@ -18,7 +18,7 @@ import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
 import VehiclesPanel from "@/app/space/vehicles-panel";
 import NotificationCenter from "@/app/space/notification-center";
-import { NotificationDeviceProvider, NotificationHint } from "./notification-device";
+import { NotificationDeviceProvider } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
@@ -69,6 +69,7 @@ type HomeSummary = {
 export default function Home() {
   const router = useRouter();
 
+  const photoUploader = useRef<{ open: () => void }>(null);
   const [activeTab, setActiveTab] = useState("home");
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -499,8 +500,11 @@ export default function Home() {
       const section=params.get("section");
       if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
-      setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
-      setVehicleTarget(tab === "profile" && params.get("vehicles") === "1" ? params.get("car") : null);
+      // Legacy calendar links also include settings=1.
+      const vehicle = tab === "profile" && params.get("vehicles") === "1";
+      if (vehicle) setProfileSection("basic");
+      setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
+      setVehicleTarget(vehicle ? params.get("car") : null);
       setCalendarCreateEventRequested(params.get("createEvent") === "1");
     };
     syncTab();
@@ -554,13 +558,14 @@ export default function Home() {
       const vehicle = tab === "profile" && typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId)
         ? data.vehicleId : null;
       if (vehicle) {
-        params.set("settings", "1");
+        setProfileSection("basic");
+        params.set("section", "basic");
         params.set("vehicles", "1");
         params.set("car", vehicle);
       }
-      setProfileSettings(Boolean(vehicle));
+      setProfileSettings(false);
       setVehicleTarget(vehicle);
-      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: Boolean(vehicle), twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
+      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: false, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
@@ -623,17 +628,16 @@ export default function Home() {
         <div className="brand">TWO<span>.</span></div>
       </header>
 
-      <NotificationDeviceProvider account={signingOut ? "" : profileId}>
+      <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
+        activateTab("profile", false);
+        setProfileSettings(true);
+        window.history.pushState({ ...window.history.state, twoTab: "profile", twoProfileSettings: true, twoScrollY: 0 }, "", "/space?tab=profile&settings=1");
+      }}>
       <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
-            <NotificationHint onSettings={()=>{
-              activateTab("profile",false);
-              setProfileSettings(true);
-              window.history.pushState({...window.history.state, twoTab:"profile", twoProfileSettings:true, twoScrollY:0}, "", "/space?tab=profile&settings=1");
-            }}/>
             <div className="home-overview">
               <section className="welcome">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
@@ -712,10 +716,10 @@ export default function Home() {
           <CalendarView accountKey={profileId+":"+(couple?.id??"")} hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         </div>}
         {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
-            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+            {couple ? <CollectionWorkspace key={profileId + ":" + couple.id} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
-          {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+          {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("profile") && <div data-space-tab="profile" hidden={activeTab !== "profile"}>
           <section className="couple-page">
@@ -725,6 +729,9 @@ export default function Home() {
                 setProfileSettings(true);
                 const params = new URLSearchParams(window.location.search);
                 params.set("tab", "profile");
+                params.delete("vehicles");
+                params.delete("car");
+                setVehicleTarget(null);
                 params.set("settings", "1");
                 window.history.pushState({ ...(window.history.state ?? {}), twoTab: "profile", twoProfileSettings: true }, "", `/space?${params.toString()}`);
               }} aria-label="Настройки аккаунта" title="Настройки аккаунта" className="grid size-12 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] transition hover:bg-[var(--ivory)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--forest)]">
@@ -745,14 +752,12 @@ export default function Home() {
                   setVehicleTarget(null);
                   window.history.replaceState({ ...(window.history.state ?? {}), twoProfileSettings: false }, "", `/space?${params.toString()}`);
                 }
-              }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← {vehicleTarget ? "Назад" : "Назад в профиль"}</button>
+              }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
                 <NotificationCenter />
               </section>
-              <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
-                hasCouple={Boolean(couple)} initialOpen={Boolean(vehicleTarget)} focusId={vehicleTarget} />
               <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
               <p className="eyebrow">АККАУНТ</p><h3 className="mt-1 font-serif text-lg">Безопасность аккаунта</h3>
               <form onSubmit={handlePasswordChange} className="mt-3 grid gap-3">
@@ -771,23 +776,27 @@ export default function Home() {
                 {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
               </div>
 
-              {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
-                <p className="eyebrow">ОСНОВНОЕ</p>
-                {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
-                <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
-                <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
-                <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
-                {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
-                <label className="grid gap-1 text-sm">Фото профиля · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
-                {selectedAvatarFile && avatarStage && <div className="rounded-xl bg-[var(--ivory)] p-3 text-sm" role="status">{avatarStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${avatarProgress}%`}<progress aria-label="Прогресс загрузки фото профиля" max={100} value={avatarStage === "processing" ? 100 : avatarProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
-                {selectedAvatarFile && !uploadingAvatar && avatarMessage && <button type="button" onClick={() => void uploadAvatarFile(selectedAvatarFile)} className="justify-self-start rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Повторить загрузку фото</button>}
-                {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[var(--color-error)] underline">Удалить фото профиля</button>}
-                {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
-                <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
-              </form>}
+              {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
+                <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
+                  hasCouple={Boolean(couple)} initialOpen={Boolean(vehicleTarget)} focusId={vehicleTarget} />
+                <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
+                  <p className="eyebrow">ОСНОВНОЕ</p>
+                  {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
+                  <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
+                  <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
+                  <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
+                  {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
+                  <label className="grid gap-1 text-sm">Фото профиля · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
+                  {selectedAvatarFile && avatarStage && <div className="rounded-xl bg-[var(--ivory)] p-3 text-sm" role="status">{avatarStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${avatarProgress}%`}<progress aria-label="Прогресс загрузки фото профиля" max={100} value={avatarStage === "processing" ? 100 : avatarProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
+                  {selectedAvatarFile && !uploadingAvatar && avatarMessage && <button type="button" onClick={() => void uploadAvatarFile(selectedAvatarFile)} className="justify-self-start rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Повторить загрузку фото</button>}
+                  {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[var(--color-error)] underline">Удалить фото профиля</button>}
+                  {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
+                  <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
+                </form>
+              </div>}
 
               {(profileSection === "preferences" || profileSection === "wishlist") && <ProfilePanels key={profileSection} hasCouple={Boolean(couple)} gender={profileGender} initialTab={profileSection} showTabs={false} panelId={`profile-panel-${profileSection}`} labelId={`profile-tab-${profileSection}`} focusWishlistItemId={profileSection === "wishlist" ? focusWishlistItemId : null} />}
               {profileSection === "we" && <div id="profile-panel-we" role="tabpanel" aria-labelledby="profile-tab-we" className="mt-5 grid gap-5">
@@ -818,8 +827,9 @@ export default function Home() {
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={() => activateTab(tab.id)}
           >
-            <span className="nav-icon">{tab.icon}{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
-            <span>{tab.label}</span>
+            <span className="nav-icon"><span aria-hidden="true">{tab.icon}</span>{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
+            {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
+              : <span>{tab.label}</span>}
           </button>
         ))}
       </nav>

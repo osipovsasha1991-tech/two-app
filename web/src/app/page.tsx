@@ -54,7 +54,7 @@ export default function LandingPage() {
       <section className="landing-hero">
         <div className="hero-copy">
           <p className="landing-eyebrow">
-            A PRIVATE WORLD FOR TWO
+            ТОЛЬКО ДЛЯ ДВОИХ
           </p>
 
           <h1>
@@ -95,7 +95,7 @@ export default function LandingPage() {
             priority
           />
           <div className="photo-caption">
-            <span>YOUR STORY</span>
+            <span>ВАША ИСТОРИЯ</span>
             <span>01 — ∞</span>
           </div>
           <div className="hero-stamp">together<br />is a place</div>
@@ -107,7 +107,7 @@ export default function LandingPage() {
       </section>
 
       <section className="landing-intro" id="about">
-        <p className="landing-eyebrow">MORE THAN AN APP</p>
+        <p className="landing-eyebrow">ВОЗМОЖНОСТИ TWO</p>
 
         <h2>
           Не просто приложение.
@@ -125,7 +125,7 @@ export default function LandingPage() {
       <section className="landing-features" id="features">
         <div className="features-heading">
           <div>
-            <p className="landing-eyebrow">MADE FOR TWO</p>
+            <p className="landing-eyebrow">ДЛЯ ВАС ДВОИХ</p>
             <h2>
               Всё ваше.
               <br />
@@ -161,11 +161,11 @@ export default function LandingPage() {
           <br />
           то, что <em>создаётся вместе.</em>
         </h2>
-        <p>TWO — YOUR WORLD, JUST FOR TWO.</p>
+        <p>TWO — ВАШ МИР ДЛЯ ДВОИХ.</p>
       </section>
 
       <section className="landing-final">
-        <p className="landing-eyebrow">YOUR TWO STARTS HERE</p>
+        <p className="landing-eyebrow">ПЕРВЫЙ ШАГ</p>
         <h2>
           Создайте
           <br />

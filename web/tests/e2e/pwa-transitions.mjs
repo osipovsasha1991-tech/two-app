@@ -132,6 +132,7 @@ try {
   const calendar=await ctx.newPage();
   await calendar.goto(home+"?tab=calendar",{waitUntil:"domcontentloaded"});
   step("3.4.7 calendar");
+  await calendar.locator('[aria-controls="calendar-period"]').click();
   await calendar.locator("#calendar-year").waitFor();
   step("3.4.7 controller");
   await ready(calendar,a);

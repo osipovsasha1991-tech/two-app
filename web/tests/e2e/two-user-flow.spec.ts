@@ -154,17 +154,30 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     await page.getByRole("button",{name:/^Уведомления/}).click();
     await expect(panel).toBeVisible();
   };
+  async function saveReminder(target: Page) {
+    await target.goto(home+"?tab=calendar");
+    await target.getByRole("button",{name:"Добавить событие",exact:true}).click();
+    const dialog=target.getByRole("dialog",{name:"Новое событие"});
+    await dialog.getByLabel("Название").fill("Проверка уведомлений");
+    await dialog.getByRole("button",{name:"Сохранить событие"}).click();
+    await expect(dialog).toHaveCount(0);
+  }
   await platform(page,device);
   await page.goto(home);
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await saveReminder(page);
   await expect(hint).toContainText(mobile?"На вашем iPhone не включены уведомления":"На вашем устройстве не включены уведомления");
   expect(await metrics()).toEqual([0,0]);
   const dismiss=hint.getByRole("button",{name:"Скрыть подсказку об уведомлениях"});
   expect((await dismiss.boundingBox())!.width).toBeGreaterThanOrEqual(44);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:testInfo.outputPath("notification-home.png")});
+  await page.screenshot({path:testInfo.outputPath("notification-after-save.png")});
   await dismiss.click();
   await expect(hint).toHaveCount(0);
-  await page.reload();
+  await saveReminder(page);
+  await expect(hint).toHaveCount(0);
+  await page.goto(home);
   await expect(page.locator(".welcome")).toBeVisible();
   await expect(hint).toHaveCount(0);
   await page.evaluate(()=>localStorage.setItem("test:update","1"));
@@ -186,7 +199,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     const second=await b.newPage();
     const other="http://push-sink:8765/push/"+randomUUID();
     await platform(second,other);
-    await second.goto(home);
+    await saveReminder(second);
     const secondHint=second.getByRole("complementary",{name:"Подсказка об уведомлениях"});
     await secondHint.getByText("Включить уведомления").click();
     await expect(secondHint).toHaveCount(0);
@@ -686,12 +699,13 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await calendarDialog.getByRole("button", { name: "Сохранить событие" }).click();
     await expect(page.getByRole("heading", { name: uiEventTitle, exact: true })).toBeVisible();
     await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
+    await page.locator('[aria-controls="calendar-period"]').click();
     const monthSelector = page.getByRole("combobox", { name: "Месяц" });
     const yearSelector = page.getByRole("combobox", { name: "Год" });
     const workspace = page.locator(".calendar-workspace");
     const info = workspace.locator(".calendar-selected-day [data-day-kind]");
     const choose = async (label:string, day:number) => {
-      const cell = workspace.locator("button[data-day-kind]").filter({hasText:new RegExp("^"+day+"$")});
+      const cell = workspace.locator('button[data-day-kind]:not([data-adjacent])').filter({hasText:new RegExp("^"+day+"$")});
       await expect(cell).toHaveAccessibleName(new RegExp(label));
       await cell.click();
       await expect(info).toHaveText(label);

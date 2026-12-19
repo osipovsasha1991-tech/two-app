@@ -277,14 +277,14 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
   const startYear = start.getUTCFullYear();
   const endYear = end.getUTCFullYear();
 
-  function add(sourceId, date, title, scope = "couple", category = "other") {
+  function add(sourceId, date, title, scope = "couple", category = "other", extra = {}) {
     const key = dateKeyUtc(date);
     const timestamp = date.getTime();
     // Date-only milestones occupy the whole UTC calendar day, including when
     // a request starts later that day (for example the home page's current time).
     if (timestamp >= end.getTime() || timestamp + 86400000 <= start.getTime()) return;
     output.push({
-      id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
+      ...extra, id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
       allDay: true, location: null, url: null, recurrence: { frequency: "none", interval: 1, until: null }, reminders: [],
       visibility: scope === "personal" ? "private" : "partner", canEdit: false, exceptions: [], scope, automatic: true,
     });
@@ -296,7 +296,7 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
     const sourceId = person.user_id || person.id;
     if (!sourceId) continue;
     const name = typeof person.display_name === "string" && person.display_name.trim() ? person.display_name.trim() : null;
-    for (let year = startYear; year <= endYear; year += 1) {
+    for (let year = startYear; year <= endYear + 1; year += 1) {
       const parts = person.birth_day
         ? { day: person.birth_day, month: person.birth_month, year: person.birth_year }
         : { day: Number(birth.slice(8)), month: Number(birth.slice(5, 7)), year: Number(birth.slice(0, 4)) };
@@ -306,7 +306,13 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
       const age = projected.age;
       const label = name ? `День рождения · ${name}` : "День рождения";
       const personal = (person.birthday_visibility ?? person.visibility) === "private";
-      add(`birthday-${sourceId}`, occurrence, age > 0 ? `${label} · ${russianAge(age)}` : label, personal ? "personal" : "couple", "birthday");
+      add(`birthday-${sourceId}`, occurrence, age > 0 ? `${label} · ${russianAge(age)}` : label, personal ? "personal" : "couple", "birthday",
+        { reminderDays: person.reminder_days });
+      if (person.reminder_days > 0) {
+        add("advance-birthday-" + sourceId, new Date(occurrence.getTime() - person.reminder_days * 86400000),
+          "Напоминание · " + label + " · " + projected.date.split("-").reverse().join("."),
+          personal ? "personal" : "couple", "birthday", { advance: true });
+      }
     }
   }
 

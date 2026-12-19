@@ -18,6 +18,37 @@ const activeDialogHistoryIds = new Set<string>();
 
 export default function AppDialog({ title, description, children, onClose, closeDisabled = false, fullScreen = false, stickyHeader = true, showCloseButton = true, closeButtonLabel = "Закрыть окно" }: AppDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const header = headerRef.current;
+    const dialog = dialogRef.current;
+    if (!stickyHeader || !dialog || !header) return;
+    // Leave room for the label when native validation scrolls to the first invalid input.
+    const measure = () => { dialog.style.scrollPaddingTop = (header.offsetHeight + 36) + "px"; };
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    measure();
+    // Some mobile browsers ignore scroll-padding when they focus an invalid field.
+    let frame = 0;
+    function revealInvalid(event: Event) {
+      const field = event.target;
+      if (frame || !(field instanceof HTMLElement)) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!dialog || !header || !dialog.contains(field)) return;
+        const top = field.getBoundingClientRect().top - 32;
+        const visibleTop = header.getBoundingClientRect().bottom + 4;
+        if (top < visibleTop) dialog.scrollBy({ top: top - visibleTop, behavior: "instant" });
+      });
+    }
+    dialog.addEventListener("invalid", revealInvalid, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      dialog.removeEventListener("invalid", revealInvalid, true);
+      dialog.style.removeProperty("scroll-padding-top");
+    };
+  }, [stickyHeader]);
   const onCloseRef = useRef(onClose);
   const closeDisabledRef = useRef(closeDisabled);
   const closedByHistoryRef = useRef(false);
@@ -155,7 +186,7 @@ export default function AppDialog({ title, description, children, onClose, close
   return (
     <div className={`two-dialog-backdrop fixed inset-0 z-50 flex justify-center bg-[#17251e]/45 ${fullScreen ? "items-stretch p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4" : "items-end p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6"}`} onMouseDown={closeOnBackdrop}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} className={`two-dialog ${fullScreen ? "two-dialog--fullscreen h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-w-none rounded-none p-4 sm:h-[92dvh] sm:max-h-[92dvh] sm:w-full sm:max-w-5xl sm:rounded-[1.75rem] sm:p-6" : "max-h-[min(90dvh,720px)] max-w-md rounded-[1.75rem] p-4 sm:p-5"} w-full overflow-y-auto border border-white/60 bg-[var(--paper)] text-[var(--ink)] shadow-2xl outline-none`}>
-        <div className={stickyHeader ? "sticky top-0 z-10 -mx-4 bg-[var(--paper)] px-4 pb-3 pt-2 sm:-mx-5 sm:px-5" : ""}>
+        <div ref={headerRef} className={stickyHeader ? "sticky top-0 z-10 -mx-4 bg-[var(--paper)] px-4 pb-3 pt-2 sm:-mx-5 sm:px-5" : ""}>
           <p className="mb-3 text-[10px] font-semibold tracking-[0.24em] text-[var(--gold)]">TWO</p>
           <div className="flex items-start justify-between gap-3">
             <h2 id={titleId} className="min-w-0 font-serif text-2xl">{title}</h2>

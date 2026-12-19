@@ -36,6 +36,20 @@ const modules: Module[] = [
 
 
 
+const groups = [
+  { title: "На каждый день", ids: ["shopping", "recipe", "finance"] },
+  { title: "Планы и привычки", ids: ["task", "goal", "habit"] },
+  { title: "Время вдвоём", ids: ["date_idea", "place", "trips"] },
+  { title: "Сохранённое", ids: ["note", "link", "media"] },
+];
+
+function readRecent(key: string) {
+  try {
+    const ids: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id): id is string => modules.some(item => item.id === id)).slice(0, 3) : [];
+  } catch { return []; }
+}
+
 export default function CollectionWorkspace({
   focusEntryId,
   focusTripId,
@@ -49,6 +63,8 @@ export default function CollectionWorkspace({
   currentUserId?: string;
   members: Array<{ user_id: string; display_name: string | null }>;
 }) {
+  const recentKey = "two.collection.recent:" + currentUserId;
+  const [recent, setRecent] = useState<string[]>(() => currentUserId ? readRecent(recentKey) : []);
   const [activeModule, setActiveModule] = useState<string | null>(null);
   const [summary, setSummary] = useState<SummaryEntry[]>([]);
   const [loadingSummary, setLoadingSummary] = useState(true);
@@ -68,6 +84,11 @@ export default function CollectionWorkspace({
 
   function navigateToModule(moduleId: string) {
     if (!modules.some((module) => module.id === moduleId)) return;
+    const next = [moduleId, ...recent.filter(id => id !== moduleId)].slice(0, 3);
+    setRecent(next);
+    if (currentUserId) {
+      try { sessionStorage.setItem(recentKey, JSON.stringify(next)); } catch { /* session storage is optional */ }
+    }
     setActiveModule(moduleId);
     const params = new URLSearchParams(window.location.search);
     params.set("tab", "collection");
@@ -159,18 +180,33 @@ export default function CollectionWorkspace({
       <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">Идеи, привычки и планы собраны по своим местам — выберите, с чего начнёте сегодня.</p>
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
-    <div className="grid grid-cols-1 gap-3 min-[440px]:grid-cols-2 xl:grid-cols-3">
-      {modules.map((module) => {
-        const count = module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
+    {recent.length > 0 && <section aria-label="Недавно открытые разделы">
+      <h2 className="font-serif text-xl">Недавно открывали</h2>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {recent.map(id => <button key={id} type="button" onClick={() => navigateToModule(id)}
+          className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--forest)]">
+          {modules.find(item => item.id === id)?.title}
+        </button>)}
+      </div>
+    </section>}
+    {groups.map(group => <section key={group.title}>
+      <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {modules.filter(item => group.ids.includes(item.id)).map((module) => {
+        const count = loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
         return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>
-            <span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-xs text-[var(--muted)]">{count === null ? "открыть" : loadingSummary ? "…" : `${count} ${russianEntryNoun(count)}`}</span>
+            <span className="flex items-center gap-2 text-xs text-[var(--muted)]">
+              {count !== null && <span>{count} {russianEntryNoun(count)}</span>}
+              <span aria-hidden="true" className="text-xl">›</span>
+            </span>
           </div>
-          <h2 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h2>
+          <h3 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h3>
           <p className="module-card-description mt-1 text-sm leading-5 text-[var(--muted)]">{module.description}</p>
         </button>;
       })}
-    </div>
+      </div>
+    </section>)}
   </section>;
 }

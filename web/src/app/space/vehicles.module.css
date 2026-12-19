@@ -68,3 +68,12 @@
 .option fieldset { margin: .35rem 0 .75rem }
 .primary, .remove { min-height: 44px; padding: .8rem; border-radius: .8rem; font-weight: 500; width: 100% }
 .remove { border: 1px solid var(--color-error); color: var(--color-error) }
+
+.cover { width:100%; height:auto; max-height:15rem; object-fit:contain; border-radius:.9rem; margin:.5rem 0; background:var(--ivory) }
+.file { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-width:0; font-size:.84rem }
+.file a, .file button { display:flex; align-items:center; min-height:44px; color:var(--forest); overflow-wrap:anywhere; min-width:0 }
+.file a, .note a { text-decoration:underline; text-underline-offset:.2em }
+.file button { flex:none; color:var(--color-error) }
+.pick { color:var(--forest) }
+.pick input::file-selector-button { background:var(--forest); color:var(--paper); padding:.45rem .7rem; border:0; border-radius:.5rem; margin-right:.6rem }
+.form select { min-width:0; max-width:100% }
