@@ -184,7 +184,7 @@ class BetaTests(unittest.TestCase):
                     else:
                         info["TWOServiceHost"] = self.ipa_host
                 if self.failure == "IPA name" and identifier == APP:
-                    info["CFBundleDisplayName"] = "TWO"
+                    info["CFBundleDisplayName"] = "TWO Stage"
                 base = "Payload/" + bundle.relative_to(self.bundles[0][0].parent).as_posix()
                 archive.writestr(base + "/Info.plist", plistlib.dumps(info))
                 archive.writestr(base + "/" + bundle.stem, (bundle / bundle.stem).read_bytes())
