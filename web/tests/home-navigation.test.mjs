@@ -144,7 +144,7 @@ test("the home highlights one next event directly after the days card and routes
   assert.match(home, /homeSummary\?\.nextEvents\?\.\[0\]/u);
   assert.doesNotMatch(home, /homeSummary\.nextEvents\.map/u, "the former duplicate list is removed");
   assert.match(home, /eventId: event\.id, eventDate: event\.startsAt/u);
-  assert.match(home, /Пока нет ближайших событий/u);
+  assert.match(home, /Планов пока нет/u);
   assert.match(home, /createEvent: true/u);
   assert.match(home, /setCalendarCreateEventRequested\(data\.createEvent === true\)/u);
   assert.match(home, /openCreateEvent=\{calendarCreateEventRequested\}/u);
@@ -153,21 +153,21 @@ test("the home highlights one next event directly after the days card and routes
 });
 
 test("home block DOM order stays fixed on mobile and desktop despite data states", () => {
-  const welcome = home.indexOf('<section className="welcome">');
+  const welcome = home.indexOf('<section className="welcome ');
   const cover = home.indexOf('alt="Общая фотография пары"', welcome);
   const feature = home.indexOf('<div className="home-feature-grid">');
   const days = home.indexOf('<section className="days-card">', feature);
   const event = home.indexOf('<section aria-label="Ближайшее событие"', feature);
   const actions = home.indexOf('<div className="home-actions-grid">', event);
-  const createEvent = home.indexOf('<section className="create-event-prompt', actions);
-  const quick = home.indexOf('<section className="quick-section">', actions);
-  const content = home.indexOf('<div className="home-content-grid">', quick);
+  const createEvent = home.indexOf('<div className="create-event-prompt', actions);
+  const content = home.indexOf('<div className="home-content-grid">', createEvent);
+  const shopping = home.indexOf('<Shopping home', content);
   const trip = home.indexOf('ВАШЕ ПУТЕШЕСТВИЕ', content);
   const tasks = home.indexOf('ВАШИ ДЕЛА', content);
   const wishlist = home.indexOf('ИДЕИ ДЛЯ ПАРТНЁРА', content);
   const memories = home.indexOf('Недавние моменты', content);
   assert.ok(welcome >= 0 && cover > welcome && days > feature && event > days);
-  assert.ok(createEvent > event && quick > createEvent);
+  assert.ok(createEvent > event && content > createEvent && shopping > content && trip > shopping);
   assert.ok(trip > content && tasks > trip && wishlist > tasks && memories > wishlist);
   assert.match(home, /homeSummary\?\.errors\?\.includes\("nextEvents"\)[\s\S]*Не удалось загрузить ближайшее событие[\s\S]*Повторить/u);
   assert.match(home, /homeSummaryLoadError \? <div[\s\S]*Не удалось обновить главную[\s\S]*retryHomeSummary/u);

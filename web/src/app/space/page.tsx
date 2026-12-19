@@ -1,5 +1,5 @@
-
 "use client";
+import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
 import { useUpdateBlocker } from "../pwa-activity";
 import { APP_VERSION } from "../pwa-version";
@@ -623,6 +623,8 @@ export default function Home() {
     );
   }
 
+  const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
+  const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -634,66 +636,59 @@ export default function Home() {
         setProfileSettings(true);
         window.history.pushState({ ...window.history.state, twoTab: "profile", twoProfileSettings: true, twoScrollY: 0 }, "", "/space?tab=profile&settings=1");
       }}>
-      <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
+      <ConfirmationProvider><ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             <div className="home-overview">
-              <section className="welcome">
+              <section className="welcome relative has-[img]:pr-16">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
                 <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
-                <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
-                {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mt-4 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
+
+                {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="absolute right-0 top-0 size-14 rounded-2xl object-cover" />}
               </section>
 
               <div className="home-feature-grid">
                 {couple ? <section className="days-card">
-                  <p className="eyebrow light">ВАША ИСТОРИЯ</p>
+                  <details className="relative z-10">
+                    <summary className="flex min-h-11 cursor-pointer flex-wrap items-baseline gap-x-3">
                   <div className="days-number">{homeSummary && Object.hasOwn(homeSummary, "daysTogether") ? homeSummary.daysTogether ?? "—" : "—"}</div>
                   <h2 className="first-letter:uppercase">{russianDayNoun(homeSummary?.daysTogether ?? 0)} {homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h2>
+                      <span className="ml-auto text-sm underline underline-offset-4">Даты</span>
+                    </summary>
                   <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
                   {homeSummary?.daysFromRelationshipStart && homeSummary.daysInTwo !== null && homeSummary.daysInTwo !== undefined && <p className="mt-1 text-xs text-white/75">Пространству TWO — {russianDayCount(homeSummary.daysInTwo)}</p>}
+                  </details>
                   {homeSummary?.errors?.includes("relationship") && <button type="button" onClick={retryHomeSummary} className="mt-2 text-sm text-white underline">Повторить</button>}
                   <div className="card-decoration">TWO</div>
                 </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
                 <section aria-label="Ближайшее событие" className="next-event-card relative rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
-                  <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
+                {!noPlans && <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>}
                   {homeSummary?.errors?.includes("nextEvents") ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось загрузить ближайшее событие.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
                     : homeSummary?.nextEvents?.[0] ? (() => {
                       const event = homeSummary.nextEvents[0];
                       const eventDate = new Date(event.startsAt);
                       return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 block w-full rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)] after:absolute after:inset-0">
                         <span className="block truncate font-medium">{event.title}</span>
-                        <span className="mt-1 block text-sm text-[var(--muted)]">{event.relativeDate && event.relativeDate+" · "}{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span>
+                        <span className="mt-1 block text-sm text-[var(--muted)]">{event.relativeDate && event.relativeDate+" · "}{eventDate.toLocaleString("ru-RU", { day: "numeric", month: "long", ...(event.allDay ? {} : {hour:"2-digit", minute:"2-digit"}), timeZone: event.allDay ? "UTC" : undefined })}</span>
                       </button>;
-                    })() : homeSummary ? <p className="mt-2 text-sm text-[var(--muted)]">Пока нет ближайших событий</p>
+                    })() : homeSummary ? <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-[var(--muted)]">Планов пока нет</p><div>{createEventButton}</div></div>
                       : homeSummaryLoadError ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось обновить главную.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
                         : <p className="mt-2 text-sm text-[var(--muted)]">Загружаем событие…</p>}
                 </section>
               </div>
 
-              <div className="home-actions-grid">
-                <section className="create-event-prompt rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
-                  <p className="eyebrow">ВАШИ ПЛАНЫ</p>
-                  <h2 className="mt-1 font-serif text-xl">Запланируйте следующий момент</h2>
-                  <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="mt-3 w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>
-                </section>
-
-                <section className="quick-section">
-                  <div className="section-heading"><p className="eyebrow">ВАШ МИР</p><h2>Что создадим сегодня?</h2></div>
-                  <div className="quick-grid">
-                    <button onClick={() => activateTab("calendar")} className="quick-card"><span>▦</span><strong>Календарь</strong><small>Даты и планы</small></button>
-                    <button onClick={() => activateTab("memories")} className="quick-card"><span>♡</span><strong>Воспоминания</strong><small>Моменты вместе</small></button>
-                    <button onClick={() => activateTab("collection")} className="quick-card"><span>◇</span><strong>Коллекция</strong><small>То, что нравится</small></button>
-                    <button onClick={() => activateTab("profile")} className="quick-card"><span>∞</span><strong>Профиль</strong><small>О вас и ваших предпочтениях</small></button>
-                  </div>
-                </section>
-              </div>
+              {!noPlans && <div className="home-actions-grid">
+                <div className="create-event-prompt sm:col-span-full">
+                  {createEventButton}
+                </div>
+              </div>}
             </div>
 
             <div className="home-content-grid">
+                {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : homeSummary?.nextTrip && <section className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
               {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
@@ -709,7 +704,7 @@ export default function Home() {
                 : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
               {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} {russianEntryNoun(summary.expenseCount)}</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
-              {couple && activeTab==="home" && <Shopping home/>}
+
             </div>
         </div>}
         {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>
@@ -848,7 +843,7 @@ export default function Home() {
         </div>
       </AppDialog>}
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
-      </ShareProvider>
+      </ShareProvider></ConfirmationProvider>
       </NotificationDeviceProvider>
     </main>
   );

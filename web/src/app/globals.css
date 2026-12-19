@@ -2053,3 +2053,5 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .chat-room small {display:block;font-size:11px;opacity:.85}
 .chat-room header .chat-down{flex:none;width:44px;height:44px;border-radius:50%;background:var(--forest);color:white}
 @media (max-width:380px){.chat-room header:has(.chat-down){gap:4px}}
+
+.two-confirmation .two-dialog-backdrop { z-index: 200 }

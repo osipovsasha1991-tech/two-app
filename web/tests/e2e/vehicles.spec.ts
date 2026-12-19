@@ -97,6 +97,10 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   }]);
   const car = panel.getByRole("article");
   await expect(car.locator("img")).toHaveCount(0);
+  await expect(car.getByText("Только мне", {exact:true})).toBeVisible();
+  await expect(car.locator("details")).not.toHaveAttribute("open","");
+  await expect(car.getByText("ОСАГО", {exact:true}).first()).toBeVisible();
+  await expect(car.getByRole("button",{name:"Удалить"})).toBeHidden();
   await expect(car).toContainText(/65\s?500,50?\s*₽/);
   await car.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
   await car.screenshot({ path: info.outputPath("vehicle.png"), scale: "css" });
@@ -126,6 +130,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   await expect(selected).toHaveCount(0);
   await upcoming.getByRole("button", { name: /ОСАГО/ }).click();
   await selected.getByRole("button", { name: "Открыть автомобиль" }).click();
+  await car.locator("summary").first().click();
   await car.getByRole("button", { name: "Удалить" }).click();
   await expect(dialog).toHaveAccessibleName("Удалить автомобиль?");
   expect(vehicles()).toHaveLength(1);
@@ -259,6 +264,46 @@ test("vehicle validation leaves make and error visible below the sticky dialog h
   })).toBe(true);
 });
 
+test("Escape closes only the sharing confirmation and keeps the draft album", async ({page}) => {
+  await vehicleFixture(page);
+  await page.route("**/api/couples/{photos,albums}*",r=>r.fulfill({json:{photos:[],albums:[]}}));
+  await page.goto("/space?tab=memories");
+  await page.getByRole("button",{name:"Новый альбом"}).click();
+  const album = page.getByRole("dialog",{name:"Новый альбом"});
+  await album.getByLabel("Название").fill("Декабрь");
+  await album.getByLabel("Доступ альбома").selectOption("shared");
+  await album.getByRole("button",{name:"Сохранить альбом"}).click();
+  const confirmation = page.getByRole("dialog",{name:"Создать альбом?"});
+  await expect(confirmation).toBeVisible();
+  await closeDialogAndWaitForHistory(page,()=>page.keyboard.press("Escape"));
+  await expect(confirmation).toBeHidden();
+  await expect(album.getByLabel("Название")).toHaveValue("Декабрь");
+});
+
+test("compact home separates relationship dates, plans and remaining shopping", async ({page}) => {
+  await page.setViewportSize({width:320,height:640});
+  await vehicleFixture(page);
+  await page.route("**/api/home/summary*", route=>route.fulfill({json:{
+    daysTogether:100, daysFromRelationshipStart:true, relationshipStartDate:"2026-09-10", daysInTwo:130, nextEvents:[]
+  }}));
+  await page.route("**/api/couples/shopping-lists*", route=>route.fulfill({json:{lists:[
+    {id:"1",name:"Куплено всё",itemCount:2,purchasedCount:2},
+    {id:"2",name:"Нужно купить",itemCount:2,purchasedCount:1}
+  ]}}));
+  await page.goto("/space?tab=home");
+  const dates = page.locator(".days-card");
+  await expect(dates).toContainText("100");
+  const event = page.getByRole("region",{name:"Ближайшее событие"});
+  await expect(event.getByText("Планов пока нет")).toBeInViewport();
+  await expect(event.getByRole("button",{name:"Создать событие"})).toBeInViewport();
+  await expect(page.getByRole("button",{name:"Создать событие"})).toHaveCount(1);
+  await expect(dates.getByText(/Пространству TWO/)).toBeHidden();
+  await dates.locator("summary").click();
+  await expect(dates.getByText(/Пространству TWO/)).toBeVisible();
+  await expect(page.getByText("Нужно купить")).toBeVisible();
+  await expect(page.getByText("Куплено всё")).toHaveCount(0);
+});
+
 test("narrow profile, memories, collection and calendar remain usable", async ({page}) => {
   await page.setViewportSize({width:320,height:680});
   await vehicleFixture(page);
@@ -285,6 +330,13 @@ test("narrow profile, memories, collection and calendar remain usable", async ({
   await expect(page.locator("#couple-photo-file")).toBeInViewport();
   await page.locator(".nav-item").filter({hasText:"Коллекция"}).click();
   await expect(page.locator(".module-card")).toHaveCount(12);
+  const search = page.getByRole("searchbox", {name:"Поиск по разделам"});
+  await search.fill("  ССЫЛК  ");
+  await expect(page.locator(".module-card")).toHaveCount(1);
+  await expect(page.locator(".module-card")).toContainText("Ссылки");
+  await search.fill("несуществующий раздел");
+  await expect(page.locator(".module-card")).toHaveCount(0);
+  await search.clear();
   await page.locator(".module-card").filter({hasText:"Заметки"}).click();
   await page.getByRole("button",{name:"← Вся коллекция"}).click();
   await expect(page.getByRole("region",{name:"Недавно открытые разделы"})).toContainText("Заметки");

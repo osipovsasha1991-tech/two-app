@@ -165,7 +165,7 @@ try {
   const photo=await ctx.newPage();
   await photo.goto(home+"?tab=memories",{waitUntil:"domcontentloaded"});
   await ready(photo,a);
-  photo.on("dialog",d=>d.accept());
+
   await photo.getByRole("button",{name:"Добавить фото",exact:true}).first().click();
   const bytes=await sharp({create:{width:120,height:120,channels:3,background:"#354"}}).png().toBuffer();
   await photo.locator("#couple-photo-file").setInputFiles({name:"update.png",mimeType:"image/png",buffer:bytes});
@@ -177,6 +177,7 @@ try {
     };
   });
   await photo.getByRole("button",{name:"Загрузить фотографию",exact:true}).click();
+  if(await photo.locator(".two-confirmation").count()) await photo.getByRole("button",{name:"Загрузить фото",exact:true}).click();
   await until(()=>photo.evaluate(()=>!!window.resumePhoto));
   const navigations=new Map();
   for(const p of [calendar,profile,shopping,photo,chat]){

@@ -213,7 +213,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     await secondHint.getByRole("button",{name:"Настройки уведомлений в TWO"}).click();
     const settings=second.getByRole("region",{name:"Диагностика устройства"});
     await expect(settings).toContainText(mobile?"Разрешите уведомления для TWO в настройках iPhone":"Разрешите уведомления для TWO в настройках устройства");
-    await settings.getByRole("button",{name:"Восстановить уведомления"}).click();
+    await expect(settings.getByRole("button",{name:"Восстановить уведомления"})).toHaveCount(0);
     expect(await second.evaluate(()=>localStorage.getItem("test:prompts"))).toBe("1");
     await second.evaluate(()=>{
       localStorage.setItem("test:permission","granted");
@@ -312,6 +312,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("home");
     await home.click();
     await expect(page).toHaveURL(base+"&shopping="+id);
+    await page.locator("article summary[aria-label^=Действия]").first().click();
     await click("Изменить товар");
     await dialog.getByLabel("Название").fill("Яблоки зелёные");
     await save();
@@ -324,6 +325,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("expanded");
     await save();
     const milk=page.locator("article").filter({hasText:"Молоко"});
+    if (!await milk.locator("details[open]").count()) await milk.locator("summary").click();
     await milk.getByLabel("Изменить товар").click();
     await dialog.getByText("Дополнительные параметры").click();
     await dialog.getByLabel(/Цена/).fill("124,50");
@@ -354,6 +356,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("items");
     await partner.getByLabel("Вернуть в активные").click();
     await expect(milk.getByLabel("Куплено")).toBeVisible({timeout:22000});
+    if (!await milk.locator("details[open]").count()) await milk.locator("summary").click();
     await milk.getByLabel("Удалить товар").click();
     await dialog.getByRole("button",{name:"Удалить",exact:true}).click();
     await expect(milk).toHaveCount(0);
@@ -783,11 +786,12 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByPlaceholder("Название").fill("TWO E2E edited New Year route");
     await page.getByRole("button", { name: "Сохранить маршрут" }).click();
     await expect(page.getByText("TWO E2E edited New Year route")).toBeVisible();
-    page.once("dialog", (dialog) => dialog.accept());
+
     const removePoint=page.getByRole("button", { name: "Удалить TWO E2E edited New Year route" });
     // Saving collapses the editor. Centre the short action above the fixed mobile bar.
     await removePoint.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
     await removePoint.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Удалить", exact:true}).click();
     await expect(page.getByText("TWO E2E edited New Year route")).toHaveCount(0);
     const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
     expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
@@ -1279,11 +1283,13 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
     await expect(section.getByRole("alert")).toContainText("Выберите PDF");
     await section.getByRole("button",{name:"Убрать"}).click();
     const remove = section.getByRole("button",{name:"Удалить ticket.pdf"});
-    page.once("dialog", d=>d.dismiss());
+
     await remove.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Отмена"}).click();
     await expect(link(pdf.name)).toBeVisible();
-    page.once("dialog", d=>d.accept());
+
     await remove.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Удалить файл"}).click();
     await expect(link(pdf.name)).toHaveCount(0);
     await api(partner,"GET",src,undefined,404);
     await page.getByRole("button",{name:"← Все путешествия"}).click();

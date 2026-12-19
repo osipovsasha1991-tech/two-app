@@ -1,4 +1,5 @@
 "use client";
+import {useConfirmation} from "@/components/confirmation";
 import {ShareButton} from "./smart-cards";
 
 import { Fragment, useImperativeHandle, type Ref, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -19,6 +20,7 @@ const MAX_QUEUE_BYTES = 120 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { uploaderRef?: Ref<{ open: () => void }>; focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
+  const ask = useConfirmation();
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [events, setEvents] = useState<EventOption[]>([]);
@@ -221,7 +223,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     }
     const targetAlbum = albums.find((album) => album.id === albumId);
     const photoVisibility = targetAlbum?.visibility ?? visibility;
-    if (photoVisibility === "shared" && !window.confirm("Все выбранные фотографии будут видны вашему партнёру. Продолжить?")) return;
+    if (photoVisibility === "shared" && !await ask("Загрузить фото", "Все выбранные фотографии будут видны вашему партнёру. Продолжить?")) return;
     setBusy(true);
     let completedCount = 0;
     const totalBytes = files.reduce((total, file) => total + file.size, 0);
@@ -334,7 +336,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
 
   async function saveAlbum(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingAlbum && albumVisibility === "shared" && !window.confirm("Общий альбом и его фотографии будут видны обоим участникам. Создать его?")) return;
+    if (!editingAlbum && albumVisibility === "shared" && !await ask("Создать альбом", "Общий альбом и его фотографии будут видны обоим участникам. Создать его?")) return;
     setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/couples/albums", {
@@ -408,7 +410,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   }
 
   async function changePhotoVisibility(photo: Photo, next: "shared" | "private") {
-    const confirmed = window.confirm(next === "shared"
+    const confirmed = await ask(next === "shared" ? "Открыть доступ" : "Сделать личным", next === "shared"
       ? "Партнёр получит доступ к этому воспоминанию. Личные альбомы и обложки будут отсоединены. Продолжить?"
       : "Воспоминание станет личным и исчезнет из общих альбомов, календаря, путешествий и главной партнёра. Продолжить?");
     if (!confirmed) return;

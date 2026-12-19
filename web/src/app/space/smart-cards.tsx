@@ -36,12 +36,22 @@ export function ShareButton({type,id,anchor}:{type:string;id:string;anchor?:stri
  return <button type="button" className="two-share" onClick={()=>show({ref})}>Поделиться в чате</button>;
 }
 
+function cardInfo(item:Card) {
+  if (item.ref.type !== "event") return item.info;
+  const [when, city, offset] = item.info.split(" · ");
+  if (city === "Весь день") return when + " · Весь день";
+  if (!item.date || !offset?.startsWith("UTC")) return item.info;
+  const minutes = -new Date(item.date).getTimezoneOffset();
+  const local = "UTC" + (minutes < 0 ? "-" : "+") + String(Math.floor(Math.abs(minutes)/60)).padStart(2,"0") + ":" + String(Math.abs(minutes)%60).padStart(2,"0");
+  return offset.replace("−","-") === local ? when : [when,city,offset].join(" · ");
+}
+
 function Summary({item}:{item:Card}){
  const kind=item.ref.type as Kind;
  return <span className="two-card-body">
    <span className="two-card-kind"><svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"><path d={icons[kind]}/></svg>{labels[kind]}</span>
    {item.image&&<Image unoptimized src={item.image} alt="" width={100} height={100} className="float-right ml-2 size-14 rounded-xl object-cover"/>}
-   <strong>{item.title}</strong><span>{item.info}</span>
+   <strong>{item.title}</strong><span>{cardInfo(item)}</span>
  </span>;
 }
 
@@ -110,7 +120,7 @@ function Picker({account,options,close}:{account:string;options:Options;close:()
  {error&&<div role="alert">{error} {!data&&<button onClick={()=>{warn("");reload(n=>n+1);}}>Повторить</button>}</div>}
  {!data&&!error&&<p role="status">Загружаем…</p>}
  {data&&(!ref?data.length?data.map(item=>item&&<button className="two-card" key={key(item.ref)} onClick={()=>{load(undefined);choose(item.ref);}}><Summary item={item}/></button>):<p>Нет доступных объектов</p>:data[0]?<>
- <p className="text-sm">Партнёр увидит карточку и сможет открыть доступный вам обоим объект. Данные обновляются вместе с ним.</p>
+ <p className="text-sm">Партнёр увидит карточку и актуальные данные.</p>
  <div className="two-card"><Summary item={data[0]}/></div>
  <textarea disabled={busy||!!error} placeholder="Комментарий (необязательно)" value={comment} onChange={e=>write(e.target.value)} maxLength={2000}/>
  <button className="smart-primary" disabled={busy} onClick={send}>{busy?"Отправляем…":error?"Повторить отправку":"Отправить в чат"}</button>

@@ -1,4 +1,5 @@
 "use client";
+import {useConfirmation} from "@/components/confirmation";
 import {CardFeed, SmartCard, useShare,type CardRef} from "./smart-cards";
 import {labels} from "@/lib/messaging/cards.mjs";
 import { useUpdateBlocker } from "../pwa-activity";
@@ -31,6 +32,7 @@ function Portrait({chat}:{chat:Chat}){
 }
 
 export default function Messenger({account,active,badge:notify,invite,push}:Props){
+  const ask = useConfirmation();
   const badge=useCallback((n:number)=>{
     notify(n);
     if(push)void navigator.setAppBadge?.(n).catch(()=>{});
@@ -562,7 +564,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         {focused.mine&&!uploads.length&&<button onClick={()=>{replySet(undefined);editSet(focused);setEditedText(focused.text);pick("");}}>Изменить</button>}
         <button onClick={()=>void act(focused,focused.pinned?"unpin":"pin")}>{focused.pinned?"Открепить":"Закрепить"}</button>
         <button onClick={()=>void act(focused,"hide")}>Удалить у себя</button>
-        {focused.mine&&<button onClick={()=>{if(confirm("Удалить сообщение у обоих участников?"))void act(focused,"delete");}}>Удалить у всех</button>}
+        {focused.mine&&<button onClick={async()=>{if(await ask("Удалить у всех","Сообщение исчезнет из переписки обоих участников."))void act(focused,"delete");}}>Удалить у всех</button>}
       </>}
       {!!focused.text&&<button onClick={()=>{void navigator.clipboard.writeText(focused.text).catch(()=>setError("Не удалось скопировать"));pick("");}}>Копировать текст</button>}
       {focused.files.map(f=><FileActions key={f.id} chat={id} file={f}/>)}

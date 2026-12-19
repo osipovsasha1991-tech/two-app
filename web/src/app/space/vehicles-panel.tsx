@@ -36,29 +36,41 @@ function VehicleCard({ vehicle, today, onAction }: {
     return [{ kind, lead:vehicle[`${kind}Days`], date, days, status, period: start + dates.format(new Date(date)), cost: plan.cost }];
   }).sort((a, b) => a.date.localeCompare(b.date));
   const costs = rows.flatMap(row => row.cost === null ? [] : [Math.round(row.cost * 100)]);
+  const sharedLead = rows.length > 1 && rows[0].lead != null && rows.every(row => row.lead === rows[0].lead);
+  const reminder = (days:number) => days === 0 ? "Напоминание в день события" : "Напоминание за " + days + " дн.";
+  const nearest = rows.find(row => row.days >= 0);
 
   return <article className={styles.card}>
     <p className={styles.scope}>{vehicle.scope === "personal" ? "Только мне" : "Для двоих"}</p>
     <h4>{vehicle.nickname || vehicle.make + " " + vehicle.model}</h4>
     {vehicle.nickname && <p className={styles.note}>{vehicle.make} {vehicle.model}</p>}
     <CarImage make={vehicle.make} model={vehicle.model} photo={vehicle.files?.find(f=>f.kind==="photo")}/>
-    <Documents files={vehicle.files}/>
+
     {rows.length === 0 && <p className={styles.note}>Добавьте сроки страховки и ТО, чтобы увидеть их в календаре.</p>}
-    {rows.map(row => <div className={styles.plan} key={row.kind}>
+    {rows.filter(row => row.days <= 7 || row === nearest).map(row =>
+      <div className={styles.plan} key={row.kind}>
+        <div className={styles.line}><strong>{labels[row.kind]}</strong><span>{dates.format(new Date(row.date))}</span></div>
+        <p className={row.days < 0 ? styles.error : row.days <= 7 ? styles.soon : styles.note}>{row.status}</p>
+      </div>)}
+    <details>
+      <summary className="cursor-pointer py-3 text-sm">Сроки, расходы и документы</summary>
+      {sharedLead && <p className={styles.note}>{reminder(rows[0].lead!)}</p>}
+      {rows.map(row => <div className={styles.plan} key={row.kind}>
       <div className={styles.line}>
         <strong>{row.kind === "service" ? "Техобслуживание" : labels[row.kind]}</strong>
         {row.cost !== null && <span>{rubles(row.cost)}</span>}
       </div>
       <p>{row.period}</p>
-      {row.lead != null && <p>{row.lead === 0 ? "Напоминание в день события" : "Напоминание за " + row.lead + " дн."}</p>}
-      <p className={row.days < 0 ? styles.error : row.days <= 7 ? styles.soon : styles.note}>{row.status}</p>
-    </div>)}
+        {!sharedLead && row.lead != null && <p>{reminder(row.lead)}</p>}
+      </div>)}
     {costs.length > 0 && <div className={styles.total}>
       <span>План расходов</span><strong>{rubles(costs.reduce((sum, n) => sum + n, 0) / 100)}</strong>
     </div>}
+      <Documents files={vehicle.files}/>
+      <button type="button" className={styles.error + " min-h-11"} onClick={() => onAction({ mode: "delete", vehicle })}>Удалить</button>
+    </details>
     <div className={styles.actions}>
       <button type="button" onClick={() => onAction({ mode: "edit", vehicle })}>Изменить</button>
-      <button type="button" className={styles.error} onClick={() => onAction({ mode: "delete", vehicle })}>Удалить</button>
     </div>
   </article>;
 }

@@ -63,6 +63,9 @@ export default function CollectionWorkspace({
   currentUserId?: string;
   members: Array<{ user_id: string; display_name: string | null }>;
 }) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase("ru");
+  const matches = modules.filter(item => (item.title + " " + item.description).toLocaleLowerCase("ru").includes(term));
   const recentKey = "two.collection.recent:" + currentUserId;
   const [recent, setRecent] = useState<string[]>(() => currentUserId ? readRecent(recentKey) : []);
   const [activeModule, setActiveModule] = useState<string | null>(null);
@@ -177,10 +180,11 @@ export default function CollectionWorkspace({
     <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
       <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШ ОБЩИЙ МИР</p>
       <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Коллекция</h1>
-      <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">Идеи, привычки и планы собраны по своим местам — выберите, с чего начнёте сегодня.</p>
+        <input type="search" aria-label="Поиск по разделам" placeholder="Найти раздел" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
+        {!matches.length && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
-    {recent.length > 0 && <section aria-label="Недавно открытые разделы">
+    {!term && recent.length > 0 && <section aria-label="Недавно открытые разделы">
       <h2 className="font-serif text-xl">Недавно открывали</h2>
       <div className="mt-2 flex flex-wrap gap-2">
         {recent.map(id => <button key={id} type="button" onClick={() => navigateToModule(id)}
@@ -189,10 +193,10 @@ export default function CollectionWorkspace({
         </button>)}
       </div>
     </section>}
-    {groups.map(group => <section key={group.title}>
+    {groups.filter(group => matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title}>
       <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      {modules.filter(item => group.ids.includes(item.id)).map((module) => {
+      {matches.filter(item => group.ids.includes(item.id)).map((module) => {
         const count = loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
         return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">

@@ -144,6 +144,7 @@ export default function AppDialog({ title, description, children, onClose, close
     }
 
     function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || Array.from(activeDialogHistoryIds).at(-1) !== historyIdRef.current) return;
       if (event.key === "Escape" && !closeDisabled) {
         event.preventDefault();
         requestClose();

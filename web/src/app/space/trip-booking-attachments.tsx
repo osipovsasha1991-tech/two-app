@@ -1,4 +1,5 @@
 "use client";
+import {useConfirmation} from "@/components/confirmation";
 
 import { useEffect, useRef, useState } from "react";
 
@@ -18,6 +19,7 @@ function formatBytes(value: string | number) {
 }
 
 export default function TripBookingAttachments({ bookingId }: { bookingId: string }) {
+  const ask = useConfirmation();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
@@ -118,7 +120,7 @@ export default function TripBookingAttachments({ bookingId }: { bookingId: strin
   }
 
   async function remove(attachment: Attachment) {
-    if (!window.confirm(`Удалить «${attachment.fileName}»?`)) return;
+    if (!await ask("Удалить файл", `Удалить «${attachment.fileName}»?`)) return;
     try {
       const response = await fetch(`/api/couples/trips/attachments/${attachment.id}`, { method: "DELETE" });
       const result = await response.json();
