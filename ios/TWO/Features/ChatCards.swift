@@ -12,7 +12,7 @@ struct ChatShare: View {
                     .font(.subheadline.weight(.medium)).frame(minHeight:44)
             }.buttonStyle(.plain).foregroundStyle(Ink.forest).accessibilityIdentifier("share."+ref.type)
             .sheet(isPresented:$showing) {
-                if let api = store.chat { CardPicker(api:api,source:ref) }
+                if let api = store.chat { CardPicker(api:api,source:ref).presentationDetents([.medium,.large]) }
             }
         }
     }
@@ -22,6 +22,15 @@ struct CardSummary: View {
     let item:LiveCard
     @Environment(Store.self) private var store
     @State private var image:UIImage?
+    private var summary:String {
+        guard item.ref.kind == .event else { return item.info }
+        let parts = item.info.components(separatedBy:" · ")
+        if parts.count > 1, parts[1] == "Весь день" { return parts.prefix(2).joined(separator:" · ") }
+        guard parts.count >= 3, parts[2].hasPrefix("UTC"), let date = Dates.parse(item.date) else { return item.info }
+        let minutes = TimeZone.current.secondsFromGMT(for:date) / 60
+        let offset = String(format:"UTC%@%02d:%02d", minutes < 0 ? "-" : "+", abs(minutes)/60, abs(minutes)%60)
+        return parts[2].replacingOccurrences(of:"−",with:"-") == offset ? parts[0] : parts.prefix(3).joined(separator:" · ")
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Label(item.ref.kind?.title ?? "Из TWO",systemImage:"square.stack").font(.caption.weight(.medium))
@@ -30,7 +39,7 @@ struct CardSummary: View {
                     .accessibilityHidden(true)
             }
             Text(item.title).font(.headline)
-            if !item.info.isEmpty { Text(item.info).font(.subheadline).foregroundStyle(Ink.detail) }
+            if !summary.isEmpty { Text(summary).font(.subheadline).foregroundStyle(Ink.detail) }
         }.frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
             .padding(12).background(Ink.paper,in:RoundedRectangle(cornerRadius:14))
             .task(id:item.preview) {
@@ -69,6 +78,7 @@ struct CardPicker: View {
                 if loading { ProgressView() }
                 if let selection {
                     CardSummary(item:selection)
+                    Label("Доступно вам обоим",systemImage:"person.2").font(.footnote)
                     TextField("Комментарий",text:$message.text,axis:.vertical).textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("card.comment").disabled(draft.frozen)
                     Button(draft.pending == nil ? "Отправить в чат" : "Проверить и повторить") {

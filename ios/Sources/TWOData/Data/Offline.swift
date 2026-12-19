@@ -13,6 +13,8 @@ actor OfflineCache {
         var history: NavigationHistory?
         var allowWidgets: Bool?
         var blocks = [String: Block]()
+        var chats: Block?
+        var room: Block?
     }
 
     private var snapshot: Snapshot?
@@ -46,6 +48,12 @@ actor OfflineCache {
             if valid(previous.date) { fresh.history = previous.history }
             fresh.blocks = previous.blocks.filter { valid($0.value.date) }
         }
+        if let old = snapshot, identity.messagingEnabled == true, identity.scope == old.identity.scope,
+           let chats = old.chats, valid(chats.date) {
+            fresh.chats = chats
+            if let room = old.room, valid(room.date) { fresh.room = room }
+        }
+        if fresh.room == nil { purgeMedia() }
         snapshot = fresh
         persist()
     }
@@ -58,7 +66,7 @@ actor OfflineCache {
 
     func remaining() -> TimeInterval {
         guard let session, let snapshot, valid(snapshot.date) else { return 0 }
-        let oldest = snapshot.blocks.values.map(\.date).min() ?? snapshot.date
+        let oldest = (snapshot.blocks.values.map(\.date) + [snapshot.room?.date,snapshot.chats?.date].compactMap { $0 }).min() ?? snapshot.date
         let deadline = min(session.expires,min(snapshot.date,oldest).addingTimeInterval(ttl))
         return max(0,deadline.timeIntervalSince(now()))
     }
@@ -96,6 +104,111 @@ actor OfflineCache {
         return snapshot?.history
     }
 
+    private func allowed(_ scope:Scope) -> Bool {
+        guard let workspace = identity()?.value else { return false }
+        return workspace.scope == scope && workspace.messagingEnabled == true
+    }
+
+    func chats(_ scope:Scope) -> ChatList? {
+        guard allowed(scope), let block = snapshot?.chats, valid(block.date) else { return nil }
+        return try? JSONDecoder().decode(ChatList.self,from:block.bytes)
+    }
+
+    func history(_ id:String,scope:Scope) -> ChatHistory? {
+        guard chats(scope)?.target(id:id,hint:nil) != nil,
+              let block = snapshot?.room, valid(block.date),
+              let stored = try? JSONDecoder().decode(ChatHistory.self,from:block.bytes),
+              stored.page?.id == id else { return nil }
+        return stored
+    }
+
+    func forgetChats(_ scope:Scope) {
+        guard snapshot?.identity.scope == scope else { return }
+        snapshot?.chats = nil
+        snapshot?.room = nil
+        purgeMedia()
+        persist()
+    }
+
+    func saveChats(_ list:ChatList,scope:Scope) {
+        guard allowed(scope) else { return }
+        guard let current = list.target(id:nil,hint:nil) else { forgetChats(scope); return }
+        if chats(scope)?.target(id:nil,hint:nil)?.id != current.id {
+            snapshot?.room = nil
+            purgeMedia()
+        }
+        var active = list
+        active.items = [current]
+        if let bytes = try? JSONEncoder().encode(active) {
+            snapshot?.chats = Block(bytes:bytes,date:now())
+            persist()
+        }
+    }
+
+    func saveRoom(_ value:ChatHistory,scope:Scope) {
+        guard let recent = value.recent(), let id = recent.page?.id,
+              chats(scope)?.target(id:id,hint:nil) != nil else { return }
+        if let old = history(id,scope:scope)?.page, let next = recent.page,
+           (Int64(old.revision) ?? 0) > (Int64(next.revision) ?? 0) { return }
+        guard let bytes = try? JSONEncoder().encode(recent), bytes.count <= 2_000_000 else {
+            forgetChats(scope); return
+        }
+        snapshot?.room = Block(bytes:bytes,date:now())
+        persist()
+    }
+
+    private func mediaURL(_ id:String,_ item:ChatFile,thumb:Bool,scope:Scope) -> URL? {
+        guard let file, let uuid = UUID(uuidString:item.id),
+              history(id,scope:scope)?.rows.contains(where:{ !$0.hidden && !$0.deleted && $0.files.contains(item) }) == true else { return nil }
+        return file.appendingPathExtension("chat-media").appendingPathComponent(uuid.uuidString + (thumb ? ".thumb" : ".media"))
+    }
+
+    private func purgeMedia() {
+        guard let folder = file?.appendingPathExtension("chat-media") else { return }
+        for url in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? [] {
+            if UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil { try? FileManager.default.removeItem(at:url) }
+        }
+    }
+
+    func media(_ id:String,_ item:ChatFile,thumb:Bool,scope:Scope) -> Data? {
+        #if os(iOS)
+        guard let session, let url = mediaURL(id,item,thumb:thumb,scope:scope),
+              let encoded = try? Data(contentsOf:url), let box = try? AES.GCM.SealedBox(combined:encoded),
+              let bytes = try? AES.GCM.open(box,using:key(session),authenticating:Data(url.lastPathComponent.utf8)),
+              thumb || bytes.count == item.size else { return nil }
+        return bytes
+        #else
+        return nil
+        #endif
+    }
+
+    func saveMedia(_ bytes:Data,_ id:String,_ item:ChatFile,thumb:Bool,scope:Scope) {
+        #if os(iOS)
+        guard let session, bytes.count <= 24_000_000, ["photo","video"].contains(item.kind),
+              let url = mediaURL(id,item,thumb:thumb,scope:scope) else { return }
+        do {
+            var folder = url.deletingLastPathComponent()
+            let manager = FileManager.default
+            try manager.createDirectory(at:folder,withIntermediateDirectories:true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try folder.setResourceValues(flags)
+            let files = try manager.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.contentModificationDateKey,.fileSizeKey])
+            let entries = files.compactMap { path -> (URL,Date,Int)? in
+                guard let info = try? path.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey]) else { return nil }
+                return (path,info.contentModificationDate ?? .distantPast,info.fileSize ?? 0)
+            }.sorted { $0.1 < $1.1 }
+            var total = entries.reduce(bytes.count) { $0 + $1.2 }
+            for entry in entries where total > 64_000_000 {
+                try manager.removeItem(at:entry.0)
+                total -= entry.2
+            }
+            let sealed = try AES.GCM.seal(bytes,using:key(session),authenticating:Data(url.lastPathComponent.utf8))
+            try sealed.combined?.write(to:url,options:[.atomic,.completeFileProtection])
+        } catch { return }
+        #endif
+    }
+
     func suspend() {
         #if os(iOS)
         if file != nil { session = nil; snapshot = nil }
@@ -108,6 +221,7 @@ actor OfflineCache {
     func invalidate() { snapshot?.blocks.removeAll(); persist() }
 
     func clear() {
+        purgeMedia()
         snapshot = nil
         session = nil
         if let file { try? FileManager.default.removeItem(at: file) }

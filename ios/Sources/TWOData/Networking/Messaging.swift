@@ -89,8 +89,8 @@ struct LiveCard: Codable, Identifiable, Equatable {
     }
 }
 
-struct ChatList: Decodable {
-    struct Item: Decodable, Identifiable {
+struct ChatList: Codable {
+    struct Item: Codable, Identifiable {
         let id: String
         let archived: Bool
         let unread: Int
@@ -164,7 +164,7 @@ struct ChatMessage: Codable, Identifiable, Equatable {
     }
 }
 
-struct ChatPage: Decodable, Equatable {
+struct ChatPage: Codable, Equatable {
     let id, revision, cursor, seen, peerSeen, peerDelivered, last: String
     let messages, changes: [ChatMessage]
     let pins: [ChatMessage]?
@@ -190,7 +190,19 @@ struct ChatTyping {
     }
 }
 
-struct ChatHistory {
+struct ChatHistory: Codable {
+    // Persist only the merged window. Never retain old edits from the wire page.
+    func recent() -> ChatHistory? {
+        guard let p = page, !p.archived, p.hidden != true else { return nil }
+        var copy = self
+        copy.rows = Array(rows.suffix(100))
+        copy.hasOlder = hasOlder || rows.count > copy.rows.count
+        copy.page = ChatPage(id:p.id, revision:p.revision, cursor:p.cursor, seen:p.seen,
+            peerSeen:p.peerSeen, peerDelivered:p.peerDelivered, last:p.last, messages:[], changes:[],
+            pins:nil, archived:false, more:copy.hasOlder, unread:p.unread, partner:p.partner, muted:p.muted)
+        return copy
+    }
+
     private(set) var rows: [ChatMessage] = []
     private(set) var page: ChatPage?
     private(set) var pins = [ChatMessage]()
@@ -332,7 +344,9 @@ struct ChatAPI {
         return res.unread
     }
     func list(before:String? = nil) async throws -> ChatList {
-        try await request("conversations",query:before.map { ["before":$0] } ?? [:])
+        let list:ChatList = try await request("conversations",query:before.map { ["before":$0] } ?? [:])
+        if before == nil { await repo.cache.saveChats(list, scope:scope) }
+        return list
     }
     func current() async throws -> String {
         let result = try await list()
@@ -414,17 +428,21 @@ struct ChatAPI {
     }
     func thumbnail(_ id:String,_ file:ChatFile) async throws -> Data {
         guard file.kind == "photo",file.thumbnail == true,UUID(uuidString:file.id) != nil else { throw Failure.blocked }
+        if let hit = await repo.cache.media(id,file,thumb:true,scope:scope) { return hit }
         let answer = try await repo.messageRequest(scope,path:root(id)+"files/"+file.id,method:.get,
                                                    query:["thumb":"1"],body:nil,type:nil)
         guard answer.type == "image/webp" else { throw Failure.invalid }
         try ChatRules.check([answer.data.count])
+        await repo.cache.saveMedia(answer.data,id,file,thumb:true,scope:scope)
         return answer.data
     }
     func download(_ id:String,_ file:ChatFile) async throws -> Data {
         guard UUID(uuidString:file.id) != nil, try ChatRules.mime(file.name) == file.mime else { throw Failure.blocked }
         try ChatRules.check([file.size],duration:file.duration)
+        if let hit = await repo.cache.media(id,file,thumb:false,scope:scope) { return hit }
         let answer = try await repo.messageRequest(scope,path:root(id)+"files/"+file.id,method:.get,query:[:],body:nil,type:nil)
         guard answer.type == file.mime, answer.data.count == file.size else { throw Failure.invalid }
+        await repo.cache.saveMedia(answer.data,id,file,thumb:false,scope:scope)
         return answer.data
     }
     func pick(_ id:String, category:CardKind?, query:String) async throws -> [LiveCard] {

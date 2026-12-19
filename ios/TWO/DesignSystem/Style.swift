@@ -297,6 +297,7 @@ struct Editor<Content: View>: View {
 
 struct DeleteButton: View {
     let title: String
+    var context: String? = nil
     let remove: () async throws -> Void
     @Environment(Store.self) private var store
     @State private var confirming = false
@@ -307,6 +308,8 @@ struct DeleteButton: View {
             .confirmationDialog(title + "?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) { Task { await store.perform(remove) } }
                 Button("Отмена", role: .cancel) {}
+            } message: {
+                if let context { Text(context) }
             }
     }
 }

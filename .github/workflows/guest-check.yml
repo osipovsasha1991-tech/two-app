@@ -23,7 +23,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
           python3 Tools/verify-staging-archive.py "$RUNNER_TEMP/Guest.xcarchive"
       - name: Check email authentication, session and links
-        run: swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests
+        run: |
+          swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests
+          swift test --filter ChatTests
   layout:
     runs-on: macos-26-intel
     timeout-minutes: 30

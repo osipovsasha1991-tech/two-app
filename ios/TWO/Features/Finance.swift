@@ -194,7 +194,7 @@ struct Finance: View {
             HStack {
                 Button("Изменить") { selection = PaymentSelection(kind: kind, payment: value) }.buttonStyle(TextAction()).accessibilityIdentifier("expense.edit")
                 Spacer()
-                DeleteButton(title: "Удалить") { try await store.remove(.finance, id: value.id, extra: ["kind":kind.id]) }
+                DeleteButton(title: "Удалить", context: "«" + (value.title ?? value.name ?? kind.name) + "» исчезнет из общих финансов.") { try await store.remove(.finance, id: value.id, extra: ["kind":kind.id]) }
             }
         }.card()
     }
@@ -250,28 +250,9 @@ private struct PaymentEditor: View {
         Editor(title: selection.kind.name, save: save) {
             f.text("amount","Сумма").keyboardType(.decimalPad).accessibilityIdentifier("expense.amount")
             f.text("currency","Валюта").textInputAutocapitalization(.characters)
-            if selection.kind != .settlement {
-                f.text("category","Категория")
-                if let categories = ledger.categories, !categories.isEmpty {
-                    Menu("Выбрать категорию") {
-                        ForEach(categories,id:\.self) { name in Button(name) { data["category"] = .s(name) } }
-                    }
-                }
-                Loaded(fetch: { try await store.repository.get(.trips,as:TripsList.self) }) { result in
-                    let selected = data["tripId"]?.text ?? ""
-                    let trips = result.trips.filter { $0.status != "archived" || $0.id == selected }
-                    if !trips.isEmpty {
-                        Picker("Поездка",selection:Binding(get:{selected},set:{data["tripId"] = .optional($0)})) {
-                            Text("Без поездки").tag("")
-                            ForEach(trips) { Text($0.title).tag($0.id) }
-                        }
-                    }
-                }
-            }
+
             switch selection.kind {
             case .expense:
-                f.text("title","На что потратили").accessibilityIdentifier("expense.title")
-                f.date("paidOn","Дата оплаты")
                 f.choice("paidBy","Кто платил",members)
                 f.choice("splitMethod","Как делить",[("equal","Поровну"),("payer","Всё на плательщика"),("percent","Проценты"),("amount","Суммы")])
                 if ["amount","percent"].contains(data["splitMethod"]?.text ?? "") {
@@ -279,7 +260,8 @@ private struct PaymentEditor: View {
                         FieldsForm(data: $shares).text(member.id,member.displayName ?? "Участник").keyboardType(.decimalPad)
                     }
                 }
-                f.text("comment","Комментарий")
+                f.text("title","На что потратили").accessibilityIdentifier("expense.title")
+                f.date("paidOn","Дата оплаты")
             case .budget:
                 f.text("name","Название")
                 f.date("startsOn","С")
@@ -288,6 +270,33 @@ private struct PaymentEditor: View {
                 f.choice("fromUserId","Кто вернул деньги",members)
                 f.date("settledOn","Дата расчёта")
                 f.text("note","Примечание")
+            }
+            if selection.kind != .settlement {
+                HStack {
+                    f.text("category","Категория")
+                    if let categories = ledger.categories, !categories.isEmpty {
+                        Menu {
+                            ForEach(categories,id:\.self) { name in Button(name) { data["category"] = .s(name) } }
+                        } label: { Image(systemName: "chevron.down.circle").frame(width:44,height:44) }
+                        .accessibilityLabel("Выбрать категорию")
+                    }
+                }
+                let hasTrip = !(data["tripId"]?.text ?? "").isEmpty
+                let hasComment = !(data["comment"]?.text ?? "").isEmpty
+                let title = selection.kind == .expense ? "Поездка и комментарий" : "Поездка"
+                DisclosureGroup(title + (hasTrip || hasComment ? " · заполнено" : "")) {
+                    Loaded(fetch: { try await store.repository.get(.trips,as:TripsList.self) }) { result in
+                        let selected = data["tripId"]?.text ?? ""
+                        let trips = result.trips.filter { $0.status != "archived" || $0.id == selected }
+                        if !trips.isEmpty {
+                            Picker("Поездка",selection:Binding(get:{selected},set:{data["tripId"] = .optional($0)})) {
+                                Text("Без поездки").tag("")
+                                ForEach(trips) { Text($0.title).tag($0.id) }
+                            }
+                        }
+                    }
+                    if selection.kind == .expense { f.text("comment","Комментарий") }
+                }
             }
         }
     }

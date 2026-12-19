@@ -923,13 +923,15 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.inbox"); tap(app,"inbox.settings")
         let toggle = app.switches["inbox.messages"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout:4))
+        if !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.isHittable)
         XCTAssertEqual(toggle.value as? String,"1")
         // SwiftUI Form reports the whole row as the switch. Touch the actual control.
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.5)).tap()
         XCTAssertEqual(toggle.value as? String,"0")
         capture("51-notice-categories")
-        tap(app,"push.restore")
+        XCTAssertFalse(element(app,"push.restore").exists)
+        XCTAssertTrue(element(app,"push.enable").exists)
         let status = element(app,"push.permission")
         if !status.isHittable { app.swipeDown() }
         XCTAssertTrue(status.waitForExistence(timeout:6))

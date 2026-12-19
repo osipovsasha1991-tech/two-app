@@ -23,7 +23,27 @@ struct ChatEntry: View {
         }.accessibilityLabel("Чат пары").accessibilityValue(count.map { "Непрочитанных \($0)" } ?? "")
             .accessibilityIdentifier("home.chat")
             .task(id:phase) {
-                while phase == .active && !Task.isCancelled {
+                if phase == .active && !store.offline {
+                // Warm the transcript without acknowledging delivery or marking it read.
+                do {
+                    let rooms = try await api.list()
+                    if let id = rooms.target(id:nil,hint:nil)?.id {
+                        var recent = await api.repo.cache.history(id,scope:api.scope) ?? ChatHistory()
+                        let update = try await api.page(id,after:recent.page)
+                        try Task.checkCancellation()
+                        try recent.apply(update)
+                        await api.repo.cache.saveRoom(recent,scope:api.scope)
+                    }
+                } catch is CancellationError { return }
+                catch Failure.offline { return }
+                catch {
+                    if !Task.isCancelled {
+                        await api.repo.cache.forgetChats(api.scope)
+                        await store.handle(error)
+                    }
+                }
+            }
+            while phase == .active && !Task.isCancelled && !store.offline {
                     do { count = try await api.unread() }
                     catch { count = nil; if error as? Failure == .unauthorized { await store.handle(error) }; return }
                     do { try await Task.sleep(for:.seconds(20)) } catch { return }
@@ -58,7 +78,7 @@ struct Messenger: View {
                         Issue(message:issue)
                         Button("Обновить") { Task { await reload() } }
                     }
-                    if loading { ProgressView() }
+                    if loading && list == nil { ProgressView() }
                     if let list {
                         if list.state == "needs_initialization" {
                             Button("Начать переписку") { Task { await start() } }.buttonStyle(ForestButton()).disabled(loading)
@@ -81,7 +101,16 @@ struct Messenger: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task { if !attempted { await reload() } }
+        .task {
+            guard !attempted else { return }
+            if let cached = await api.repo.cache.chats(api.scope),
+               let item = cached.target(id:requested,hint:hint) {
+                list = cached
+                attempted = true
+                active = item.id
+            }
+            await reload()
+        }
     }
     private func start() async {
         loading = true
@@ -96,12 +125,28 @@ struct Messenger: View {
             var next = try await api.list(before:cursor)
             if let list, cursor != nil { next.items = list.items + next.items }
             list = next
+            if cursor == nil, let active, !next.items.contains(where:{ $0.id == active && !$0.archived }) {
+                self.active = nil
+                draft.reset()
+            }
             guard !attempted else { return }
             attempted = true
             if let item = next.target(id:requested,hint:hint) { active = item.id }
             else if requested != nil || hint != nil { issue = "Переписка больше недоступна" }
             else if next.state == "needs_initialization" { await start() }
-        } catch { list = nil; issue = Failure.message(error); await store.handle(error) }
+        } catch is CancellationError { return }
+        catch {
+            if error as? Failure != .offline && !Task.isCancelled {
+                switch error {
+                case Failure.blocked, Failure.unauthorized, Failure.unavailable, Failure.missing:
+                    await api.repo.cache.forgetChats(api.scope)
+                    list = nil; active = nil
+                default: break
+                }
+            }
+            issue = Failure.message(error)
+            await store.handle(error)
+        }
     }
 }
 
@@ -202,6 +247,7 @@ private struct ChatRoom: View {
             } else {
                 transcript
                 if archive { Text("Архив бывшей пары · только чтение").font(.footnote).padding() }
+                else if store.offline { Text("Сохранённые сообщения · только чтение").font(.footnote).padding() }
                 else { composer }
             }
         }
@@ -212,6 +258,12 @@ private struct ChatRoom: View {
         .onDisappear { onScreen = false; stop(); cards = [:] }
         .onChange(of:phase) { _,value in if value == .background { audio = nil; group = nil; stop(); cards = [:] } }
         .task(id:watching) {
+            if watching, history.page == nil,
+               let cached = await api.repo.cache.history(id,scope:api.scope),
+               watching, !Task.isCancelled, history.page == nil {
+                history = cached
+                position = cached.firstUnread ?? cached.rows.last?.id
+            }
             while watching && !Task.isCancelled {
                 await refresh()
                 do { try await Task.sleep(for:.seconds(issue == nil ? (history.moreForward ? 1 : 5) : 30)) } catch { return }
@@ -580,10 +632,14 @@ private struct ChatRoom: View {
         cards = [:]
         switch error {
         case ChatFault.resync:
+            await api.repo.cache.forgetChats(api.scope)
             history = ChatHistory()
+            _ = try? await api.list()
         case ChatFault.archived, Failure.blocked, Failure.unauthorized, Failure.unavailable:
+            await api.repo.cache.forgetChats(api.scope)
             stop(); history = ChatHistory(); draft.reset(); close()
         case Failure.missing where reading:
+            await api.repo.cache.forgetChats(api.scope)
             stop(); history = ChatHistory(); draft.reset(); close()
         default: break
         }
@@ -603,7 +659,10 @@ private struct ChatRoom: View {
             guard watching else { return }
             if let previous = history.page, previous.archived != page.archived { throw ChatFault.archived }
             // An unchanged poll must not replace the message under an open context menu.
-            if history.page != page { try history.apply(page) }
+            if history.page != page {
+                try history.apply(page)
+                await api.repo.cache.saveRoom(history,scope:api.scope)
+            }
             if let reply = draft.reply, let item = history.rows.first(where:{ $0.id == reply.id }) {
                 draft.reply = item.deleted || item.hidden ? nil : item
             }
@@ -622,7 +681,7 @@ private struct ChatRoom: View {
     }
 
     private func markRead() async {
-        guard watching, !archive, !Task.isCancelled,
+        guard watching, !store.offline, !archive, !Task.isCancelled,
               let last = history.rows.last(where:{ visible.contains($0.id) && !$0.mine && !$0.deleted && !$0.hidden }),
               last.number > max(read,Int64(history.page?.seen ?? "") ?? 0) else { return }
         do {

@@ -6,6 +6,7 @@ struct Home: View {
     @Environment(\.colorScheme) private var appearance
     @State private var day = Dates.day(Date())
     @State private var adding = false
+    @State private var datesExpanded = false
     @State private var milestone: Milestone?
 
     var body: some View {
@@ -30,15 +31,14 @@ struct Home: View {
                         Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
                     }
                     TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
+                    TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
+                        if !store.offline { ShoppingLists(home:true) }
+                    NotificationDevice(banner:true)
                     if result.value.couple?.coverPhotoUrl == nil && store.membership.owner {
                         NavigationLink(value: Destination.gallery("")) {
                             Label("Выбрать обложку из общих фото", systemImage: "photo.badge.plus")
                         }.buttonStyle(SoftButton())
                     }
-                    NotificationDevice(banner:true)
-                    quickActions
-                    TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
-                    if !store.offline { ShoppingLists(home:true) }
                     extras(result.value)
                     #if TWO_LIVE_BETA
                     NavigationLink { WebWorkspace() } label: {
@@ -88,51 +88,56 @@ struct Home: View {
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 62
 
     private func hero(_ data: Summary,now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Spacer(minLength: 78)
-            Text(data.daysFromRelationshipStart == true ? "ВАША ИСТОРИЯ" : "ОБЩИЙ МИР")
-                .font(.caption.weight(.medium)).tracking(1.8).foregroundStyle(Ink.champagne)
-            if let count = data.count(at:now) {
-                Text(String(count)).font(.system(size: counterSize, weight: .medium, design: .serif))
-                    .minimumScaleFactor(0.65).lineLimit(1)
-                    .foregroundStyle(Ink.champagne).monospacedDigit()
-                Text(Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
-                    .font(.system(.title2, design: .serif))
-            } else {
-                Text("Начало вашей истории").font(.title2)
-            }
-            if data.daysFromRelationshipStart == true, let age = data.accountDays(at:now) {
-                Text("\(age) \(CivilDay.noun(age)) в TWO").font(.footnote)
-            }
-            if let day = data.relationshipStartDate { Text("С " + Dates.label(day)).font(.subheadline) }
-            if let duration = data.relationshipDuration, duration.years > 0 {
-                Text("\(duration.years) г. · \(duration.months) мес. · \(duration.days) дн.").font(.footnote)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("home.days")
-        .foregroundStyle(.white).padding(24).frame(maxWidth: .infinity, minHeight: 244, alignment: .bottomLeading)
-        .background {
-            ZStack {
-                Ink.forest
-                if let path = data.couple?.coverPhotoUrl {
-                    Picture(path: path)
-                    LinearGradient(colors: [.black.opacity(0.40), .black.opacity(0.70), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+        let expandable = data.relationshipStartDate != nil || data.daysFromRelationshipStart == true || (data.relationshipDuration?.years ?? 0) > 0
+        return Button { datesExpanded.toggle() } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                if let count = data.count(at:now) {
+                    Text(String(count)).font(.system(size: counterSize, weight: .medium, design: .serif))
+                        .minimumScaleFactor(0.65).lineLimit(1)
+                        .foregroundStyle(Ink.champagne).monospacedDigit()
+                    Text(Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
+                        .font(.system(.title2, design: .serif))
                 } else {
-                    Image(systemName: "infinity").font(.system(size: 165, weight: .ultraLight))
-                        .foregroundStyle(.white.opacity(0.08)).rotationEffect(.degrees(-28)).accessibilityHidden(true)
+                    Text("Начало вашей истории").font(.title2)
+                }
+                if datesExpanded {
+                    if data.daysFromRelationshipStart == true, let age = data.accountDays(at:now) {
+                        Text("\(age) \(CivilDay.noun(age)) в TWO").font(.footnote)
+                    }
+                    if let day = data.relationshipStartDate { Text("С " + Dates.label(day)).font(.subheadline) }
+                    if let duration = data.relationshipDuration, duration.years > 0 {
+                        Text("\(duration.years) г. · \(duration.months) мес. · \(duration.days) дн.").font(.footnote)
+                    }
                 }
             }
-        }.clipShape(RoundedRectangle(cornerRadius: 28))
+            .padding(16).padding(.trailing, expandable ? 26 : 0)
+            .frame(maxWidth: .infinity, minHeight: 136, alignment: .leading)
+            .overlay(alignment: .trailing) {
+                if expandable { Image(systemName: datesExpanded ? "chevron.up" : "chevron.down").padding().accessibilityHidden(true) }
+            }.foregroundStyle(.white)
+            .background {
+                ZStack {
+                    Ink.forest
+                    if let path = data.couple?.coverPhotoUrl {
+                        Picture(path: path)
+                        LinearGradient(colors: [.black.opacity(0.40), .black.opacity(0.70), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Image(systemName: "infinity").font(.system(size: 165, weight: .ultraLight))
+                            .foregroundStyle(.white.opacity(0.08)).rotationEffect(.degrees(-28)).accessibilityHidden(true)
+                    }
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 28))
+        }.buttonStyle(.plain).disabled(!expandable)
+        .accessibilityIdentifier("home.days")
     }
 
     static func days(_ n: Int) -> String { CivilDay.noun(n) }
 
-    private var quickActions: some View {
+    private func quickActions(showEvent: Bool) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96))], spacing: 12) {
-            quick("Событие", "calendar.badge.plus") { nav.go(SpaceRoute(tab: .calendar, newEvent: true)) }
+            if showEvent { quick("Событие", "calendar.badge.plus") { nav.go(SpaceRoute(tab: .calendar, newEvent: true)) } }
             quick("План", "checklist") { adding = true }
-            quick("Альбомы", "photo.stack") { nav.go(SpaceRoute(tab: .memories)) }
+            quick("Истории", "photo.stack") { nav.go(SpaceRoute(tab: .memories)) }
         }
     }
 
@@ -148,15 +153,22 @@ struct Home: View {
 
     @ViewBuilder private func agenda(_ data: Summary,now:Date) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Ближайшие события").editorial(.title2)
+
             if let events = data.nextEvents, !events.isEmpty {
-                ForEach(Array(events.prefix(3).enumerated()), id: \.offset) { _, event in
+                ForEach(Array(events.prefix(1).enumerated()), id: \.offset) { _, event in
                     Button {
                         nav.go(event.calendarRoute)
                     } label: { Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
                 }
-            } else if data.nextEvents != nil { Text("Время для новых планов").editorial() }
+            } else if data.nextEvents != nil {
+                HStack {
+                    Text("Планов пока нет")
+                    Spacer()
+                    Button("Добавить") { nav.go(SpaceRoute(tab: .calendar, newEvent: true)) }.minimumTapTarget()
+                }
+            }
+            quickActions(showEvent: data.nextEvents?.isEmpty != true)
             if let trip = data.nextTrip, let id = trip.tripId {
                 let when = trip.daysUntil.map { $0 == 0 ? "Сегодня" : "Через \($0) \(Self.days($0))" } ?? ""
                 NavigationLink(value: Destination.trip(id)) {

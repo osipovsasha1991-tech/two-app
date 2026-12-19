@@ -82,6 +82,7 @@ private struct NotificationEditor: View {
                 catch { throw Failure.input("Общие настройки сохранены. Настройки чата не подтверждены. Обновите уведомления.") }
             }
         }) {
+            NotificationDevice(banner:false)
             Toggle("События",isOn:$value.eventsEnabled)
             Toggle("Дни рождения",isOn:$value.birthdaysEnabled)
             Toggle("Годовщины",isOn:$value.anniversariesEnabled)
@@ -103,7 +104,7 @@ private struct NotificationEditor: View {
                 TextField("До ЧЧ:ММ", text:Binding(get:{ value.quietHoursEnd ?? "" },set:{ value.quietHoursEnd = $0 }))
             }
             if !value.validHours { Issue(message:"Укажите разное время начала и конца в формате ЧЧ:ММ.") }
-            NotificationDevice(banner:false)
+
         }
     }
 }
@@ -146,17 +147,22 @@ struct NotificationDevice: View {
                 }
             } else {
                 Section("На этом iPhone") {
+                Text(permission == .disabled ? "На этом iPhone уведомления выключены" : "Доставка уведомлений TWO не подтверждена").font(.headline)
                     LabeledContent("Разрешение iOS",value:permission.label).accessibilityIdentifier("push.permission")
-                    LabeledContent("Регистрация APNs",value:registered ? "Зарегистрировано в iOS" : "Не подтверждена")
-                    Text("Привязка к TWO пока недоступна. Настройки категорий не подтверждают доставку на телефон.")
-                        .font(.footnote).foregroundStyle(Ink.detail)
                     if permission.mayRequest || permission == .disabled { enable }
-                    Button("Восстановить уведомления") {
-                        Task {
-                            await inspect()
-                            feedback = "Статус iOS обновлён. Для привязки устройства нужен сервис APNs на сервере TWO."
-                        }
-                    }.accessibilityIdentifier("push.restore")
+                if permission.mayTest {
+                    Button("Проверить подключение") {
+                            Task {
+                                await inspect()
+                            feedback = "Статус iOS обновлён. Подключение к TWO не подтверждено."
+                            }
+                        }.accessibilityIdentifier("push.restore")
+                }
+                DisclosureGroup("Диагностика") {
+                        LabeledContent("Регистрация APNs",value:registered ? "Зарегистрировано в iOS" : "Не подтверждена")
+                        Text("Привязка к TWO пока недоступна. Настройки категорий не подтверждают доставку на телефон.")
+                            .font(.footnote).foregroundStyle(Ink.detail)
+                }
                     if permission.mayTest {
                         Button("Проверить локальное уведомление") { Task { await test() } }
                             .disabled(operation || store.environment == .mock)
@@ -184,7 +190,7 @@ struct NotificationDevice: View {
                 }
             }
         } label: {
-            Label(permission == .disabled ? "Настройки уведомлений iOS" : "Включить уведомления",systemImage:"bell")
+            Label(permission == .disabled ? "Открыть настройки" : "Включить уведомления",systemImage:"bell")
                 .minimumTapTarget()
         }.accessibilityIdentifier("push.enable").disabled(operation || store.environment == .mock)
     }

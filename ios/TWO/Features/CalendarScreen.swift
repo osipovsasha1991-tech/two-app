@@ -33,7 +33,7 @@ struct CalendarScreen: View {
                 }
             } else { calendar }
         }
-        .navigationTitle("Планы").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Календарь").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
                 .accessibilityIdentifier("event.new").disabled(store.offline)
@@ -312,6 +312,7 @@ struct EventEditor: View {
     let event: Event?
     let day: Date
     @State private var name = ""
+    @State private var detailsExpanded = false
     @State private var notes = ""
     @State private var start = Date()
     @State private var end = Date()
@@ -332,21 +333,23 @@ struct EventEditor: View {
     @State private var editScope = "series"
     @State private var prepared = false
 
+    private var reminderLabel: String {
+        var values = reminders
+        if let custom = Int(minutes) { values.insert(custom) }
+        let labels = values.sorted().map { value -> String in
+            if value == 0 { return "в момент события" }
+            if value % 1440 == 0 { return "за " + String(value / 1440) + " дн." }
+            if value % 60 == 0 { return "за " + String(value / 60) + " ч." }
+            return "за " + String(value) + " мин."
+        }
+        return "Напоминания · " + (labels.isEmpty ? "нет" : labels.joined(separator:", "))
+    }
+
     var body: some View {
         Editor(title: event == nil ? "Новое событие" : "Событие", valid: !name.isEmpty, save: save) {
             Section {
                 TextField("Название", text: $name).accessibilityIdentifier("event.name")
-                TextField("Описание", text: $notes, axis: .vertical)
-                TextField("Место", text: $location)
-                TextField("Ссылка", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)
-                Picker("Категория", selection: $category) {
-                    ForEach(CalendarCategory.choices, id: \.0) { choice in
-                        Text(choice.1).tag(choice.0)
-                    }
-                    if !CalendarCategory.choices.contains(where: { $0.0 == category }) {
-                        Text(CalendarCategory.label(category)).tag(category)
-                    }
-                }
+
                 Picker("Для кого", selection: $scope) {
                     Text("Для двоих").tag("couple"); Text("Личное").tag("personal")
                 }.disabled(event != nil)
@@ -361,7 +364,18 @@ struct EventEditor: View {
                     ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
                 }
             }.environment(\.timeZone, allDay ? .current : TimeZone(identifier: zone) ?? .current)
-            Section("Повторение и напоминание") {
+            Section {
+                DisclosureGroup(reminderLabel) {
+                    ForEach(Set([0,60,1440,4320,10080,43200]).union(reminders).sorted(), id: \.self) { value in
+                        Button(value == 0 ? "В момент события" : "За \(value) мин.",
+                               systemImage: reminders.contains(value) ? "checkmark.circle.fill" : "circle") {
+                            if !reminders.insert(value).inserted { reminders.remove(value) }
+                        }.disabled(!reminders.contains(value) && reminders.count >= 6)
+                    }
+                    TextField("Ещё одно напоминание в минутах", text: $minutes).keyboardType(.numberPad)
+                }
+            }
+            Section("Повторение") {
                 if let event, let rule = event.recurrence, rule.frequency != "none" {
                     if event.hasOccurrenceOverride == true {
                         Text("У этого повтора свои данные. Чтобы изменить всю серию, откройте неизменённый повтор.").font(.footnote)
@@ -383,16 +397,27 @@ struct EventEditor: View {
                         if limited { DatePicker("До", selection: $until, displayedComponents: .date) }
                     }
                 }
-                ForEach(Set([0,60,1440,4320,10080,43200]).union(reminders).sorted(), id: \.self) { value in
-                    Button(value == 0 ? "В момент события" : "За \(value) мин.",
-                           systemImage: reminders.contains(value) ? "checkmark.circle.fill" : "circle") {
-                        if !reminders.insert(value).inserted { reminders.remove(value) }
-                    }.disabled(!reminders.contains(value) && reminders.count >= 6)
+            }
+            Section {
+                Picker("Категория", selection: $category) {
+                    ForEach(CalendarCategory.choices, id: \.0) { choice in
+                        Text(choice.1).tag(choice.0)
+                    }
+                    if !CalendarCategory.choices.contains(where: { $0.0 == category }) {
+                        Text(CalendarCategory.label(category)).tag(category)
+                    }
                 }
-                TextField("Ещё одно напоминание в минутах", text: $minutes).keyboardType(.numberPad)
+                DisclosureGroup("Описание, место и ссылка", isExpanded: $detailsExpanded) {
+                    TextField("Описание", text: $notes, axis: .vertical)
+                    TextField("Место", text: $location)
+                    TextField("Ссылка", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)
+                }
             }
         }
-        .onAppear { prepare() }
+        .onAppear {
+            prepare()
+            detailsExpanded = !notes.isEmpty || !location.isEmpty || !url.isEmpty
+        }
         .onChange(of: editScope) { _, mode in
             guard let event else { return }
             if mode == "series" { start = event.localDayOrTime(event.startsAt) ?? start; end = event.localDayOrTime(event.endsAt, isEnd: true) ?? end; ends = event.endsAt != nil }

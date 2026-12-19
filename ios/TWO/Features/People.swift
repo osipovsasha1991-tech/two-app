@@ -47,6 +47,12 @@ struct People: View {
                             } else { Text(member.role == "owner" ? "Партнёр · Владелец" : "Партнёр").font(.subheadline).foregroundStyle(Ink.detail) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
+                    if mine {
+                        DisclosureGroup("Фото профиля") {
+                            UploadButton(target: .avatar)
+                            if reply.profile.avatarUrl != nil { DeleteButton(title: "Удалить аватар") { try await store.change(.avatar,.delete) } }
+                        }
+                    }
                     if member.id != store.membership.members.last?.id { Divider() }
                 }
                 }.card()
@@ -87,7 +93,7 @@ struct People: View {
                     }
                 }
             }
-        }.navigationTitle("Мы")
+        }.navigationTitle("Профиль")
         .onAppear { ready() }
         .onChange(of: nav.selected) { _,_ in transition.invalidateIntent(); ready() }
         .onChange(of: phase) { _,new in
@@ -162,10 +168,7 @@ private struct ProfileEditor: View {
         Editor(title: "Мой профиль", traceProfile: true, save: {
             try await store.saveProfile(fields)
         }) {
-            Section("Аватар обновляется сразу") {
-                UploadButton(target: .avatar)
-                if profile.avatarUrl != nil { DeleteButton(title: "Удалить аватар") { try await store.change(.avatar,.delete) } }
-            }
+
             f.text("displayName","Имя")
             f.text("city","Город")
             f.choice("gender","Пол",[("","Не выбран"),("woman","Женский"),("man","Мужской"),("non_binary","Небинарный"),("unspecified","Не указывать")])

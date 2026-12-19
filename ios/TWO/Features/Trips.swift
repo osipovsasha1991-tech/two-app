@@ -22,6 +22,11 @@ struct Trips: View {
                 ForEach(trips) { trip in
                     NavigationLink(value: Destination.trip(trip.id)) {
                         TripCover(trip: trip)
+                    let today = Dates.day(Date())
+                    let period = trip.period(on:today)
+                    if period == .current { nextSteps(data, today:today) }
+                    preparation(data)
+                    if period == .upcoming { nextSteps(data, today:today) }
                     }.accessibilityIdentifier("trip." + trip.id)
                 }
             }
@@ -159,7 +164,7 @@ struct TripDetail: View {
                             nav.go(SpaceRoute(tab: .calendar, eventDate: trip.startsOn, eventID: event))
                         }.buttonStyle(TextAction())
                     }
-                    preparation(data)
+
                     Picker("Раздел", selection: $part) {
                         ForEach(Part.allCases) { Text($0.name).tag($0) }
                     }.pickerStyle(.segmented)
@@ -181,6 +186,28 @@ struct TripDetail: View {
                 .sheet(item: $documents) { BookingFiles(id: $0.id) }
             } else { ContentUnavailableView("Поездка не найдена", systemImage: "map") }
         }.navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func nextItem(_ rows:[TripItem], today:String) -> TripItem? {
+        let now = Date()
+        return rows.filter { item in
+            guard item.completed != true, item.status != "cancelled" else { return false }
+            if let end = item.endsAt ?? item.startsAt, end.count > 10, let instant = Dates.parse(end) {
+                return instant >= now
+            }
+            return (item.tripDate ?? item.startsAt ?? "") >= today
+        }.sorted { ($0.startsAt ?? $0.tripDate ?? "") < ($1.startsAt ?? $1.tripDate ?? "") }.first
+    }
+
+    @ViewBuilder private func nextSteps(_ data:TripsList, today:String) -> some View {
+        if let stop = nextItem(Part.itinerary.items(data, trip:id), today:today) {
+            Row(icon:"mappin", title:stop.title, detail:"Следующая остановка · " + Dates.label(stop.startsAt ?? stop.tripDate, time:stop.startsAt != nil)).card()
+        }
+        if let booking = nextItem(Part.booking.items(data, trip:id), today:today) {
+            Button { documents = booking } label: {
+                Row(icon:"ticket", title:booking.title, detail:"Билеты и документы · " + Dates.label(booking.startsAt, time:true)).card()
+            }.buttonStyle(.plain)
+        }
     }
 
     private var hint: String {
@@ -233,7 +260,7 @@ struct TripDetail: View {
                     } }
                 }.buttonStyle(TextAction())
                 Divider()
-                DeleteButton(title: "Удалить поездку и связанные данные") {
+                DeleteButton(title: "Удалить поездку и связанные данные", context: "«" + trip.title + "» исчезнет у обоих участников.") {
                     try await store.remove(.trips, id: id)
                     dismiss()
                 }
@@ -270,7 +297,7 @@ struct TripDetail: View {
                     Button("Ниже") { patch(row,"move","down") }.buttonStyle(TextAction())
                 }
                 Spacer()
-                DeleteButton(title: part == .task ? "Убрать задачу из поездки" : "Удалить") {
+                DeleteButton(title: part == .task ? "Убрать задачу из поездки" : "Удалить", context: "«" + row.title + "» исчезнет из общей поездки.") {
                     try await store.remove(.tripItems, id: row.id, extra: ["type":part.id, "tripId":id])
                 }
             }.font(.subheadline)

@@ -449,6 +449,29 @@ final class ChatTests:XCTestCase {
         XCTAssertFalse(CardRef(.task,uuid(),anchor:"2026-01-01").valid)
     }
 
+    func testInstantHistoryAndRevocation() async throws {
+        let api = try await client(PairLab())
+        let id = try await api.current()
+        _ = try await api.list()
+        var history = ChatHistory()
+        try history.apply(try await api.page(id))
+        let cache = api.repo.cache
+        await cache.saveRoom(history,scope:api.scope)
+        let local = await cache.history(id,scope:api.scope)
+        XCTAssertEqual(local?.rows,history.rows)
+        XCTAssertEqual(local?.page?.cursor,history.page?.cursor)
+        let wrong = await cache.history(id,scope:Scope(user:"other",pair:api.scope.pair))
+        XCTAssertNil(wrong)
+        await cache.saveChats(ChatList(items:[],state:"none"),scope:api.scope)
+        let revoked = await cache.history(id,scope:api.scope)
+        XCTAssertNil(revoked)
+        _ = try await api.list()
+        await cache.saveRoom(history,scope:api.scope)
+        await api.repo.clear()
+        let reset = await cache.chats(api.scope)
+        XCTAssertNil(reset)
+    }
+
     func testHistoryAndActions() async throws {
         let lab = PairLab()
         let api = try await client(lab), id = try await api.current()

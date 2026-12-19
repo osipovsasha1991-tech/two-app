@@ -150,12 +150,12 @@ struct Gallery: View {
                 }
             }
         }
-        .navigationTitle(album?.title ?? "Фото").navigationBarTitleDisplayMode(albumID == nil ? .inline : .large)
+        .navigationTitle(album?.title ?? "Истории").navigationBarTitleDisplayMode(albumID == nil ? .inline : .large)
         .searchable(text: $search, prompt: "Подписи и альбомы")
         .toolbar {
             if albumID == nil {
                 ToolbarItem(placement: .principal) {
-                    Text("Фото").font(.headline).foregroundStyle(Ink.text).accessibilityAddTraits(.isHeader)
+                    Text("Истории").font(.headline).foregroundStyle(Ink.text).accessibilityAddTraits(.isHeader)
                 }
             }
         }
@@ -354,7 +354,7 @@ struct AlbumEditor: View {
             FieldsForm(data: $dates).date("endsOn","По")
             if album == nil && calendarEventID == nil { Toggle("Общий с партнёром", isOn: $shared) }
             if let album {
-                DeleteButton(title: "Удалить альбом") {
+                DeleteButton(title: "Удалить альбом", context: "«" + album.title + "»" + (album.visibility == "shared" ? " исчезнет у обоих участников." : " исчезнет из ваших личных альбомов.")) {
                     try await store.remove(.albums, id: album.id)
                     dismiss()
                 }

@@ -14,9 +14,10 @@ struct ShoppingLists: View {
     var body: some View {
         if home {
             VStack(alignment:.leading,spacing:12) {
-                if let summary, !summary.lists.isEmpty {
+                let active = summary?.lists.filter { ($0.itemCount ?? 0) > ($0.purchasedCount ?? 0) } ?? []
+                if !active.isEmpty {
                     Text("Покупки").editorial(.title2)
-                    rows(summary.onHome)
+                    rows(Array(active.prefix(4)))
                     NavigationLink("Все списки",value:Destination.module(.shopping)).minimumTapTarget()
                 } else if summaryFailed {
                     NavigationLink("Открыть покупки и повторить загрузку",value:Destination.module(.shopping)).minimumTapTarget()
@@ -97,9 +98,12 @@ struct ProductEditor: View {
     @Environment(Store.self) private var store
     let list: NamedList
     @State private var draft: ProductDraft
+    @State private var showDetails: Bool
     init(list:NamedList, item:Entry?) {
         self.list = list
-        _draft = State(initialValue:ProductDraft(item))
+        let initial = ProductDraft(item)
+        _draft = State(initialValue:initial)
+        _showDetails = State(initialValue:!initial.price.isEmpty || !initial.purchaseDate.isEmpty || !initial.store.isEmpty)
     }
 
     var body: some View {
@@ -112,7 +116,7 @@ struct ProductEditor: View {
                 TextField("Название",text:$draft.title).accessibilityIdentifier("product.title")
                 TextField("Количество",text:$draft.quantity).accessibilityIdentifier("product.quantity")
             }
-            DisclosureGroup("Дополнительно") {
+            DisclosureGroup("Дополнительно", isExpanded:$showDetails) {
                 TextField("Цена · " + (draft.original?.field("currency","RUB") ?? "RUB"),text:$draft.price)
                     .keyboardType(.decimalPad).accessibilityIdentifier("product.price")
                 Toggle("Дата покупки",isOn:Binding(get:{ !draft.purchaseDate.isEmpty },set:{
