@@ -17,5 +17,11 @@ export async function submitDeletion(client, id, password, verify) {
   await client.query(
     "INSERT INTO account_deletion_requests (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [id],
   );
+  await client.query("SELECT set_config('app.confirmed_erasure', $1::text, true)", [id]);
+  const result = await client.query(
+    "DELETE FROM public.users WHERE id=$1 AND id::text=current_setting('app.user_id',true) AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.users'::regclass AND tgname='erase_confirmed_account' AND tgenabled IN ('O','A')) RETURNING id",
+    [id],
+  );
+  if (result.rows[0]?.id !== id) throw new Error("Self-deletion unavailable");
   return true;
 }

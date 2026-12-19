@@ -25,6 +25,10 @@ test("retries keep the first deadline and never persist the password", async () 
   const client = {query:async(sql,params)=>{
     assert.deepEqual(params, ["self"]);
     if (sql.startsWith("SELECT")) return {rows:[{password_hash:"fake"}]};
+    if (sql.startsWith("DELETE")) {
+      assert.match(sql,/app.user_id.*erase_confirmed_account/);
+      return {rows:[{id:"self"}]};
+    }
     assert.match(sql, /ON CONFLICT \(user_id\) DO NOTHING/);
   }};
   assert.equal(await submitDeletion(client,"self","input",async(p,h)=>p==="input"&&h==="fake"),true);

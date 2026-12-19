@@ -10,14 +10,15 @@ function reply(body: object, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
-// Enable only once a monitored processing queue is in place.
-function enabled() {
-  return process.env.TWO_ACCOUNT_DELETION === "enabled";
+async function enabled() {
+  if (process.env.TWO_ACCOUNT_DELETION === "disabled") return false;
+  const result = await db.query("SELECT FROM pg_trigger WHERE tgrelid='public.users'::regclass AND tgname='erase_confirmed_account' AND tgenabled IN ('O','A')");
+  return result.rowCount === 1;
 }
 
 export async function GET() {
   if (!await getCurrentUser()) return reply({ error: "Сначала войдите в аккаунт." }, 401);
-  if (!enabled()) return reply({ available: false });
+  if (!await enabled()) return reply({ available: false });
   await db.query("SELECT due_at FROM account_deletion_requests WHERE user_id::text = current_setting('app.user_id', true)");
   return reply({ available: true, days: deletionDays });
 }
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return reply({ error: "Запрос отклонён." }, 403);
   const user = await getCurrentUser();
   if (!user) return reply({ error: "Сначала войдите в аккаунт." }, 401);
-  if (!enabled()) return reply({ error: "Сервис удаления пока недоступен." }, 503);
+  if (!await enabled()) return reply({ error: "Сервис удаления пока недоступен." }, 503);
   if (!await consumeRateLimit("account-deletion:global", 1000, 3600) ||
       !await consumeRateLimit(`account-deletion:user:${user.id}`, 5, 3600)) return jsonTooManyRequests();
   const password = confirmedPassword(await readBoundedJson(request, 16 * 1024));
