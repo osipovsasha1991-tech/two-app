@@ -144,11 +144,6 @@ struct Home: View {
                     if !store.offline { ShoppingLists(home:true) }
                     NotificationDevice(banner:true)
                     extras(result.value)
-                    #if TWO_LIVE_BETA
-                    NavigationLink { WebWorkspace() } label: {
-                        Row(icon:"globe",title:"Все функции сайта",detail:"Открыть веб-версию в TWO").card()
-                    }.disabled(store.offline)
-                    #endif
                     if result.value.errors?.isEmpty == false {
                         Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
                     }
@@ -168,13 +163,12 @@ struct Home: View {
                     Button("Событие", systemImage:"calendar.badge.plus") { nav.go(SpaceRoute(tab:.calendar,newEvent:true)) }
                     Button("План", systemImage:"checklist") { adding = true }
                 } label: {
-                    Image(systemName:"plus").frame(width:44,height:44).background(Ink.surface,in:Circle())
+                    Label("Добавить",systemImage:"plus").foregroundStyle(Ink.forest)
                 }.accessibilityLabel("Добавить событие или план").disabled(store.offline)
             }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
                     Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)
-                        .frame(width: 44, height: 44).background(Ink.surface, in: Circle())
                 }.accessibilityIdentifier("home.inbox")
             }
         }

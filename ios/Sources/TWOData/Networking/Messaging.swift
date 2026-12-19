@@ -195,8 +195,7 @@ struct ChatHistory: Codable {
     func recent() -> ChatHistory? {
         guard let p = page, !p.archived, p.hidden != true else { return nil }
         var copy = self
-        copy.rows = Array(rows.suffix(100))
-        copy.hasOlder = hasOlder || rows.count > copy.rows.count
+        // Keep loaded older pages as well as the latest messages.
         copy.page = ChatPage(id:p.id, revision:p.revision, cursor:p.cursor, seen:p.seen,
             peerSeen:p.peerSeen, peerDelivered:p.peerDelivered, last:p.last, messages:[], changes:[],
             pins:nil, archived:false, more:copy.hasOlder, unread:p.unread, partner:p.partner, muted:p.muted)

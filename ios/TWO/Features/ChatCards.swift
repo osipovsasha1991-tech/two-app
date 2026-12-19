@@ -34,9 +34,11 @@ struct CardSummary: View {
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Label(item.ref.kind?.title ?? "Из TWO",systemImage:"square.stack").font(.caption.weight(.medium))
-            if let image {
-                Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:150).clipShape(RoundedRectangle(cornerRadius:12))
-                    .accessibilityHidden(true)
+            if item.preview != nil {
+                Group {
+                    if let image { Image(uiImage:image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:12)) }
+                    else { Image(systemName:"photo").foregroundStyle(Ink.detail) }
+                }.frame(maxWidth:.infinity).frame(height:150).accessibilityHidden(true)
             }
             Text(item.title).font(.headline)
             if !summary.isEmpty { Text(summary).font(.subheadline).foregroundStyle(Ink.detail) }
@@ -45,7 +47,7 @@ struct CardSummary: View {
             .task(id:item.preview) {
                 image = nil
                 guard let path = item.preview, let api = store.chat,
-                      let file = try? await store.client.media(path),
+                      let file = try? await store.repository.picture(path),
                       let raster = try? await ImageDecode.raster(file.bytes,limit:540),
                       !Task.isCancelled, store.chat?.scope == api.scope else { return }
                 image = UIImage(cgImage:raster)

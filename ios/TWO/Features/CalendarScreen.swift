@@ -360,9 +360,6 @@ struct EventEditor: View {
                 DatePicker("Начало", selection: $start, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
                 Toggle("Указать окончание", isOn: $ends)
                 if ends { DatePicker("Конец", selection: $end, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]) }
-                Picker("Часовой пояс", selection: $zone) {
-                    ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
-                }
             }.environment(\.timeZone, allDay ? .current : TimeZone(identifier: zone) ?? .current)
             Section {
                 DisclosureGroup(reminderLabel) {

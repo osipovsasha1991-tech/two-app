@@ -197,7 +197,7 @@ struct ChatThumbnail:View {
         Group {
             if let image { Image(uiImage:image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:10)) }
             else { Image(systemName:"photo") }
-        }.frame(maxHeight:140).accessibilityHidden(true)
+        }.frame(height:140).accessibilityHidden(true)
         .task(id:file.id) {
             guard let data = try? await api.thumbnail(id,file),
                   let raster = try? await ImageDecode.raster(data,limit:440), !Task.isCancelled else { return }

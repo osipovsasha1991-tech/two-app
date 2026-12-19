@@ -22,6 +22,8 @@ actor OfflineCache {
     private let file: URL?
     private let now: @Sendable () -> Date
     private let ttl: TimeInterval = 12 * 3600
+    private var decodedRoom: (Data,ChatHistory)?
+
 
     init(file: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.file = file
@@ -31,6 +33,7 @@ actor OfflineCache {
     func open(_ item: Credentials) {
         if session == item { return }
         session = item
+        decodedRoom = nil
         snapshot = nil
         #if canImport(CryptoKit)
         if let file, let bytes = try? Data(contentsOf: file), let box = try? AES.GCM.SealedBox(combined: bytes),
@@ -116,9 +119,11 @@ actor OfflineCache {
 
     func history(_ id:String,scope:Scope) -> ChatHistory? {
         guard chats(scope)?.target(id:id,hint:nil) != nil,
-              let block = snapshot?.room, valid(block.date),
-              let stored = try? JSONDecoder().decode(ChatHistory.self,from:block.bytes),
+              let block = snapshot?.room, valid(block.date) else { decodedRoom = nil; return nil }
+        if let (bytes,stored) = decodedRoom, bytes == block.bytes, stored.page?.id == id { return stored }
+        guard let stored = try? JSONDecoder().decode(ChatHistory.self,from:block.bytes),
               stored.page?.id == id else { return nil }
+        decodedRoom = (block.bytes,stored)
         return stored
     }
 
@@ -150,9 +155,9 @@ actor OfflineCache {
               chats(scope)?.target(id:id,hint:nil) != nil else { return }
         if let old = history(id,scope:scope)?.page, let next = recent.page,
            (Int64(old.revision) ?? 0) > (Int64(next.revision) ?? 0) { return }
-        guard let bytes = try? JSONEncoder().encode(recent), bytes.count <= 2_000_000 else {
-            forgetChats(scope); return
-        }
+        guard let bytes = try? JSONEncoder().encode(recent) else { return }
+        if snapshot?.room?.bytes == bytes { return }
+        decodedRoom = (bytes,recent)
         snapshot?.room = Block(bytes:bytes,date:now())
         persist()
     }
@@ -164,6 +169,7 @@ actor OfflineCache {
     }
 
     private func purgeMedia() {
+        decodedRoom = nil
         guard let folder = file?.appendingPathExtension("chat-media") else { return }
         for url in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? [] {
             if UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil { try? FileManager.default.removeItem(at:url) }
@@ -186,6 +192,34 @@ actor OfflineCache {
         #if os(iOS)
         guard let session, bytes.count <= 24_000_000, ["photo","video"].contains(item.kind),
               let url = mediaURL(id,item,thumb:thumb,scope:scope) else { return }
+        storeBytes(bytes,at:url,session:session)
+        #endif
+    }
+
+    #if os(iOS)
+    private func photoURL(_ path:String, scope:Scope) -> URL? {
+        guard identity()?.value.scope == scope, let file,
+              path.range(of:#"^/api/couples/photos/[0-9a-fA-F-]{36}(\?variant=thumbnail)?$"#,options:.regularExpression) != nil,
+              let id = UUID(uuidString:String(path.dropFirst("/api/couples/photos/".count).prefix(36))) else { return nil }
+        return file.appendingPathExtension("chat-media").appendingPathComponent(id.uuidString + (path.hasSuffix("thumbnail") ? ".preview" : ".photo"))
+    }
+
+    func photo(_ path:String,scope:Scope) -> MediaFile? {
+        guard let session, let url = photoURL(path,scope:scope),
+              let date = try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate, valid(date),
+              let data = try? Data(contentsOf:url), let box = try? AES.GCM.SealedBox(combined:data),
+              let bytes = try? AES.GCM.open(box,using:key(session),authenticating:Data(url.lastPathComponent.utf8)),
+              let split = bytes.firstIndex(of:0), split < 64,
+              let type = String(data:bytes.prefix(split),encoding:.utf8), MediaFile.images.contains(type) else { return nil }
+        return MediaFile(bytes:Data(bytes.dropFirst(split+1)),type:type)
+    }
+
+    func savePhoto(_ image:MediaFile,path:String,scope:Scope) {
+        guard let session, MediaFile.images.contains(image.type), let url = photoURL(path,scope:scope) else { return }
+        storeBytes(Data(image.type.utf8) + Data([0]) + image.bytes,at:url,session:session)
+    }
+
+    private func storeBytes(_ bytes:Data,at url:URL,session:Credentials) {
         do {
             var folder = url.deletingLastPathComponent()
             let manager = FileManager.default
@@ -199,18 +233,19 @@ actor OfflineCache {
                 return (path,info.contentModificationDate ?? .distantPast,info.fileSize ?? 0)
             }.sorted { $0.1 < $1.1 }
             var total = entries.reduce(bytes.count) { $0 + $1.2 }
-            for entry in entries where total > 64_000_000 {
+            for entry in entries where total > 512_000_000 {
                 try manager.removeItem(at:entry.0)
                 total -= entry.2
             }
             let sealed = try AES.GCM.seal(bytes,using:key(session),authenticating:Data(url.lastPathComponent.utf8))
             try sealed.combined?.write(to:url,options:[.atomic,.completeFileProtection])
         } catch { return }
-        #endif
     }
+    #endif
 
     func suspend() {
         #if os(iOS)
+        decodedRoom = nil
         if file != nil { session = nil; snapshot = nil }
         #endif
     }

@@ -875,6 +875,516 @@ private struct VehicleEditor: View {
     @State private var confirm = false
     @State private var problem: String?
     @State private var saving = false
+    @FocusState private var choosingMake:Bool
+    // Canonical makes and Russian aliases from the web car catalogue.
+    private static let makes = """
+212
+Автокам
+Амберавто
+Атом
+ГАЗ|gaz
+Ё-мобиль
+ЗАЗ
+ЗИЛ
+ЗиС
+Иж
+Канонир
+Комбат
+ЛуАЗ
+Москвич
+Руссо-Балт
+СМЗ
+Спортивные авто и реплики
+Старт
+ТагАЗ
+УАЗ|uaz
+Яндекс Ровер
+Abarth
+AC
+Acura
+Adam
+Adler
+Aeolus
+Aero
+Aion
+Aistaland
+Aito
+Aiways
+Aixam
+Alfa Romeo
+Allard
+Alpina
+Alpine
+Alvis
+AM General
+Ambertruck
+AMC
+Amilcar
+Apal
+Arcfox
+Ariel
+Aro
+Ascari
+Asia
+Aston Martin
+Auburn
+Audi|ауди
+Aurus
+Austin
+Austin Healey
+Austro-Daimler
+Auto Union
+Autobianchi
+Autozam
+Avatr
+Avia
+BAIC
+Bajaj
+Baltijas Dzips
+Bandini
+Baojun
+Batmobile
+BAW
+Bedford
+Beijing
+Belgee
+Bentley
+Benz
+Bertone
+Bestune
+Bilenkin
+Bio Auto
+Bitter
+Bizzarrini
+Blaval
+BMW|бмв
+Bond
+Borgward
+Brabus
+Brilliance
+Bristol
+Bufori
+Bugatti
+Buick
+BYD
+Byvin
+Cadillac
+Callaway
+Carbodies
+Casalini
+Caterham
+Cevo
+Chana
+Changan
+Changfeng
+Changhe
+Chery|чери
+Chevrolet
+Chrysler
+Ciimo (Dongfeng-Honda)
+Citroen
+Cizeta
+Coda
+Coggiola
+Cord
+Cowin
+Cupra
+Czinger
+Dacia
+Dadi
+Daewoo
+DAF
+Daihatsu
+Daimler
+Dallara
+Datsun
+Dayun
+De Tomaso
+Deco Rides
+Deepal
+Delage
+Delahaye
+DeLorean
+Denza
+Derways
+DeSoto
+DKW
+Dodge
+Dongfeng
+Doninvest
+Donkervoort
+DR
+DS
+DW Hower
+E-Car
+Eagle
+Eagle Cars
+Edsel
+Elfin
+Enovate (Enoreve)
+Eonyx
+Epicland
+Esteo
+Everus
+Evolute
+Excalibur
+Exeed
+Facel Vega
+FAW
+Fengon
+Ferrari
+Fiat
+Fisker
+Flanker
+Ford|форд
+Forthing
+Foton
+Franklin
+Freelander
+FSO
+FSR
+Fuldamobil
+Fuqi
+GAC
+GAC Trumpchi
+Geely|джили
+Genesis
+Geo
+Ginetta
+Glas
+GMA
+GMC
+Goggomobil
+Goliath
+Gonow
+Gordon
+GP
+Great Wall
+Gumpert
+Hafei
+Haima
+Hanomag
+Hanteng
+Haval|хавал|хавейл
+Hawtai
+Hedmos
+Heinkel
+Hengtian
+Hennessey
+Hillman
+Hindustan
+Hino
+HiPhi
+Hispano-Suiza
+Holden
+Honda|хонда
+Hongqi
+Horch
+Hozon
+HSV
+Huaihai (Hoann)
+HuangHai
+Huansu
+Huazi
+Hudson
+Humber
+Hummer
+Hycan
+Hyperion
+Hyundai|хендай|хёндай|хендэ|хенде|хундай
+iCar
+iCaur
+IKCO
+IM Motors (Zhiji)
+Ineos
+Infiniti
+Innocenti
+International Harvester
+Invicta
+Iran Khodro
+Isdera
+Iso
+Isotta Fraschini
+Isuzu
+Iveco
+JAC
+Jaecoo
+Jaguar
+Jeep
+Jeland
+Jensen
+JETOUR|джетур
+Jetta
+Jiangnan
+Jidu
+Jinbei
+JMC
+JMEV
+Jonway
+Kaiser
+Kaiyi
+Karma
+Kawei
+KGM
+Kia|киа
+Knewstar
+Koenigsegg
+KTM AG
+KYC
+Lada (ВАЗ)|лада|ваз|lada|ваз (лада)
+Lagonda
+Lamborghini
+Lanchester
+Lancia
+Land Rover
+Landwind
+Laurin & Klement
+Leapmotor
+Letin
+LEVC
+Lexus|лексус
+Li Auto (Lixiang)|лисян|li auto|lixiang
+Liebao Motor
+Lifan
+Ligier
+Lincoln
+Lingxi
+Livan
+Lloyd
+Logem
+Lorraine-Dietrich
+Lotus
+LTI
+Lucid
+Luxeed
+Luxgen
+Lynk & Co
+M-Hero
+Maextro
+Mahindra
+Maple
+Marcos
+Marlin
+Marussia
+Maruti
+Maserati
+Matra
+Maxus
+Maybach
+Mazda|мазда
+McLaren
+Mega
+Mercedes-Benz|мерседес|mercedes|мерседес-бенц
+Mercury
+Merkur
+Messerschmitt
+Metrocab
+MG
+Mia
+Micro
+Microcar
+Minelli
+Mini
+Mitsubishi|мицубиси
+Mitsuoka
+Mobilize
+Monteverdi
+Morgan
+Morris
+Nash
+Neta
+Nevo
+Nio
+Nissan|ниссан
+Noble
+Nordcross
+NSU
+Oldsmobile
+Oltcit
+Omoda|омода
+Opel
+Ora
+Orange
+Osca
+Oshan
+Oting
+Overland
+Packard
+Pagani
+Panhard
+Panoz
+Panther
+Perodua
+Peterbilt
+Peugeot
+PGO
+Piaggio
+Pierce-Arrow
+Plymouth
+Polar Stone (Jishi)
+Polestar
+Pontiac
+Porsche
+Praga
+Premier
+Proton
+Puch
+Puma
+Punk
+Qiantu
+Qingling
+Qoros
+Qvale
+Radar
+Radford
+Radical
+Ram
+Rambler
+Ravon
+Rayton Fissore
+Refine
+Reliant
+Renaissance
+Renault|рено
+Renault Samsung
+Rezvani
+Riley
+Rimac
+Rinspeed
+Rising Auto
+Rivian
+Roewe
+Rolls-Royce
+Ronart
+Rossa
+Rover
+Rox
+Ruf
+Saab
+SAIC
+Saipa
+Saleen
+Samsung
+Sandstorm
+Santana
+Saturn
+Sbarro
+Scion
+Scout
+Sears
+SEAT
+Senat
+Senova
+Seres
+Shanghai Maple
+Shay Motors
+Shelby
+ShuangHuan
+Simca
+Singer
+SKM
+Skoda|шкода
+Skywell
+Skyworth
+Smart
+Solaris
+Sollers
+Songsan
+Soueast
+Spectre
+Sportequipe
+Spyker
+SsangYong
+Standard
+Stelato
+Steyr
+Stoewer
+Studebaker
+Stutz
+Subaru
+Sunbeam
+Sunbeam-Talbot
+Suzuki
+SWM
+Talbot
+Talbot-Lago
+Tank
+Tata
+Tatra
+Tazzari
+Tenet
+Tenet Plus
+Tesla
+Thairung
+Think
+Tianma
+Tianye
+Tofas
+Toyota|тойота
+Trabant
+Tramontana
+Triumph
+Trumpchi
+TVR
+Ultima
+UMO
+Vauxhall
+Vector
+Venturi
+Venucia
+VGV
+VinFast
+Voisin
+Volga
+Volkswagen|фольксваген|vw
+Volvo
+Vortex
+Votour
+Voyah
+VUHL
+W Motors
+Walter
+Wanderer
+Wartburg
+Weiwang
+Weltmeister
+Westfield
+Wey
+Wiesmann
+Willys
+Wolseley
+Wuling
+Xcite
+XEV
+Xiaomi
+Xin Kai
+Xpeng
+Yema
+Yipai
+Yudo
+Yugo
+Yulon
+Zastava
+Zbrojovka
+Zeekr|зикр
+Zenos
+Zenvo
+Zhido
+Zibar
+Zotye
+Zubr
+ZX
+""".split(separator:"\n").map { $0.split(separator:"|").map(String.init) }
+    private var suggestions:[String] {
+        let query = make.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let matches = Self.makes.filter { row in row.contains { $0.localizedCaseInsensitiveContains(query) } }
+        return matches.sorted { lhs,rhs in
+            let a = lhs.contains { $0.lowercased().hasPrefix(query.lowercased()) }
+            let b = rhs.contains { $0.lowercased().hasPrefix(query.lowercased()) }
+            return a && !b
+        }.prefix(8).compactMap { $0.first }
+    }
 
     init(car:VehicleRecord?) {
         self.car = car
@@ -890,7 +1400,12 @@ private struct VehicleEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Марка",text:$make)
+                    TextField("Марка",text:$make).focused($choosingMake).autocorrectionDisabled()
+                    if choosingMake {
+                        ForEach(suggestions,id:\.self) { brand in
+                            Button(brand) { make = brand; choosingMake = false }
+                        }
+                    }
                     TextField("Модель",text:$model)
                     Toggle("Показывать партнёру",isOn:$shared).disabled(car?.isOwner == false)
                 } footer: {

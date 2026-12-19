@@ -394,6 +394,15 @@ final class SmokeTests: XCTestCase {
         XCTAssertLessThanOrEqual(latest.frame.maxY,input.frame.minY + 1)
         XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
         capture("space-keyboard")
+        let list = app.scrollViews.firstMatch
+        list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)).press(forDuration:0.05,thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.92)))
+        let latestButton = element(app,"chat.latest")
+        XCTAssertTrue(latestButton.waitForExistence(timeout:6))
+        latestButton.tap()
+        let endWait = Date().addingTimeInterval(8)
+        while !latest.isHittable && Date() < endWait { RunLoop.current.run(until:Date().addingTimeInterval(0.1)) }
+        XCTAssertTrue(latest.isHittable)
+        if !keyboard.exists { focus(input,in:app) }
         let keyboardTop = keyboard.frame.minY
         for line in ["Привет", "Как дела"] {
             // No extra tap to restore focus between consecutive sends.

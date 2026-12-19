@@ -198,7 +198,19 @@ actor Repository {
         guard workspace != nil, try await client.session() != nil else { throw Failure.unauthorized }
         guard version == revision, generation == imageGeneration else { throw CancellationError() }
         if let file = media[path] { return file }
+        #if os(iOS)
+        let file:MediaFile
+        if let scope = workspace?.scope, let local = await cache.photo(path,scope:scope) {
+            file = local
+        } else {
+            file = try await client.media(path)
+            if let scope = workspace?.scope, version == revision, generation == imageGeneration {
+                await cache.savePhoto(file,path:path,scope:scope)
+            }
+        }
+        #else
         let file = try await client.media(path)
+        #endif
         try Task.checkCancellation()
         guard version == revision, generation == imageGeneration else { throw CancellationError() }
         if media[path] == nil, file.bytes.count < 4_000_000, file.type.hasPrefix("image/") {

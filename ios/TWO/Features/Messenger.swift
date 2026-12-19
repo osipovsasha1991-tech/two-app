@@ -157,6 +157,18 @@ private struct ChatBounds: PreferenceKey {
     }
 }
 
+private struct TranscriptVisibility: ViewModifier {
+    @Binding var visible:Set<String>
+    func body(content:Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollTargetVisibilityChange(idType:String.self,threshold:0.5) { ids in
+                let next = Set(ids)
+                if visible != next { visible = next }
+            }
+        } else { content }
+    }
+}
+
 private struct ReactionPicker: View {
     let item: ChatMessage
     let choose: (String) -> Void
@@ -227,6 +239,10 @@ private struct ChatRoom: View {
     @State private var read:Int64 = 0
     @State private var onScreen = false
     @State private var soundReady = false
+    @State private var followLatest = false
+    @State private var lastCardsCheck = Date.distantPast
+    @State private var cardRefs = [CardRef]()
+
     @State private var typing = ChatTyping()
     private var archive:Bool { history.page?.archived == true }
     private var watching:Bool {
@@ -366,18 +382,27 @@ private struct ChatRoom: View {
                     if history.rows.isEmpty { Text("Здесь можно писать друг другу и делиться планами.").padding() }
                     let rows = history.rows
                     LazyVStack(spacing:7) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, msg in
+                        ForEach(rows) { msg in
                             bubble(msg)
-                                .padding(.top,index > 0 && rows[index-1].mine == msg.mine ? -3 : 0)
+                                .fixedSize(horizontal:false,vertical:true)
+                                .padding(.bottom,msg.id == rows.last?.id ? 7 : 0)
                                 .id(msg.id)
-                                .background(GeometryReader { proxy in
-                                    Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
-                                })
+                                .background {
+                                    if #available(iOS 18, *) {
+                                        EmptyView()
+                                    } else {
+                                        GeometryReader { proxy in
+                                            Color.clear.preference(key:ChatBounds.self,value:[msg.id:proxy.frame(in:.named("transcript")).maxY])
+                                        }
+                                    }
+                                }
                         }
-                    }.scrollTargetLayout().padding(.horizontal,12).padding(.bottom,6)
+                    }.scrollTargetLayout().padding(.horizontal,12)
+                    Color.clear.frame(height:1).id("transcript-end")
                 }
                 .coordinateSpace(name:"transcript")
                 .scrollPosition(id:$position,anchor:.bottom)
+                .modifier(TranscriptVisibility(visible:$visible))
                 .onChange(of:writing) { _,focused in
                     if focused, let last = history.rows.last {
                         reader.scrollTo(last.id,anchor:.bottom)
@@ -397,7 +422,9 @@ private struct ChatRoom: View {
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await refresh() }
                 .onPreferenceChange(ChatBounds.self) { bounds in
-                    visible = Set(bounds.filter { $0.value > 0 && $0.value <= frame.size.height }.keys)
+                    if #available(iOS 18, *) { return }
+                    let next = Set(bounds.filter { $0.value > 0 && $0.value <= frame.size.height + 1 }.keys)
+                    if next != visible { visible = next }
                 }
                 .task(id:visible) {
                     do { try await Task.sleep(for:.milliseconds(400)); await markRead() } catch {}
@@ -409,10 +436,15 @@ private struct ChatRoom: View {
                     }
                 }
                 .overlay(alignment:.bottomTrailing) {
-                    if let last = history.rows.last, !visible.contains(last.id), history.rows.count > 4 {
-                        Button { reader.scrollTo(last.id,anchor:.bottom) } label: {
+                    if !history.rows.isEmpty && (history.moreForward || history.rows.last.map { !visible.contains($0.id) } == true) {
+                        Button {
+                            followLatest = history.moreForward && !store.offline
+                            position = nil
+                            reader.scrollTo("transcript-end",anchor:.bottom)
+                            if followLatest { Task { await refresh() } }
+                        } label: {
                             Image(systemName:"arrow.down").minimumTapTarget().background(Ink.surface,in:Circle())
-                        }.accessibilityLabel("К последним сообщениям").padding(8)
+                        }.accessibilityLabel("К последним сообщениям").accessibilityIdentifier("chat.latest").padding(8)
                     }
                 }
             }
@@ -517,7 +549,7 @@ private struct ChatRoom: View {
 
     @ViewBuilder private func card(_ ref:CardRef,_ message:String) -> some View {
         if let item = cards[ref], !archive {
-            Button { open(ref,message:message) } label: { CardSummary(item:item) }
+            Button { open(ref,message:message) } label: { CardSummary(item:item).id(item.preview) }
                 .buttonStyle(.plain).accessibilityElement(children:.ignore)
                 .accessibilityLabel([item.title,item.info].filter { !$0.isEmpty }.joined(separator:", "))
                 .accessibilityIdentifier("chat.card."+ref.type)
@@ -526,6 +558,7 @@ private struct ChatRoom: View {
                     perform {
                         try await api.complete(id,task:ref)
                         await store.repository.invalidate()
+                        lastCardsCheck = .distantPast
                         store.revision += 1
                     }
                 }.minimumTapTarget()
@@ -684,7 +717,10 @@ private struct ChatRoom: View {
                 draft.reply = item.deleted || item.hidden ? nil : item
             }
             if jump == nil && initial && position == nil { jump = history.firstUnread ?? history.rows.last?.id }
-            if lastVisible && !initial && old != history.rows.last?.id && jump == nil { jump = history.rows.last?.id }
+            if followLatest {
+                position = history.rows.last?.id
+                followLatest = history.moreForward
+            } else if lastVisible && !initial && old != history.rows.last?.id && jump == nil { jump = history.rows.last?.id }
             if let jump, history.rows.contains(where:{ $0.id == jump }) { position = jump; self.jump = nil }
             if page.soundAllowed == true && soundReady && !archive { AudioServicesPlaySystemSound(1104) }
             soundReady = true
@@ -708,8 +744,13 @@ private struct ChatRoom: View {
     }
 
     private func resolveCards() async throws {
-        let items = try await api.resolve(id,history.rows.compactMap(\.card),archived:archive)
-        if watching && !Task.isCancelled && cards != items { cards = items }
+        let refs = history.rows.compactMap(\.card)
+        if refs == cardRefs && !cards.isEmpty && Date().timeIntervalSince(lastCardsCheck) < 30 { return }
+        let items = try await api.resolve(id,refs,archived:archive)
+        guard watching, !Task.isCancelled else { return }
+        lastCardsCheck = Date()
+        cardRefs = refs
+        if cards != items { cards = items }
     }
 
     private func older() async {
@@ -719,6 +760,7 @@ private struct ChatRoom: View {
         do {
             let page = try await api.page(id,before:seq)
             try history.apply(page,older:true)
+            await api.repo.cache.saveRoom(history,scope:api.scope)
             try await resolveCards()
         } catch { await fail(error,reading:true) }
     }
