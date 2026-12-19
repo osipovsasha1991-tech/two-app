@@ -317,7 +317,7 @@
 			SWIFT_COMPILATION_MODE = wholemodule;
 			ENABLE_TESTABILITY = NO;
 			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-			TWO_DISPLAY_NAME = "TWO Stage";
+			TWO_DISPLAY_NAME = TWO;
 			TWO_URL_SCHEME = "two-staging";
 			TWO_SERVICE_HOST = only-two.ru;
 		}; };

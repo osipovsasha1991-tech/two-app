@@ -14,7 +14,11 @@ final class StagingIdentityTests: XCTestCase {
         XCTAssertEqual(ServiceEnvironment.mock.widgetIdentity, production)
         XCTAssertEqual(stage.appGroup, "group.ru.only-two.app.staging")
         XCTAssertEqual(production.appGroup, "group.ru.only-two.app")
+        #if TWO_LIVE_BETA
+        XCTAssertEqual(stage.displayName, "TWO")
+        #else
         XCTAssertEqual(stage.displayName, "TWO Stage")
+        #endif
         XCTAssertEqual(production.displayName, "TWO")
         for kind in ["together", "nextEvent", "anniversary"] {
             XCTAssertEqual(stage.kind(kind), "ru.only-two.app.staging." + kind)

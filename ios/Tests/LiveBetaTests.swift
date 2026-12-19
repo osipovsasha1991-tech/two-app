@@ -90,7 +90,7 @@ final class LiveBetaTests: XCTestCase {
         XCTAssertEqual(environment.widgetIdentity, .staging)
         XCTAssertEqual(WidgetIdentity.current, .staging)
         XCTAssertEqual(WidgetIdentity.current.appGroup, "group.ru.only-two.app.staging")
-        XCTAssertEqual(WidgetIdentity.current.displayName, "TWO Stage")
+        XCTAssertEqual(WidgetIdentity.current.displayName, "TWO")
         for calendar in [false, true] {
             let link = try XCTUnwrap(WidgetIdentity.current.url(calendar: calendar))
             XCTAssertEqual(link.absoluteString, calendar ? "two-staging://space?tab=calendar" : "two-staging://space")

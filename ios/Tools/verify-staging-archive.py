@@ -110,6 +110,10 @@ def verify(archive):
     app = archive / "Products" / "Applications" / "TWO.app"
     info = check_bundle(app, APP_ID)
     widget = check_bundle(app / "PlugIns" / "TwoWidgets.appex", APP_ID + ".widgets")
+    if info.get("TWOServiceHost") == "only-two.ru" and any(
+        item.get("CFBundleDisplayName") != "TWO" for item in (info, widget)
+    ):
+        raise ValueError("Unexpected public app or widget name")
     for key in ("CFBundleShortVersionString", "CFBundleVersion"):
         value = info.get(key)
         if not isinstance(value, str) or not value.strip() or value != widget.get(key):

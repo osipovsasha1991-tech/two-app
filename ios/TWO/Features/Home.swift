@@ -115,6 +115,13 @@ struct Home: View {
     @State private var datesExpanded = false
     @State private var milestone: Milestone?
 
+    private var showEnvironment: Bool {
+        #if TWO_MOCK
+        if ProcessInfo.processInfo.arguments.contains("--store-screens") { return false }
+        #endif
+        return store.environment != .production
+    }
+
     var body: some View {
         Loaded(fetch: { try await store.repository.home() }) { result in
             // The summary is bounded. Keep its dynamic sections mounted while scrolling
@@ -125,7 +132,7 @@ struct Home: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Kicker(result.value.couple?.name ?? "Ваш общий мир")
-                            if store.environment != .production {
+                            if showEnvironment {
                                 Spacer(minLength: 0)
                                 Text(store.environment == .mock ? "Демо" : "Стенд")
                                     .font(.caption.weight(.semibold))

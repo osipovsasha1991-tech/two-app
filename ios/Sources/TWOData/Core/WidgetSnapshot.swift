@@ -13,7 +13,13 @@ enum WidgetIdentity: String, Sendable {
 
     var appGroup: String { "group." + rawValue }
     var scheme: String { self == .staging ? "two-staging" : "two" }
-    var displayName: String { self == .staging ? "TWO Stage" : "TWO" }
+    var displayName: String {
+        #if TWO_LIVE_BETA
+        return "TWO"
+        #else
+        return self == .staging ? "TWO Stage" : "TWO"
+        #endif
+    }
 
     func kind(_ name: String) -> String { rawValue + "." + name }
 
