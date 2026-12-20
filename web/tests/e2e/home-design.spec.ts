@@ -173,3 +173,50 @@ test("Вечер — календарь не виден под нижним ме
   expect(await page.evaluate(() => document.querySelector(".calendar-workspace")!.getBoundingClientRect().bottom <=
     document.querySelector(".bottom-nav")!.getBoundingClientRect().top + 1)).toBe(true);
 });
+
+test("Поля дат помещаются в форму, весь день сохраняется без скрытого диапазона", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 440, height: 956 });
+  await mockSpace(page, () => "person-a");
+  await page.goto("/space");
+  const nav = page.locator(".bottom-nav");
+  await nav.getByRole("button", { name: "Профиль" }).click();
+  const birthday = page.locator(".profile-basic-form input[type=date]");
+  await birthday.fill("1990-09-10");
+  const checkWidth = async (container: string, reference: string, count: number) => {
+    const form = page.locator(container);
+    await expect(form.locator(".date-time-field")).toHaveCount(count);
+    const ref = await form.getByLabel(reference, { exact: true }).boundingBox();
+    for (const field of await form.locator(".date-time-field").all()) {
+      const box = await field.boundingBox();
+      const input = await field.locator("input").boundingBox();
+      expect(Math.abs(box!.x - ref!.x)).toBeLessThan(1);
+      expect(Math.abs(box!.width - ref!.width)).toBeLessThan(1);
+      expect(input!.x + input!.width).toBeLessThanOrEqual(box!.x + box!.width);
+    }
+  };
+  await checkWidth(".profile-basic-form", "Ваше имя", 1);
+  await nav.getByRole("button", { name: "Календарь" }).click();
+  await page.getByRole("button", { name: "Добавить событие" }).click();
+  const form = page.locator(".two-dialog form");
+  await form.getByLabel("Название", { exact: true }).fill("Прогулка");
+  await form.getByLabel("Дата начала").fill("2028-01-02");
+  await expect(form.getByLabel("Дата окончания")).toHaveValue("2028-01-02");
+  await form.getByLabel("Дата окончания").fill("2028-01-05");
+  for (const width of [320, 390, 440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await checkWidth(".two-dialog form", "Название", 4);
+  }
+  const toggle = form.getByLabel("Весь день");
+  await toggle.check();
+  await expect(form.locator("input[type=time]")).toHaveCount(0);
+  await expect(form.locator("input[type=date]")).toHaveCount(1);
+  await toggle.uncheck();
+  await expect(form.getByLabel("Дата окончания")).toHaveValue("2028-01-05");
+  await toggle.check();
+  const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/calendar/events"));
+  await form.getByRole("button", { name: "Сохранить событие" }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    allDay: true, startsAt: "2028-01-02T00:00:00.000Z", endsAt: "2028-01-02T23:59:59.999Z",
+  });
+});

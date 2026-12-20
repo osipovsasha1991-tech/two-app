@@ -702,6 +702,31 @@ a:focus-visible:not([data-button-variant="primary"]) {
   font-size: 24px;
 }
 
+/* Keep horizontal padding outside the native iOS date and time controls. */
+.date-time-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.date-time-field > input:is([type=date], [type=time]) {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  width: 100%;
+  height: 3rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.date-time-field > input::-webkit-date-and-time-value {
+  text-align: left;
+  min-height: 1.25em;
+}
+
 .profile-basic-form,
 #profile-panel-wishlist,
 :is(.profile-basic-form, #profile-panel-wishlist) :is(form, label, div, input, select, textarea) {
