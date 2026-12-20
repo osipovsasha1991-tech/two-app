@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "beta-release.py"))["main"].__globals__
 APP, WIDGET = G["APP"], G["WIDGET"]
-TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "1c512e855a460331ab548ea90ed38d206b63c305"
+TEAM, LEAF, REV = "BETA123456", b"synthetic leaf", "55aa206e1fb9bb41c69160c480ce25084c5cfa23"
 FINGERPRINT = hashlib.sha1(LEAF).hexdigest()
 PRINCIPAL = "osipovsasha1991-tech"
 VALUES = dict.fromkeys(G["REQUIRED"], "synthetic-placeholder")
@@ -144,7 +144,7 @@ class BetaTests(unittest.TestCase):
         self.bundles = [(app, APP), (app / "PlugIns/TwoWidgets.appex", WIDGET)]
         for bundle, identifier in self.bundles:
             bundle.mkdir(parents=True)
-            info = {"CFBundleIdentifier": identifier, "CFBundleVersion": "10", "CFBundleShortVersionString": "1.0.0",
+            info = {"CFBundleIdentifier": identifier, "CFBundleVersion": "11", "CFBundleShortVersionString": "1.0.0",
                     "CFBundleExecutable": bundle.stem}
             if identifier == WIDGET:
                 info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
