@@ -1,13 +1,14 @@
 "use client";
 
 import {useEffect, useRef, useState, type FormEvent} from "react";
+import {productLink, type PriceDetails} from "@/lib/ozon-price.mjs";
 import AppDialog from "@/components/app-dialog";
 import {ShareButton} from "./smart-cards";
 import {formatCurrencyAmount} from "@/lib/finance-core.mjs";
 import styles from "./shopping.module.css";
 
 type List = {id:string; name:string; itemCount:number; purchasedCount:number};
-type Item = {id:string; title:string; completedAt:string|null; updatedAt:string; details:Record<string,string|number|boolean>};
+type Item = {id:string; title:string; completedAt:string|null; updatedAt:string; details:PriceDetails & {price?:number;store?:string;purchaseDate?:string;currency?:string;quantity?:string;unit?:string}};
 type Editor = {kind:"list"|"item"; item?:Item; remove?:boolean; rename?:boolean};
 const listsUrl="/api/couples/shopping-lists";
 const entriesUrl="/api/couples/entries";
@@ -23,6 +24,48 @@ const paths={
 };
 function Icon({name}:{name:keyof typeof paths}){
   return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" strokeLinecap="round"><path d={paths[name]}/></svg>;
+}
+function PriceFields({fields,done}:{fields?:PriceDetails;done:boolean}){
+  const [url,setUrl]=useState(fields?.ozonUrl??"");
+  const [watch,setWatch]=useState(fields?.watchPrice??true);
+  const [mode,setMode]=useState(fields?.priceAlert??"both");
+  return <details className={styles.watch} open={Boolean(fields?.ozonUrl)}>
+    <summary>Ссылка и цена Ozon</summary>
+    <label>Ссылка на товар<input name="ozonUrl" type="url" inputMode="url" maxLength={2048} value={url}
+      placeholder="https://www.ozon.ru/product/…" onChange={e=>setUrl(e.target.value)}/></label>
+    {url.trim()&&!done&&<>
+      <label>Цена на Ozon сейчас, ₽<input name="observedPrice" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" placeholder="Можно указать вручную"/></label>
+      <label className={styles.toggle}><input type="checkbox" name="watchPrice" checked={watch} onChange={e=>setWatch(e.target.checked)}/>Проверять раз в сутки</label>
+      {watch&&<>
+        <label>Уведомления в TWO<select name="priceAlert" value={mode} onChange={e=>setMode(e.target.value)}>
+          <option value="both">Любое изменение</option><option value="down">Снижение</option>
+          <option value="up">Повышение</option><option value="target">Только при достижении цели</option>
+          <option value="none">Не уведомлять</option>
+        </select></label>
+        <label>Желаемая цена, ₽<input name="targetPrice" required={mode==="target"} inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" defaultValue={String(fields?.targetPrice??"")} placeholder={mode==="target"?"Введите сумму":"Необязательно"}/></label>
+        <small>Проверяем публичную цену товара. Она может отличаться от цены в вашем аккаунте. Если Ozon скроет цену, её можно записать вручную. История общая для пары.</small>
+      </>}
+    </>}
+  </details>;
+}
+const cost=(cents:number)=>formatCurrencyAmount(String(cents/100),"RUB");
+function PriceInfo({details:d,done}:{details:PriceDetails;done:boolean}){
+  const url=productLink(d.ozonUrl);
+  if(!url)return null;
+  const history=d.priceHistory??[];
+  const last=history.at(-1), before=history.at(-2);
+  const delta=last&&before?last.cents-before.cents:0;
+  return <div className={styles.quote}>
+    <a target="_blank" rel="noopener noreferrer" href={url}>Открыть на Ozon ↗</a>
+    {last&&<strong>{cost(last.cents)} {delta!==0&&<span>{delta<0?"↓":"↑"} {cost(Math.abs(delta))}</span>}</strong>}
+    {!done&&d.watchPrice&&<>
+      {d.targetPrice&&<small>Цель · {cost(Math.round(d.targetPrice*100))}</small>}
+      <small>{!d.checkedAt?"Ожидаем первую проверку":(d.priceStatus==="ok"?"Проверено":"Цена недоступна")+" · "+new Date(d.checkedAt).toLocaleDateString("ru-RU")}</small>
+    </>}
+    {!!history.length&&<details><summary>История цен</summary>
+      {history.slice().reverse().map(point=><small key={point.at}>{new Date(point.at).toLocaleDateString("ru-RU")} · {cost(point.cents)}{point.source==="manual"?" · вручную":" · Ozon"}</small>)}
+    </details>}
+  </div>;
 }
 function Progress({list,compact}:{list:List;compact?:boolean}){
   return <>
@@ -98,9 +141,19 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
       }else{
         const done=item?(form?bought(item):!bought(item)):false;
         const details={currency:"RUB",...item?.details,shoppingListId:list!.id,listName:list!.name,purchased:done};
+        delete details.priceHistory;
+        delete details.checkedAt;
+        delete details.priceStatus;
+        if(form){
+          details.ozonUrl=value("ozonUrl");
+          details.watchPrice=Boolean(details.ozonUrl)&&!done&&form.has("watchPrice");
+          if(details.ozonUrl&&!productLink(details.ozonUrl))throw new Error("Вставьте полную или короткую ссылку на товар Ozon.");
+          if(form.has("priceAlert"))details.priceAlert=value("priceAlert");
+          if(form.has("targetPrice"))details.targetPrice=value("targetPrice")?Number(value("targetPrice").replace(",",".")):undefined;
+        }
         const changed=form&&value("quantity")!==quantity(item);
         await request(entriesUrl,item?"PATCH":"POST",{
-          ...item,kind:"collection",collectionCategory:"shopping",title:form?value("name"):item?.title,completed:done,
+          ...item,observedPrice:form&&details.ozonUrl?value("observedPrice"):undefined,kind:"collection",collectionCategory:"shopping",title:form?value("name"):item?.title,completed:done,
           details:{...details,...(changed?{quantity:value("quantity"),unit:""}:{}),
             ...(form?{price:value("price").replace(",","."),purchaseDate:value("purchaseDate"),store:value("store")}:{})}
         });
@@ -154,7 +207,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
               <button type="button" className={styles.icon} disabled={busy}
                 title={done?"Вернуть в активные":"Куплено"} aria-label={done?"Вернуть в активные":"Куплено"}
                 onClick={()=>void save({kind:"item",item})}><Icon name={done?"undo":"check"}/></button>
-              <div><div className={done?styles.done:undefined}>{item.title} <span>{quantity(item)}</span></div>{extra&&<small>{extra}</small>}</div>
+              <div><div className={done?styles.done:undefined}>{item.title} <span>{quantity(item)}</span></div>{extra&&<small>{extra}</small>}<PriceInfo details={d} done={done}/></div>
               <details className={styles.actions}>
                 <summary aria-label={"Действия с товаром "+item.title}>•••</summary>
                 <div>
@@ -173,6 +226,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
           <label>Название<input name="name" required maxLength={editor.kind==="list"?100:160} defaultValue={editor.rename?list?.name:current?.title}/></label>
           {editor.kind==="item"&&<>
             <label>Количество<input name="quantity" maxLength={Math.max(40,quantity(current).length)} placeholder="Например, 2 кг" defaultValue={quantity(current)}/></label>
+            <PriceFields fields={fields} done={!!current&&bought(current)}/>
             <details><summary>Дополнительные параметры</summary>
               <label>Цена ({String(fields?.currency||"RUB")})<input name="price" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" defaultValue={String(fields?.price??"")}/></label>
               <label>Дата покупки<input name="purchaseDate" type="date" defaultValue={String(fields?.purchaseDate??"")}/></label>

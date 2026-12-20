@@ -284,7 +284,19 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     const entries="/api/couples/entries";
     const create=async(name:string)=>asRecord((await api(b,"POST",listApi,{name},201)).data.list).id;
     const id=await create("Продукты");
-    await create("Для дома");
+    const plannedList=await create("Для дома");
+    const planned={kind:"collection",collectionCategory:"shopping",title:"Торшер",
+      details:{shoppingListId:plannedList,ozonUrl:"https://www.ozon.ru/product/123456789/",watchPrice:true,priceAlert:"both",targetPrice:950}};
+    const lamp=asRecord((await api(b,"POST",entries,{...planned,observedPrice:"1000"},201)).data.entry);
+    const changed=asRecord((await api(a,"PATCH",entries,{...planned,id:lamp.id,observedPrice:"900"})).data.entry);
+    expect(asRecord(changed.details).priceHistory).toMatchObject([{cents:100000},{cents:90000}]);
+    for(const context of [a,b,outsider]){
+      const inbox=(await api(context,"GET","/api/notifications")).data.notifications as JsonRecord[];
+      const matching=inbox.filter(n=>n.entry_id===lamp.id);
+      expect(matching).toHaveLength(context===outsider?0:1);
+      if(context!==outsider)expect(matching[0]).toMatchObject({shopping_list_id:plannedList,title:"Цена достигла цели · Торшер"});
+    }
+    await api(b,"DELETE",entries+"?kind=collection&id="+lamp.id);
     await create("В поездку");
     const legacy={shoppingListId:id,price:8.75,currency:"EUR",quantity:"2",unit:"кг",productCategory:"Фрукты"};
     await api(b,"POST",entries,{kind:"collection",collectionCategory:"shopping",title:"Яблоки",details:legacy},201);

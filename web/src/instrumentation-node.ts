@@ -16,4 +16,6 @@ export async function registerNodeInstrumentation(): Promise<void> {
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging" || process.env.NEXT_PHASE === "phase-production-build") return;
   assertStagingApplicationConfig(process.env);
   await readFile(getStagingCaPath(), "utf8");
+  const { startPriceChecks } = await import("./lib/ozon-worker");
+  startPriceChecks();
 }
