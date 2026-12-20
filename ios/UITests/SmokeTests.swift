@@ -78,6 +78,7 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor private func element(_ app: XCUIApplication, _ key: String) -> XCUIElement {
+        if key == "chat.older" || key == "chat.latest" { return app.buttons.matching(identifier: key).firstMatch }
         if key.hasPrefix("module.") { return app.descendants(matching: .any)[key] }
         return app.descendants(matching: .any).matching(identifier: key).firstMatch
     }
@@ -91,7 +92,8 @@ final class SmokeTests: XCTestCase {
                 // A partially visible final row can hit the floating tab bar at its centre.
                 if key != "profile.settings" || control.frame.maxY <= app.buttons["space.tab.home"].frame.minY { break }
             }
-            if key == "share.shopping" { app.swipeDown() }
+            // Earlier messages are above the initial bottom-anchored viewport.
+            if key == "share.shopping" || key == "chat.older" { app.swipeDown() }
             else { app.swipeUp() }
         }
         XCTAssertTrue(control.isHittable, "Control not reachable: \(key)", file: file, line: line)
