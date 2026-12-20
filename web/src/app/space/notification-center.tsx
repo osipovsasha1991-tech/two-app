@@ -25,7 +25,6 @@ type Notification = {
   calendar_event_id: string | null;
   vehicle_event_id?: string | null;
   entry_id: string | null;
-  shopping_list_id?: string | null;
   target_date: string | null;
   created_at: string;
   read_at: string | null;
@@ -210,12 +209,6 @@ export default function NotificationCenter() {
 
   function openTarget(item: Notification) {
     setOpen(false);
-    if (item.shopping_list_id) {
-      const state = { ...window.history.state, twoTab: "collection", twoScrollY: 0, twoProfileSettings: false };
-      window.history.pushState(state, "", "/space?tab=collection&module=shopping&shopping=" + encodeURIComponent(item.shopping_list_id));
-      window.dispatchEvent(new PopStateEvent("popstate", { state }));
-      return;
-    }
     if (item.entry_id) window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: item.entry_id } }));
     else if (item.calendar_event_id || item.target_date) window.dispatchEvent(new CustomEvent("two:navigate", {
       detail: { tab: "calendar", eventId: item.calendar_event_id ?? item.vehicle_event_id ?? undefined, eventDate: item.target_date ?? undefined },

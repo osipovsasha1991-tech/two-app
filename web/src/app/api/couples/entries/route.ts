@@ -1,5 +1,3 @@
-import { restorePrices, rubles } from "@/lib/ozon-price.mjs";
-import { savePrice } from "@/lib/shopping-prices";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -179,8 +177,6 @@ export async function POST(request: Request) {
     const input = await readJsonObject(request);
     if (!input) return NextResponse.json({ error: "Проверьте введённые данные." }, { status: 400 });
     const kind = input.kind;
-    const observation = input.observedPrice ? rubles(input.observedPrice) : null;
-    if (input.observedPrice && !observation) return NextResponse.json({ error: "Укажите цену Ozon больше нуля с точностью до копеек." }, { status: 400 });
     const entry = parseEntry(input);
     if (typeof kind !== "string" || !ENTRY_KINDS.has(kind) || !entry) {
       return NextResponse.json({ error: "Проверьте название и описание." }, { status: 400 });
@@ -284,7 +280,6 @@ export async function POST(request: Request) {
       );
       result.rows[0] = linked.rows[0];
     }
-    if (shoppingListId && observation && !entry.completed) await savePrice(transaction.client, result.rows[0], observation, "manual");
     await transaction.client.query("COMMIT");
     return NextResponse.json({ entry: result.rows[0] }, { status: 201, headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -602,8 +597,6 @@ export async function PATCH(request: Request) {
         throw error;
       } finally { transaction.client.release(destroy); }
     }
-    const observation = input.observedPrice ? rubles(input.observedPrice) : null;
-    if (input.observedPrice && !observation) return NextResponse.json({ error: "Укажите цену Ozon больше нуля с точностью до копеек." }, { status: 400 });
     const entry = parseEntry(input);
     if (!UUID_PATTERN.test(id) || !entry || typeof input.kind !== "string" || !ENTRY_KINDS.has(input.kind)) {
       return NextResponse.json({ error: "Проверьте данные записи." }, { status: 400 });
@@ -653,7 +646,7 @@ export async function PATCH(request: Request) {
       shoppingListId = String(list.id);
       const normalizedShopping = normalizeDetails("shopping", { ...updatedDetails, shoppingListId, listName: list.name });
       if (normalizedShopping.error) throw new Error("shopping_list_details_invalid");
-      updatedDetails = restorePrices(current.rows[0].details, normalizedShopping.details ?? {});
+      updatedDetails = normalizedShopping.details ?? {};
     }
     if (input.kind === "collection" && collectionCategory === "task") {
       const requestedId = typeof updatedDetails.taskListId === "string" ? updatedDetails.taskListId : String(current.rows[0].taskListId || "");
@@ -703,7 +696,6 @@ export async function PATCH(request: Request) {
       await transaction.client.query("ROLLBACK");
       return NextResponse.json({ error: "Запись не найдена." }, { status: 404 });
     }
-    if (shoppingListId && observation && !entry.completed) await savePrice(transaction.client, result.rows[0], observation, "manual");
     await transaction.client.query("COMMIT");
     return NextResponse.json({ entry: result.rows[0] }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {

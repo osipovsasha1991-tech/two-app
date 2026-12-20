@@ -103,7 +103,6 @@ export async function GET(request: Request) {
     // calendar_inbox_source checks membership and visibility for *both* reads,
     // including older clients, by looking up only the referenced birthday.
     const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at,
-          CASE WHEN starts_with(n.dedupe_key, 'ozon:') THEN (SELECT shopping_list_id FROM couple_entries WHERE id=n.entry_id) END AS shopping_list_id,
           CASE WHEN starts_with(n.dedupe_key, 'automatic:auto-vehicle-') THEN substr(n.dedupe_key, 11) END AS vehicle_event_id
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))

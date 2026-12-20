@@ -1,5 +1,3 @@
-import { watchSettings } from "./ozon-price.mjs";
-
 export const COLLECTION_CATEGORIES = Object.freeze([
   "recipe",
   "travel",
@@ -161,9 +159,6 @@ export function normalizeCollectionDetails(category, value = {}) {
         !copyText("productCategory", 80) || !copyMoney("price") || !copyCurrency() ||
         !copyDate("purchaseDate") || !copyText("store", 120) ||
         (input.purchased !== undefined && typeof input.purchased !== "boolean")) return { error: "Проверьте товар, список и стоимость." };
-    const watch = watchSettings(input);
-    if (watch.error) return { error: watch.error };
-    Object.assign(details, watch);
     details.purchased = input.purchased === true;
     if (input.shoppingListId !== undefined && input.shoppingListId !== null && input.shoppingListId !== "") {
       if (!UUID.test(input.shoppingListId)) return { error: "Выберите список покупок." };
