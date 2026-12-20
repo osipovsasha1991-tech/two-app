@@ -174,7 +174,7 @@ test("Вечер — календарь не виден под нижним ме
     document.querySelector(".bottom-nav")!.getBoundingClientRect().top + 1)).toBe(true);
 });
 
-test("Поля дат помещаются в форму, весь день сохраняется без скрытого диапазона", async ({ page }) => {
+test("Поля дат помещаются в форму, событие на весь день сохраняет обе даты", async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 440, height: 956 });
   await mockSpace(page, () => "person-a");
@@ -210,13 +210,16 @@ test("Поля дат помещаются в форму, весь день со
   const toggle = form.getByLabel("Весь день");
   await toggle.check();
   await expect(form.locator("input[type=time]")).toHaveCount(0);
-  await expect(form.locator("input[type=date]")).toHaveCount(1);
-  await toggle.uncheck();
+  await checkWidth(".two-dialog form", "Название", 2);
   await expect(form.getByLabel("Дата окончания")).toHaveValue("2028-01-05");
+  await form.getByLabel("Дата окончания").fill("2028-01-07");
+  await toggle.uncheck();
+  await expect(form.locator("input[type=time]")).toHaveCount(2);
+  await expect(form.getByLabel("Дата окончания")).toHaveValue("2028-01-07");
   await toggle.check();
   const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/calendar/events"));
   await form.getByRole("button", { name: "Сохранить событие" }).click();
   expect((await request).postDataJSON()).toMatchObject({
-    allDay: true, startsAt: "2028-01-02T00:00:00.000Z", endsAt: "2028-01-02T23:59:59.999Z",
+    allDay: true, startsAt: "2028-01-02T00:00:00.000Z", endsAt: "2028-01-07T23:59:59.999Z",
   });
 });
