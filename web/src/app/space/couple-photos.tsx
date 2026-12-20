@@ -46,7 +46,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const [galleryTab, setGalleryTab] = useState<"all" | "shared" | "personal" | "albums" | "trips">("all");
   const [search, setSearch] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
-  const [albumVisibility, setAlbumVisibility] = useState<"shared" | "private">("private");
+  const [albumVisibility, setAlbumVisibility] = useState<"shared" | "private">("shared");
   const [selectedAlbumId, setSelectedAlbumId] = useState(initialAlbumId ?? "");
   const [showAlbumForm, setShowAlbumForm] = useState(false);
   const [showUploader, setShowUploader] = useState(false);
@@ -327,7 +327,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
 
   function beginAlbumEdit(album: Album | null = null) {
     setEditingAlbum(album);
-    setAlbumVisibility(album?.visibility ?? "private");
+    setAlbumVisibility(album?.visibility ?? "shared");
     setAlbumTitle(album?.title ?? "");
     setAlbumDescription(album?.description ?? "");
     setAlbumStartsOn(album?.startsOn?.slice(0, 10) ?? "");
@@ -590,7 +590,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     </div>}
 
     {galleryTab !== "all" && !selectedAlbumId ? <div className="p-4 sm:p-7">
-      <div className="mb-4 flex items-center justify-between gap-3"><div><p className="eyebrow">{galleryTab === "shared" ? "ВМЕСТЕ" : galleryTab === "personal" ? "ТОЛЬКО ДЛЯ ВАС" : "МАРШРУТЫ"}</p><h3 className="mt-1 font-serif text-2xl">{galleryTab === "shared" ? "Общие альбомы" : galleryTab === "personal" ? "Личные альбомы" : "Альбомы путешествий"}</h3></div>{galleryTab !== "trips" && <button type="button" onClick={() => { setAlbumVisibility(galleryTab === "shared" ? "shared" : "private"); beginAlbumEdit(); }} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Создать</button>}</div>
+      <div className="mb-4 flex items-center justify-between gap-3"><div><p className="eyebrow">{galleryTab === "shared" ? "ВМЕСТЕ" : galleryTab === "personal" ? "ТОЛЬКО ДЛЯ ВАС" : "МАРШРУТЫ"}</p><h3 className="mt-1 font-serif text-2xl">{galleryTab === "shared" ? "Общие альбомы" : galleryTab === "personal" ? "Личные альбомы" : "Альбомы путешествий"}</h3></div>{galleryTab !== "trips" && <button type="button" onClick={() => beginAlbumEdit()} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Создать</button>}</div>
       {visibleAlbums.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {visibleAlbums.map((album) => <article key={album.id} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]">
           <button type="button" onClick={() => openAlbum(album)} className="group block w-full text-left">

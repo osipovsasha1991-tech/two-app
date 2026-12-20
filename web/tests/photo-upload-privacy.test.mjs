@@ -16,6 +16,14 @@ test("new uploads default to shared access but still require explicit partner co
   assert.match(ui, /confirmShare: photoVisibility === "shared"/u);
 });
 
+test("new couple albums default to shared on every opening and respect explicit access", async () => {
+  const albums = await readFile(new URL("../src/app/api/couples/albums/route.ts", import.meta.url), "utf8");
+  assert.match(ui, /setAlbumVisibility\(album\?\.visibility \?\? "shared"\)/u);
+  assert.match(ui, /!editingAlbum && albumVisibility === "shared" && !await ask\(/u);
+  assert.match(ui, /!editingAlbum \? \{ visibility: albumVisibility \} : \{\}/u);
+  assert.match(albums, /input\.visibility === undefined \? "shared" : input\.visibility/u);
+});
+
 test("a private album keeps an upload private and enforces album ownership", () => {
   assert.deepEqual(resolveUploadVisibility({ albumVisibility: "private", albumOwnerId: "user-a", userId: "user-a" }), { visibility: "private", error: null });
   assert.deepEqual(resolveUploadVisibility({ albumVisibility: "private", albumOwnerId: "user-a", userId: "user-b" }), { visibility: null, error: "album_owner" });
