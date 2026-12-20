@@ -178,7 +178,80 @@ private struct ProfileEditor: View {
     }
 }
 
+struct SafetyTarget: Identifiable {
+    let kind: String
+    let id: String
+}
+
+struct ReportSheet: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let target: SafetyTarget
+    @State private var reason = "abuse"
+    @State private var sent = false
+    @State private var issue: String?
+    @State private var submitting = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if sent {
+                    Section {
+                        Label("Жалоба принята", systemImage: "checkmark.circle")
+                        Text("Поддержка проверит обращение. Если вы хотите прекратить общение, заблокируйте партнёра в меню чата или в разделе «Наше пространство».")
+                    }
+                } else {
+                    Picker("Причина", selection: $reason) {
+                        Text("Оскорбления или угрозы").tag("abuse")
+                        Text("Нежелательные материалы").tag("explicit")
+                        Text("Спам или мошенничество").tag("spam")
+                        Text("Нарушение приватности").tag("privacy")
+                        Text("Другая причина").tag("other")
+                    }.pickerStyle(.inline)
+                    Section {
+                        Button("Отправить жалобу") {
+                            submitting = true
+                            Task {
+                                defer { submitting = false }
+                                do {
+                                    let body: Fields = ["kind":.s(target.kind), "id":.s(target.id), "reason":.s(reason)]
+                                    let result = try await store.client.write(.report, body: body, as: Acknowledged.self)
+                                    guard result.success == true else { throw Failure.invalid }
+                                    sent = true
+                                } catch { issue = Failure.message(error) }
+                            }
+                        }.disabled(submitting || store.offline)
+                        if let issue { Text(issue).foregroundStyle(Ink.danger) }
+                    } footer: {
+                        Text("Передадим поддержке причину и идентификатор материала. Партнёр не получит уведомление о жалобе.")
+                    }
+                }
+            }
+            .navigationTitle(sent ? "Готово" : "Пожаловаться")
+            .toolbar { Button(sent ? "Закрыть" : "Отмена") { dismiss() }.disabled(submitting) }
+        }.interactiveDismissDisabled(submitting)
+    }
+}
+
+struct BlockConfirmation: ViewModifier {
+    @Environment(Store.self) private var store
+    @Binding var partner: Member?
+    func body(content: Content) -> some View {
+        content.alert("Заблокировать партнёра?", isPresented: Binding(
+            get: { partner != nil }, set: { if !$0 { partner = nil } }
+        ), presenting: partner) { person in
+            Button("Отмена", role: .cancel) {}
+            Button("Заблокировать", role: .destructive) {
+                Task { await store.perform { try await store.leave(blocking: person.id) } }
+            }
+        } message: { _ in
+            Text("Вы выйдете из пары. Общие записи останутся у партнёра. Переписка перейдёт в архив. Этот аккаунт больше не сможет писать вам или создать с вами новую пару. Отменить блокировку в приложении нельзя.")
+        }
+    }
+}
+
 struct PairScreen: View {
+    @State private var blocking: Member?
     @Environment(Store.self) private var store
     @State private var name = ""
     @State private var confirm = false
@@ -248,6 +321,10 @@ struct PairScreen: View {
                 }
             }
             NavigationLink(value: Destination.dates) { Row(icon: "calendar", title: "Дата начала отношений").card() }
+            if let partner = store.safetyPartner {
+                Button("Заблокировать партнёра", role: .destructive) { blocking = partner }
+                    .frame(minHeight: 44).foregroundStyle(Ink.danger).disabled(store.offline || store.busy)
+            }
             #if !TWO_LIVE_BETA
             if store.environment != .staging || store.stageApproved {
                 Kicker("Управление доступом")
@@ -262,6 +339,7 @@ struct PairScreen: View {
         }
         .onAppear { name = store.membership.couple?.name ?? "" }
         .navigationTitle("Пространство")
+        .modifier(BlockConfirmation(partner: $blocking))
         .alert(solo ? "Удалить все данные пространства?" : "Выйти из пары?", isPresented: $confirm) {
             Button("Отмена", role: .cancel) {}
             Button(solo ? "Удалить навсегда" : "Выйти", role: .destructive) {

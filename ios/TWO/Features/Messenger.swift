@@ -215,6 +215,8 @@ private struct ChatRoom: View {
     @Environment(Navigator.self) private var nav
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @State private var reporting: SafetyTarget?
+    @State private var blocking: Member?
     @State private var history = ChatHistory()
     @State private var cards = [CardRef:LiveCard]()
     @FocusState private var writing: Bool
@@ -300,6 +302,8 @@ private struct ChatRoom: View {
                 Task { await locate(target) }
             }
         }
+        .modifier(BlockConfirmation(partner: $blocking))
+        .sheet(item: $reporting) { ReportSheet(target: $0) }
         .sheet(item:$reacting) { item in
             ReactionPicker(item:item) { symbol in
                 reacting = nil
@@ -353,6 +357,9 @@ private struct ChatRoom: View {
                 Menu("Закреплённые") {
                     ForEach(history.pins) { msg in Button(msg.snippet) { Task { await locate(msg.id) } } }
                 }
+            }
+            if !archive, let partner = store.safetyPartner {
+                Button("Заблокировать партнёра", role: .destructive) { blocking = partner }.disabled(store.offline || store.busy)
             }
             if archive {
                 Button("Скрыть архив",role:.destructive) { hiding = true }
@@ -527,7 +534,14 @@ private struct ChatRoom: View {
         .background(outgoing ? Ink.forest : (msg.mine ? Ink.wash : Ink.surface),in:UnevenRoundedRectangle(
             topLeadingRadius:17,bottomLeadingRadius:msg.mine ? 17 : 4,
             bottomTrailingRadius:msg.mine ? 4 : 17,topTrailingRadius:17))
-        .contextMenu { if !archive && !msg.deleted && !msg.unknown && !msg.hidden { actions(msg) } }
+        .contextMenu {
+            if !msg.deleted && !msg.unknown && !msg.hidden {
+                if !archive { actions(msg) }
+                if !msg.mine {
+                    Button("Пожаловаться", systemImage: "flag") { reporting = SafetyTarget(kind: "message", id: msg.id) }
+                }
+            }
+        }
         .padding(msg.mine ? .leading : .trailing,32)
         .frame(maxWidth:.infinity,alignment:msg.mine ? .trailing : .leading)
     }

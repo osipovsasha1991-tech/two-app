@@ -420,10 +420,20 @@ final class Store {
         catch { access = .locked; notice = "Не удалось удалить локальный вход." }
     }
 
-    func leave() async throws {
+    var safetyPartner: Member? {
+        guard !userID.isEmpty, membership.members.count == 2 else { return nil }
+        return membership.members.first { $0.id != userID }
+    }
+
+    func leave(blocking partnerID: String? = nil) async throws {
         let solo = membership.solo
         pendingSpace = nil; pendingInvite = nil
-        try await change(.leave, .post, ["confirmSoloSpaceDeletion": .flag(solo)])
+        if let partnerID {
+            guard safetyPartner?.id == partnerID else { throw Failure.conflict }
+            try await change(.blockPartner, .post, ["partnerId":.s(partnerID), "confirm":.flag(true)])
+        } else {
+            try await change(.leave, .post, ["confirmSoloSpaceDeletion": .flag(solo)])
+        }
         clearDevice()
         await repository.clear()
         workspace = nil

@@ -403,7 +403,8 @@ actor MockServer: Transport {
         case .mine:
             if let name = body["name"] { couple["name"] = name }
             if let item = body["photoId"] { couple["coverPhotoUrl"] = .s(Resource.photos.path + "/" + item.text) }
-        case .leave: paired = false
+        case .report: return try answer(["success":.flag(true)])
+        case .leave, .blockPartner: paired = false
         case .avatar:
             images["avatar"] = nil
             profile["avatarUrl"] = nil

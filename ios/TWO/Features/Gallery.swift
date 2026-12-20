@@ -490,6 +490,7 @@ struct PhotoUploader: View {
 }
 
 struct PhotoViewer: View {
+    @State private var reporting: SafetyTarget?
     @Environment(Store.self) var store
     @Environment(\.dismiss) var dismiss
     let photos: [Photo]
@@ -598,6 +599,9 @@ struct PhotoViewer: View {
                                     Task { await apply { try await store.change(.mine, .patch, ["action":"set_cover","photoId":.s(photo.id)]) } }
                                 }
                             }
+                            if !photo.isMine && photo.visibility == "shared" {
+                                Button("Пожаловаться", systemImage: "flag") { reporting = SafetyTarget(kind: "photo", id: photo.id) }
+                            }
                             if Permission.mayPublish(photo) || (photo.isMine && photo.visibility == "shared") { Button(photo.visibility == "private" ? "Открыть партнёру" : "Сделать личной") { confirm = true } }
                             ForEach(albums.filter { $0.visibility == photo.visibility }) { album in
                                 let linked = photo.albumIds?.contains(album.id) == true
@@ -624,6 +628,7 @@ struct PhotoViewer: View {
                     }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.offline)
                 }
             }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.light)
+            .sheet(item: $reporting) { ReportSheet(target: $0) }
             .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
             .onAppear {
                 NativeTrace.record(.viewerOpen)

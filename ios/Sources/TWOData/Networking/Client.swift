@@ -51,6 +51,7 @@ enum Resource: String, CaseIterable {
     case me = "auth/me", check = "auth/check-email", login = "auth/login", register = "auth/register"
     case verify = "auth/verify-email", resend = "auth/resend-verification", forgot = "auth/forgot-password"
     case reset = "auth/reset-password", change = "auth/change-password", logout = "auth/logout"
+    case report = "safety/report", blockPartner = "safety/block"
     case deletion = "auth/delete-account"
     case mine = "couples/mine", create = "couples/create", join = "couples/join"
     case invite = "couples/invite", leave = "couples/leave", dates = "couples/milestones"

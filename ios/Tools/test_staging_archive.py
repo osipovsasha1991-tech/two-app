@@ -46,7 +46,7 @@ class StagingArchive(unittest.TestCase):
         (self.app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps({"NSPrivacyTracking": False}))
         for bundle in (self.app, self.widget):
             write_info(bundle, CFBundleDisplayName="TWO Stage", MinimumOSVersion="17.0",
-                       CFBundleShortVersionString="1.0.0", CFBundleVersion="10")
+                       CFBundleShortVersionString="1.0.0", CFBundleVersion="11")
             (bundle / bundle.stem).write_bytes(executable())
 
     def check_cli(self, error=None):

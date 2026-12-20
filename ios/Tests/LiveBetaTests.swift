@@ -25,6 +25,24 @@ private actor EmailTransport: Transport {
     }
 }
 
+private actor SafetyTransport: Transport {
+    func cancel() {}
+    func execute(_ request: URLRequest) async throws -> Reply {
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.host, "only-two.ru")
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "Cookie"))
+        let body = try JSONDecoder().decode(Fields.self, from: XCTUnwrap(request.httpBody))
+        if request.url?.path == "/api/safety/report" {
+            XCTAssertEqual(body["reason"]?.text, "abuse")
+            XCTAssertNil(body["text"])
+        } else {
+            XCTAssertEqual(request.url?.path, "/api/safety/block")
+            XCTAssertEqual(body["partnerId"]?.text, "partner")
+        }
+        return Reply(status: 200, data: Data(#"{"success":true}"#.utf8))
+    }
+}
+
 private actor DeletionTransport: Transport {
     func cancel() {}
     func execute(_ request: URLRequest) async throws -> Reply {
@@ -39,6 +57,16 @@ private actor DeletionTransport: Transport {
 }
 
 final class LiveBetaTests: XCTestCase {
+    func testAuthenticatedSafetyRequests() async throws {
+        let vault = MemoryVault()
+        await vault.write(Credentials(value:String(repeating:"a",count:64), expires:Date().addingTimeInterval(600)))
+        let client = Client(environment:.production,transport:SafetyTransport(),vault:vault)
+        let report: Fields = ["kind":"message", "id":"item", "reason":"abuse"]
+        let block: Fields = ["partnerId":"partner", "confirm":.flag(true)]
+        _ = try await client.write(.report, body:report, as:Acknowledged.self)
+        _ = try await client.write(.blockPartner, body:block, as:Acknowledged.self)
+    }
+
     func testAuthenticatedDeletionRequest() async throws {
         let vault = MemoryVault()
         await vault.write(Credentials(value:String(repeating:"a",count:64), expires:Date().addingTimeInterval(600)))
