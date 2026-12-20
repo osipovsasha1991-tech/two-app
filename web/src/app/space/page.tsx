@@ -1,6 +1,8 @@
 "use client";
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
+import { HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
+import homeStyles from "./home-design.module.css";
 import { useUpdateBlocker } from "../pwa-activity";
 import { APP_VERSION } from "../pwa-version";
 import {ShareProvider} from "./smart-cards";
@@ -34,7 +36,7 @@ const tabs = [
   { id: "profile", icon: "∞", label: "Профиль" },
 ];
 
-type CoupleMember = {
+export type CoupleMember = {
   user_id: string;
   role: string;
   display_name: string | null;
@@ -48,7 +50,7 @@ type CoupleData = {
   created_at: string;
 };
 
-type HomeSummary = {
+export type HomeSummary = {
   couple: { id: string; name: string; role: string; coverPhotoUrl: string | null } | null;
   daysTogether?: number | null;
   daysInTwo?: number | null;
@@ -96,6 +98,7 @@ export default function Home() {
   const [leavingCouple, setLeavingCouple] = useState(false);
   const [leaveMessage, setLeaveMessage] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [homeDesign, setHomeDesign] = useState<HomeDesign>("classic");
   const [profileName, setProfileName] = useState("");
   const [profileBirthday, setProfileBirthday] = useState("");
   const [profileBirthdayVisibility, setProfileBirthdayVisibility] = useState<"private" | "partner">("partner");
@@ -419,7 +422,10 @@ export default function Home() {
         }
 
         const account=await authResponse.json();
-        if (active) setProfileId(account.user.id);
+        if (active) {
+          setProfileId(account.user.id);
+          setHomeDesign(readHomeDesign(account.user.id));
+        }
         if(active && account.messagingEnabled){setChatAccount(account.user.id);setChatPush(account.messengerPush===true);}
         const coupleResponse = await fetch("/api/couples/mine", {
           cache: "no-store",
@@ -637,7 +643,7 @@ export default function Home() {
   const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
   const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${homeStyles.shell}`} data-home-design={activeTab === "home" ? homeDesign : undefined}>
 
       <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
         activateTab("profile", false);
@@ -657,7 +663,12 @@ export default function Home() {
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
-            <div className="home-overview">
+            {homeDesign !== "classic" ? (
+              <StyledHome design={homeDesign} summary={homeSummary} failed={homeSummaryLoadError}
+                retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")}
+                hasCouple={!!couple} name={coupleNames || couple?.name || profileName || "Ваше пространство"}
+                members={members.length ? members : [{ user_id: profileId, display_name: profileName, avatar_url: profileAvatar, role: "" }]} />
+            ) : <div className="home-overview">
               <section className="welcome relative has-[img]:pr-16">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
                 <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
@@ -701,7 +712,7 @@ export default function Home() {
                   {createEventButton}
                 </div>
               </div>}
-            </div>
+            </div>}
 
             <div className="home-content-grid">
                 {couple && activeTab==="home" && <Shopping home/>}
@@ -766,6 +777,7 @@ export default function Home() {
                 }
               }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
+              <HomeDesignPicker account={profileId} value={homeDesign} onChange={setHomeDesign} />
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
                 {activeTab!=="home" && <NotificationCenter />}
