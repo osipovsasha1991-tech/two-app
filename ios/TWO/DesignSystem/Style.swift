@@ -2,19 +2,30 @@ import SwiftUI
 
 enum Ink {
     static let paper = Color("Paper")
-    static let forest = Color(red: 37/255, green: 68/255, blue: 56/255)
-    static let leaf = forest
-    static let text = Color(red: 32/255, green: 37/255, blue: 31/255)
-    static let accent = Color(red: 183/255, green: 161/255, blue: 131/255)
-    static let champagne = Color(red: 1, green: 0.94, blue: 0.81)
-    static let gold = Color(red: 0.43, green: 0.32, blue: 0.18)
-    static let surface = Color.white
-    static let detail = Color(red: 0.32, green: 0.36, blue: 0.33)
-    static let danger = Color(red: 0.60, green: 0.15, blue: 0.11)
-    static let wash = Color(red: 0.89, green: 0.92, blue: 0.88)
+    static let forest = Color(red: 50/255, green: 95/255, blue: 73/255)
+    static let leaf = Color(red: 245/255, green: 227/255, blue: 191/255)
+    static let text = Color(red: 251/255, green: 246/255, blue: 234/255)
+    static let gold = Color(red: 236/255, green: 201/255, blue: 139/255)
+    static let accent = gold
+    static let champagne = Color(red: 1, green: 227/255, blue: 175/255)
+    static let surface = Color(red: 25/255, green: 47/255, blue: 37/255)
+    static let detail = Color(red: 211/255, green: 221/255, blue: 207/255)
+    static let danger = Color(red: 238/255, green: 161/255, blue: 151/255)
+    static let wash = Color(red: 34/255, green: 63/255, blue: 50/255)
     static let gutter: CGFloat = 20
-    static let radius: CGFloat = 20
+    static let radius: CGFloat = 18
     static let gap: CGFloat = 16
+}
+
+struct EveningImage: View {
+    private let name: String
+    init(_ name: String) { self.name = name }
+    var body: some View {
+        GeometryReader { proxy in
+            Image("evening-" + name).resizable().scaledToFill()
+                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
 }
 
 extension View {
@@ -27,7 +38,7 @@ extension View {
     func photoNavigationBar() -> some View {
         toolbarBackground(Ink.paper, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     func card() -> some View {
@@ -107,7 +118,7 @@ struct PairMark: View {
     var size: CGFloat = 48
     var body: some View {
         HStack(spacing: -size * 0.33) {
-            Circle().strokeBorder(Ink.forest, lineWidth: size * 0.065)
+            Circle().strokeBorder(Ink.gold, lineWidth: size * 0.065)
             Circle().strokeBorder(Ink.accent, lineWidth: size * 0.065)
         }.frame(width: size * 1.67, height: size).accessibilityHidden(true)
     }
@@ -131,7 +142,7 @@ struct BrandHeader: View {
 struct SoftButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(Ink.forest)
+        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(Ink.gold)
             .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 48)
             .background(Ink.wash, in: RoundedRectangle(cornerRadius: 16))
             .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.5)
@@ -141,7 +152,7 @@ struct SoftButton: ButtonStyle {
 struct TextAction: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44)
-            .foregroundStyle(Ink.forest).contentShape(Rectangle()).opacity(configuration.isPressed ? 0.6 : 1)
+            .foregroundStyle(Ink.gold).contentShape(Rectangle()).opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 
@@ -182,7 +193,7 @@ struct PrivacyBadge: View {
     let personal: Bool
     var body: some View {
         Label(personal ? "Только мне" : "Для двоих", systemImage: personal ? "lock.fill" : "person.2.fill")
-            .font(.caption.weight(.medium)).foregroundStyle(Ink.forest)
+            .font(.caption.weight(.medium)).foregroundStyle(Ink.gold)
             .padding(.horizontal, 10).padding(.vertical, 6).background(Ink.wash, in: Capsule())
     }
 }
@@ -272,7 +283,7 @@ struct Editor<Content: View>: View {
                     }
                 }
             }
-        }.interactiveDismissDisabled(saving).preferredColorScheme(.light)
+        }.interactiveDismissDisabled(saving).preferredColorScheme(.dark)
             .onAppear { store.editors.insert(editorID) }
             .onDisappear { store.editors.remove(editorID) }
     }

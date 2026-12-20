@@ -134,7 +134,7 @@ final class SmokeTests: XCTestCase {
         let environment = app.staticTexts["home.environment"]
         XCTAssertTrue(environment.waitForExistence(timeout: 6))
         XCTAssertEqual(environment.label, "Демо")
-        XCTAssertEqual(environment.value as? String, "Светлая")
+        XCTAssertEqual(environment.value as? String, "Вечер")
         XCTAssertTrue(app.buttons["space.tab.home"].isHittable)
         let tab = app.buttons["space.tab.home"].frame
         print("TWO_TARGET tab.home w=\(tab.width) h=\(tab.height)")
@@ -357,8 +357,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app, "home.days").waitForExistence(timeout:15))
         XCTAssertFalse(element(app, "home.environment").exists)
         XCTAssertTrue(element(app, "home.chat").waitForExistence(timeout: 8))
+        for section in ["calendar", "memories", "collection", "profile"] {
+            XCTAssertTrue(app.buttons["home.tile." + section].waitForExistence(timeout: 8), section)
+        }
         capture("store-home")
-        app.buttons["space.tab.calendar"].tap()
+        app.buttons["home.tile.calendar"].tap()
         XCTAssertTrue(element(app,"calendar.picker").waitForExistence(timeout: 10))
         capture("store-calendar")
         app.buttons["space.tab.memories"].tap()

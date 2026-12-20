@@ -77,7 +77,7 @@ struct SpaceTabs: View {
                 Button { Task { await store.restore() } } label: {
                     Label("Нет сети · Повторить", systemImage: "wifi.slash")
                         .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(Ink.forest).background(Ink.wash)
+                        .foregroundStyle(Ink.gold).background(Ink.wash)
                 }.accessibilityIdentifier("offline")
             }
         }
@@ -111,10 +111,11 @@ struct SpaceTabs: View {
                         Text(section.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth:.infinity,minHeight:52)
+                    .background(nav.selected == section ? Ink.wash : Color.clear, in: RoundedRectangle(cornerRadius: 16))
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("space.tab." + section.rawValue)
-                .foregroundStyle(nav.selected == section ? Ink.forest : Ink.detail)
+                .foregroundStyle(nav.selected == section ? Ink.champagne : Ink.detail)
                 .accessibilityAddTraits(nav.selected == section ? .isSelected : [])
             }
         }

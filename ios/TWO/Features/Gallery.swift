@@ -53,9 +53,9 @@ private struct PhotoTile: View {
                 HStack(spacing: 4) {
                     if photo.visibility == "private" { Image(systemName: "lock.fill") }
                     if photo.isFavorite { Image(systemName: "heart.fill") }
-                }.font(.caption).foregroundStyle(Ink.forest)
+                }.font(.caption).foregroundStyle(Ink.gold)
                     .padding(photo.isFavorite || photo.visibility == "private" ? 7 : 0)
-                    .background(.white, in: Capsule()).padding(8)
+                    .background(Ink.surface, in: Capsule()).padding(8)
             }
     }
 }
@@ -627,7 +627,7 @@ struct PhotoViewer: View {
                         }
                     }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.offline)
                 }
-            }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.light)
+            }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.dark)
             .sheet(item: $reporting) { ReportSheet(target: $0) }
             .toolbar { Button("Готово") { dismiss() }.accessibilityIdentifier("photo.close") }
             .onAppear {

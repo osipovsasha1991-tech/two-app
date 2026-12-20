@@ -10,7 +10,7 @@ struct ChatShare: View {
             Button { showing = true } label: {
                 Label("Поделиться в чате",systemImage:"bubble.left.and.bubble.right")
                     .font(.subheadline.weight(.medium)).frame(minHeight:44)
-            }.buttonStyle(.plain).foregroundStyle(Ink.forest).accessibilityIdentifier("share."+ref.type)
+            }.buttonStyle(.plain).foregroundStyle(Ink.gold).accessibilityIdentifier("share."+ref.type)
             .sheet(isPresented:$showing) {
                 if let api = store.chat { CardPicker(api:api,source:ref).presentationDetents([.medium,.large]) }
             }

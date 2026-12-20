@@ -59,7 +59,7 @@ private struct TripCover: View {
             if !place.isEmpty { Text(place).font(.headline) }
             Text(trip.dates).font(.subheadline)
         }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            .foregroundStyle(photo == nil ? Ink.forest : Color.white)
+            .foregroundStyle(photo == nil ? Ink.gold : Color.white)
             .background {
                 if let photo {
                     ZStack {

@@ -35,8 +35,8 @@ struct TWOApp: App {
             .environment(store).environment(navigator)
             .environment(\.locale, Locale(identifier: "ru_RU"))
             .tint(Ink.leaf)
-            .preferredColorScheme(.light)
-            .environment(\.colorScheme, .light)
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
             .foregroundStyle(Ink.text)
             .privacySensitive()
             #if !TWO_STAGING && !TWO_LIVE_BETA
@@ -125,7 +125,7 @@ private struct BetaWindow<Content: View>: View {
                 Ink.paper.ignoresSafeArea().accessibilityHidden(true)
             }
         }
-        .preferredColorScheme(.light)
+        .preferredColorScheme(.dark)
         .tint(Ink.leaf)
     }
 }

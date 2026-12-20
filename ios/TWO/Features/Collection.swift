@@ -19,9 +19,11 @@ struct CollectionScreen: View {
                         }
                         Spacer()
                         Image(systemName: "chevron.right").accessibilityHidden(true)
-                    }.padding(20).foregroundStyle(Ink.forest)
-                        .background(LinearGradient(colors: [Ink.wash, Ink.accent.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: RoundedRectangle(cornerRadius: 24))
+                    }.padding(20).foregroundStyle(Ink.gold)
+                        .background {
+                            EveningImage("collection")
+                            LinearGradient(colors: [Ink.paper.opacity(0.98), Ink.paper.opacity(0.72)], startPoint: .leading, endPoint: .trailing)
+                        }.clipShape(RoundedRectangle(cornerRadius: Ink.radius))
                 }.accessibilityIdentifier("collection.wishes")
             }
             if !term.isEmpty {
@@ -216,7 +218,7 @@ struct Entries: View {
             ScrollViewReader { reader in
                 Page {
                     if [.place, .recipe].contains(module) && !response.entries.isEmpty {
-                        Toggle("Только избранное", isOn: $favorites).tint(Ink.forest)
+                        Toggle("Только избранное", isOn: $favorites).tint(Ink.gold)
                     }
                     if module == .task {
                         Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { names in

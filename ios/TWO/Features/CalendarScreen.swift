@@ -67,7 +67,7 @@ struct CalendarScreen: View {
                     let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
                     if let mark = CivilDay.mark(Dates.day(nav.date)) {
                         Label(mark.label,systemImage:mark.kind == .working ? "briefcase" : "calendar")
-                            .foregroundStyle(mark.kind == .working ? Ink.forest : Ink.danger)
+                            .foregroundStyle(mark.kind == .working ? Ink.gold : Ink.danger)
                             .accessibilityElement(children:.ignore).accessibilityLabel(mark.label)
                             .accessibilityIdentifier("calendar.civil")
                     }
@@ -131,7 +131,7 @@ struct CalendarScreen: View {
                 }
             }
         }
-        .preferredColorScheme(.light)
+        .preferredColorScheme(.dark)
     }
 
     private func eventCard(_ event: Event) -> some View {
@@ -279,7 +279,7 @@ private struct MonthPicker: View {
         let today = c.isDateInToday(date)
         let count = month.events[date]?.count ?? 0
         let mark = CivilDay.mark(Dates.day(date))
-        let color = mark?.kind == .working ? Ink.forest : mark == nil ? Ink.text : Ink.danger
+        let color = mark?.kind == .working ? Ink.gold : mark == nil ? Ink.text : Ink.danger
         return Button { day = date } label: {
             Text(String(c.component(.day, from: date))).font(.body.weight(selected || today ? .semibold : .regular))
                 .foregroundStyle(selected ? .white : color)
@@ -289,12 +289,12 @@ private struct MonthPicker: View {
                     if mark?.kind == .transfer {
                         Circle().strokeBorder(selected ? .white : Ink.danger,style:StrokeStyle(lineWidth:1.5,dash:[3,3]))
                     } else if mark?.kind == .working {
-                        Circle().strokeBorder(Ink.forest,lineWidth:1.5)
+                        Circle().strokeBorder(Ink.gold,lineWidth:1.5)
                     }
                 }
                 .overlay(Circle().strokeBorder(today ? Ink.accent : .clear, lineWidth: 2))
                 .overlay(alignment: .bottom) {
-                    if count > 0 { Circle().fill(selected ? .white : Ink.forest).frame(width: 5, height: 5).padding(.bottom, 4) }
+                    if count > 0 { Circle().fill(selected ? .white : Ink.gold).frame(width: 5, height: 5).padding(.bottom, 4) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }

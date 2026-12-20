@@ -129,24 +129,18 @@ struct Home: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     CachedLabel(saved: result.saved)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Kicker(result.value.couple?.name ?? "Ваш общий мир")
-                            if showEnvironment {
-                                Spacer(minLength: 0)
-                                Text(store.environment == .mock ? "Демо" : "Стенд")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Ink.leaf).fixedSize()
-                                    .accessibilityIdentifier("home.environment")
-                                    .accessibilityValue(appearance == .light ? "Светлая" : "Другая")
-                            }
-                        }
-                        Text(store.membership.display).editorial(.largeTitle).accessibilityIdentifier("home.title")
+                    if showEnvironment {
+                        Text(store.environment == .mock ? "Демо" : "Стенд")
+                            .font(.caption.weight(.semibold)).foregroundStyle(Ink.leaf)
+                            .accessibilityIdentifier("home.environment")
+                            .accessibilityValue(appearance == .dark ? "Вечер" : "Другая")
                     }
                     TimelineView(.everyMinute) { tick in hero(result.value,now:tick.date) }
                     if backgroundSaved {
                         Text("Фон счётчика обновлён").font(.footnote).accessibilityIdentifier("home.background.saved")
                     }
+                    portraits
+                    photoGrid
                     TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
                     if !store.offline { ShoppingLists(home:true) }
                     NotificationDevice(banner:true)
@@ -162,7 +156,8 @@ struct Home: View {
         .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.forest)
+                Text("TWO").font(.headline).tracking(2).foregroundStyle(Ink.gold)
+                    .accessibilityIdentifier("home.title").accessibilityLabel(store.membership.display)
                     .accessibilityAddTraits(.isHeader)
             }
             ToolbarItem(placement:.topBarLeading) {
@@ -170,12 +165,12 @@ struct Home: View {
                     Button("Событие", systemImage:"calendar.badge.plus") { nav.go(SpaceRoute(tab:.calendar,newEvent:true)) }
                     Button("План", systemImage:"checklist") { adding = true }
                 } label: {
-                    Label("Добавить",systemImage:"plus").foregroundStyle(Ink.forest)
+                    Label("Добавить",systemImage:"plus").foregroundStyle(Ink.gold)
                 }.accessibilityLabel("Добавить событие или план").disabled(store.offline)
             }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {
-                    Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.forest)
+                    Label("Уведомления", systemImage: "bell").foregroundStyle(Ink.gold)
                 }.accessibilityIdentifier("home.inbox")
             }
         }
@@ -209,20 +204,83 @@ struct Home: View {
         }
     }
 
-    @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 62
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 38
+
+    private var portraits: some View {
+        let people = Array(store.membership.members.prefix(2))
+        return HStack(alignment: .top, spacing: 52) {
+            ForEach(people) { member in
+                let trimmed = member.display_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let name = trimmed.isEmpty ? "Участник TWO" : trimmed
+                VStack(spacing: 5) {
+                    ZStack {
+                        Circle().fill(member.id == people.first?.id ? Ink.forest : Color(red: 0.46, green: 0.38, blue: 0.28))
+                        if let path = member.avatar_url, !path.isEmpty {
+                            Picture(path: path, resolution: 300).id(path)
+                        } else {
+                            Text(String(name.prefix(1)).uppercased()).font(.system(size: 32, design: .serif).italic())
+                                .foregroundStyle(Ink.champagne)
+                        }
+                    }
+                    .frame(width: 84, height: 84).clipShape(Circle())
+                    .overlay { Circle().strokeBorder(Ink.gold, lineWidth: 1) }
+                    .accessibilityHidden(true)
+                    Text(name).font(.system(.body, design: .serif)).multilineTextAlignment(.center)
+                }.frame(maxWidth: 132)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .top) {
+            if people.count == 2 {
+                Image(systemName: "heart").font(.system(size: 25, weight: .light))
+                    .foregroundStyle(Ink.gold).frame(height: 84).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func tile(_ section: SectionID, _ title: String, _ symbol: String) -> some View {
+        Button { nav.go(SpaceRoute(tab: section)) } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 21)).accessibilityHidden(true)
+                Spacer(minLength: 8)
+                Text(title).font(.system(.body, design: .serif))
+                    .minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12).frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
+            .foregroundStyle(Ink.text)
+            .background {
+                EveningImage(section.rawValue)
+                LinearGradient(colors: [.black.opacity(0.46), .black.opacity(0.1), Ink.paper.opacity(0.96)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.22)) }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("home.tile." + section.rawValue)
+    }
+
+    private var photoGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
+            tile(.calendar, "Календарь", "calendar")
+            tile(.memories, "Воспоминания", "photo")
+            tile(.collection, "Коллекция", "diamond")
+            tile(.profile, "Профиль", "person")
+        }
+    }
+
 
     private func hero(_ data: Summary,now: Date) -> some View {
         let expandable = data.relationshipStartDate != nil || data.daysFromRelationshipStart == true || (data.relationshipDuration?.years ?? 0) > 0
         return Button { datesExpanded.toggle() } label: {
             VStack(alignment: .leading, spacing: 6) {
                 if let count = data.count(at:now) {
-                    Text(String(count)).font(.system(size: counterSize, weight: .medium, design: .serif))
-                        .minimumScaleFactor(0.65).lineLimit(1)
-                        .foregroundStyle(Ink.champagne).monospacedDigit()
-                    Text(Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
-                        .font(.system(.title2, design: .serif))
+                    Text(String(count) + " " + Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
+                        .font(.system(size: counterSize, design: .serif).italic())
+                        .lineLimit(type.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.75)
+                        .foregroundStyle(Ink.text)
                 } else {
-                    Text("Начало вашей истории").font(.title2)
+                    Text("Наша история").font(.system(.largeTitle, design: .serif).italic())
                 }
                 if datesExpanded {
                     if data.daysFromRelationshipStart == true, let age = data.accountDays(at:now) {
@@ -235,22 +293,20 @@ struct Home: View {
                 }
             }
             .padding(16).padding(.trailing, expandable ? 26 : 0)
-            .frame(maxWidth: .infinity, minHeight: 136, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 170, alignment: .bottomLeading)
             .overlay(alignment: .trailing) {
                 if expandable { Image(systemName: datesExpanded ? "chevron.up" : "chevron.down").padding().accessibilityHidden(true) }
             }.foregroundStyle(.white)
             .background {
                 ZStack {
-                    Ink.forest
+                    EveningImage("villa")
                     if let path = data.couple?.coverPhotoUrl {
-                        Picture(path: path)
-                        LinearGradient(colors: [.black.opacity(0.40), .black.opacity(0.70), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
-                    } else {
-                        Image(systemName: "infinity").font(.system(size: 165, weight: .ultraLight))
-                            .foregroundStyle(.white.opacity(0.08)).rotationEffect(.degrees(-28)).accessibilityHidden(true)
+                        Picture(path: path).id(path)
                     }
+                    LinearGradient(colors: [Color.black.opacity(0.83), .black.opacity(0.34), .clear],
+                                   startPoint: .bottomLeading, endPoint: .topTrailing)
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 28))
+            }.clipShape(RoundedRectangle(cornerRadius: 22))
         }.buttonStyle(.plain).disabled(!expandable)
         .accessibilityIdentifier("home.days")
         .overlay(alignment:.topTrailing) {
@@ -266,21 +322,30 @@ struct Home: View {
     static func days(_ n: Int) -> String { CivilDay.noun(n) }
 
     @ViewBuilder private func agenda(_ data: Summary,now:Date) -> some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text("Ближайшее").editorial(.title2)
-                Spacer()
-                Button("Календарь") { nav.go(SpaceRoute(tab:.calendar)) }.minimumTapTarget()
-            }
-            if let event = data.nextEvents?.first {
-                Button { nav.go(event.calendarRoute) } label: {
-                    Row(icon:"calendar",title:event.title,detail:event.label(at:now)).card().contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
-            } else if data.nextEvents != nil {
-                Button("Добавить событие",systemImage:"calendar.badge.plus") {
-                    nav.go(SpaceRoute(tab:.calendar,newEvent:true))
-                }.buttonStyle(SoftButton()).disabled(store.offline)
-            }
+        if let event = data.nextEvents?.first {
+            Button { nav.go(event.calendarRoute) } label: {
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Kicker("Ближайшее событие")
+                        Text(event.title).font(.system(.title2, design: .serif))
+                        Text(event.label(at: now)).font(.subheadline)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.right").frame(width: 34, height: 34)
+                        .overlay { Circle().strokeBorder(.white.opacity(0.55)) }.accessibilityHidden(true)
+                }
+                .padding(16).foregroundStyle(Ink.text)
+                .background {
+                    EveningImage("candles")
+                    LinearGradient(colors: [Ink.paper.opacity(0.97), Ink.paper.opacity(0.56)], startPoint: .leading, endPoint: .trailing)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16)).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
+        }
+        if data.nextEvents != nil {
+            Button("Создать событие", systemImage: "plus") {
+                nav.go(SpaceRoute(tab: .calendar, newEvent: true))
+            }.buttonStyle(SoftButton()).disabled(store.offline)
         }
         if let trip = data.nextTrip, let id = trip.tripId {
             VStack(alignment:.leading,spacing:10) {
@@ -408,6 +473,12 @@ import WebKit
                 }
                 let config = WKWebViewConfiguration()
                 config.websiteDataStore = .nonPersistent()
+                // Seed only this isolated web session, leaving Safari preferences untouched.
+                if let account = UUID(uuidString: store.userID) {
+                    let key = "two:home-design:" + account.uuidString.lowercased()
+                    let seed = "if(location.origin==='https://only-two.ru' && !localStorage.getItem('\(key)')) localStorage.setItem('\(key)','night');"
+                    config.userContentController.addUserScript(WKUserScript(source: seed, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                }
                 await config.websiteDataStore.httpCookieStore.setCookie(cookie)
                 try Task.checkCancellation()
                 guard store.access == .ready else { return }

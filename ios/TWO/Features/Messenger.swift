@@ -202,7 +202,7 @@ private struct ReactionPicker: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
-        .preferredColorScheme(.light)
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -474,7 +474,7 @@ private struct ChatRoom: View {
                 let seen = msg.number <= (Int64(history.page?.peerSeen ?? "") ?? 0)
                 let delivered = msg.number <= (Int64(history.page?.peerDelivered ?? "") ?? 0)
                 Text(seen || delivered ? "✓✓" : "✓").fontWeight(seen ? .bold : .regular)
-                    .foregroundStyle(seen ? (light ? Ink.champagne : Ink.forest) : (light && msg.mine ? Color.white : Ink.detail)).accessibilityLabel(receipt(msg))
+                    .foregroundStyle(seen ? (light ? Ink.champagne : Ink.gold) : (light && msg.mine ? Color.white : Ink.detail)).accessibilityLabel(receipt(msg))
             }
         }.font(.caption2).foregroundStyle((light && msg.mine ? Color.white : Ink.detail))
     }

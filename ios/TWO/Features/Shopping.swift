@@ -84,7 +84,7 @@ struct ShoppingLists: View {
                 VStack(alignment:.leading,spacing:10) {
                     Row(icon:"basket",title:list.name)
                     if let total = list.itemCount, let done = list.purchasedCount {
-                        ProgressView(value:Double(done),total:Double(max(1,total))).tint(Ink.forest)
+                        ProgressView(value:Double(done),total:Double(max(1,total))).tint(Ink.gold)
                         Text("Осталось \(max(0,total-done)) · Куплено \(done) из \(total)")
                             .font(.subheadline).foregroundStyle(Ink.detail)
                     }
