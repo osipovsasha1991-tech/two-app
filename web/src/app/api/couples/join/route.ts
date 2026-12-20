@@ -155,6 +155,17 @@ export async function POST(request: Request) {
       [coupleId]
     );
 
+    if (members.rows.length === 1) {
+      const blocked = await client.query(
+        "SELECT FROM partner_blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1)",
+        [user.id, members.rows[0].user_id]
+      );
+      if (blocked.rowCount) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error:"Присоединиться к этому пространству нельзя." },{status:403});
+      }
+    }
+
     if (members.rows.length >= 2) {
       await client.query("ROLLBACK");
 

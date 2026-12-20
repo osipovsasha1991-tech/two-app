@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { unsafeText } from "@/lib/safety.mjs";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -288,6 +289,7 @@ export async function POST(request: Request) {
       failureStage = "read_pending_object";
       if (!isUuid(input.id)) return NextResponse.json({ error: "Загрузка не найдена." }, { status: 400, headers: noStore });
       const caption = typeof input.caption === "string" ? input.caption.trim() : "";
+      if (unsafeText(caption)) return NextResponse.json({ error:"Уберите угрозы или оскорбления из подписи." }, { status: 400, headers:noStore });
       if (caption.length > 500) return NextResponse.json({ error: "Подпись не должна превышать 500 символов." }, { status: 400, headers: noStore });
       let takenAt: Date | null = null;
       if (input.takenAt !== undefined && input.takenAt !== null && input.takenAt !== "") {
@@ -526,6 +528,7 @@ export async function PATCH(request: Request) {
     }
     if (Object.hasOwn(input, "caption")) {
       if (typeof input.caption !== "string" || input.caption.trim().length > 500) return NextResponse.json({ error: "Подпись не должна превышать 500 символов." }, { status: 400, headers: noStore });
+      if (unsafeText(input.caption)) return NextResponse.json({ error:"Уберите угрозы или оскорбления из подписи." }, { status: 400, headers:noStore });
       add("caption", input.caption.trim());
     }
     if (Object.hasOwn(input, "takenAt")) {

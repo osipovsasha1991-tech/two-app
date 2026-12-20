@@ -1,4 +1,5 @@
 "use client";
+import ReportButton from "./report-button";
 import {useConfirmation} from "@/components/confirmation";
 import {ShareButton} from "./smart-cards";
 
@@ -680,6 +681,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
           {canManageCoupleCover && selectedPhoto.visibility === "shared" && <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void setCoupleCover(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)]">Сделать общей фотографией пары</button>}
           {selectedPhoto.isMine && <button type="button" disabled={busy} onClick={() => void changePhotoVisibility(selectedPhoto, selectedPhoto.visibility === "shared" ? "private" : "shared")} className="min-h-11 rounded-xl border border-[var(--gold)]/50 px-4 py-3 text-sm text-[var(--forest)]">{selectedPhoto.visibility === "shared" ? "Сделать личной" : "Поделиться с партнёром"}</button>}
           <div className="grid grid-cols-2 gap-2"><a href={selectedPhoto.url + "?download=1"} download referrerPolicy="no-referrer" className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Скачать</a><button type="button" onClick={() => void sharePhoto(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Поделиться</button></div>
+          {!selectedPhoto.isMine && selectedPhoto.visibility === "shared" && <ReportButton kind="photo" id={selectedPhoto.id} key={selectedPhoto.id}/>}
           {(selectedPhoto.isMine || selectedPhoto.visibility === "shared") && <button type="button" disabled={busy} onClick={() => setPendingDelete(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--color-error)]/30 px-4 py-3 text-sm text-[var(--color-error)]">Удалить фотографию</button>}
         </div>
       </div>

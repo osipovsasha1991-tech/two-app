@@ -1,4 +1,5 @@
 "use client";
+import ReportButton from "./report-button";
 import {ChatPhotos,PhotoContext} from "./chat-photo";
 import {useConfirmation} from "@/components/confirmation";
 import {CardFeed, SmartCard, useShare,type CardRef} from "./smart-cards";
@@ -370,7 +371,13 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         setRows(old=>old.some(m=>m.id===result.message.id)?old:[...old,result.message].sort((a,b)=>Number(BigInt(a.seq)-BigInt(b.seq))));
         owner?.wake();
       }
-    }catch(e){if(e instanceof TypeError)setOffline(true);update(true);}
+    }catch(e){
+      if(e instanceof MessagingFailure && e.message==="unsafe_content") {
+        setQueue(old=>({...old,[id]:(old[id]??[]).filter(m=>m.clientMessageId!==item.clientMessageId)}));
+        setDrafts(old=>({...old,[id]:old[id]||item.text}));
+        setError("Уберите угрозы или оскорбления из сообщения.");
+      } else { if(e instanceof TypeError)setOffline(true);update(true); }
+    }
   }
   async function settings(hours=0){
     try{
@@ -586,6 +593,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         <button onClick={()=>void act(focused,"hide")}>Удалить у себя</button>
         {focused.mine&&<button onClick={async()=>{if(await ask("Удалить у всех","Сообщение исчезнет из переписки обоих участников."))void act(focused,"delete");}}>Удалить у всех</button>}
       </>}
+      {!focused.mine && !focused.deleted && <ReportButton key={focused.id} id={focused.id} kind="message"/>}
       {!!focused.text&&<button onClick={()=>{void navigator.clipboard.writeText(focused.text).catch(()=>setError("Не удалось скопировать"));pick("");}}>Копировать текст</button>}
       {focused.files.map(f=><FileActions key={f.id} chat={id} file={f}/>)}
       </div>

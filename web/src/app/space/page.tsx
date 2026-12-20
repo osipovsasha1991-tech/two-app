@@ -112,6 +112,9 @@ export default function Home() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   useUpdateBlocker(uploadingAvatar || !!selectedAvatarFile || savingProfile);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [blockTarget, setBlockTarget] = useState("");
+  const partnerToBlock = profileId && members.length === 2 && members.some(m => m.user_id === profileId)
+    ? members.find(m => m.user_id !== profileId)?.user_id : undefined;
   const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
   const homeSummaryRef = useRef<HomeSummary | null>(null);
   const [homeSummaryLoadError, setHomeSummaryLoadError] = useState(false);
@@ -291,14 +294,15 @@ export default function Home() {
     setLeavingCouple(true);
     setLeaveMessage("");
     try {
-      const response = await fetch("/api/couples/leave", {
+      const response = await fetch(blockTarget ? "/api/safety/block" : "/api/couples/leave", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmSoloSpaceDeletion: solo }),
+        body: JSON.stringify(blockTarget ? {partnerId:blockTarget,confirm:true} : { confirmSoloSpaceDeletion: solo }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось выйти из пространства.");
       setConfirmLeave(false);
+      setBlockTarget("");
       setCouple(null);
       setMembers([]);
       setActiveTab("home");
@@ -816,7 +820,7 @@ export default function Home() {
                   {homeSummary?.daysFromRelationshipStart && <div className="couple-counter"><p className="eyebrow light">ВРЕМЯ В TWO</p><div className="couple-number">{russianDayCount(homeSummary.daysInTwo ?? -1)}</div><h3>своё пространство</h3><p>Создано {coupleCreatedDate}</p></div>}
                   <ProfilePanels hasCouple gender={profileGender} initialTab="shared" showTabs={false} />
                   {couple.role === "owner" && (members.length < 2 ? <InvitePanel /> : <p className="rounded-xl bg-[var(--ivory)] p-4 text-sm text-[var(--muted)]">В паре уже два участника — приглашение недоступно.</p>)}
-                  <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[var(--color-error)] px-4 py-3 text-sm text-[var(--color-error)] disabled:opacity-60">Выйти из пары</button>{leaveMessage && <p role="alert" className="mt-3 text-sm text-[var(--color-error)]">{leaveMessage}</p>}</section>
+                  <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => {setBlockTarget("");setConfirmLeave(true);}} className="mt-4 rounded-xl border border-[var(--color-error)] px-4 py-3 text-sm text-[var(--color-error)] disabled:opacity-60">Выйти из пары</button>{partnerToBlock && <button type="button" className="mt-3 block min-h-11 text-sm text-[var(--color-error)]" disabled={leavingCouple} onClick={()=>{setBlockTarget(partnerToBlock);setLeaveMessage("");setConfirmLeave(true);}}>Заблокировать партнёра</button>}{leaveMessage && <p role="alert" className="mt-3 text-sm text-[var(--color-error)]">{leaveMessage}</p>}</section>
                 </>}
                 {!couple && <ProfilePanels hasCouple={false} gender={profileGender} initialTab="shared" showTabs={false} />}
               </div>}
@@ -842,15 +846,16 @@ export default function Home() {
         ))}
       </nav>
       {confirmLeave && couple && <AppDialog
-        title="Выйти из пары?"
-        description={members.length === 1
+        title={blockTarget ? "Заблокировать партнёра?" : "Выйти из пары?"}
+        description={blockTarget ? "Вы выйдете из пары. Общие записи останутся у партнёра, переписка перейдёт в архив. Этот аккаунт больше не сможет написать вам или снова создать с вами пару. Отменить блокировку в приложении нельзя." : members.length === 1
           ? "Вы единственный участник. Пространство, приглашения и общие записи будут удалены без возможности восстановления."
           : "Общие данные останутся партнёру. Если вы владелец, партнёр станет владельцем пространства."}
         onClose={() => setConfirmLeave(false)}
         closeDisabled={leavingCouple}
       >
         <div className="grid gap-3">
-          <button type="button" disabled={leavingCouple} onClick={() => void handleLeaveCouple()} className="rounded-xl bg-[var(--color-error)] px-4 py-3 text-sm font-medium text-white">{leavingCouple ? "Выходим…" : members.length === 1 ? "Удалить пространство и выйти" : "Подтвердить выход"}</button>
+          {leaveMessage && <p role="alert">{leaveMessage}</p>}
+          <button type="button" disabled={leavingCouple} onClick={() => void handleLeaveCouple()} className="rounded-xl bg-[var(--color-error)] px-4 py-3 text-sm font-medium text-white">{leavingCouple ? "Выходим…" : blockTarget ? "Заблокировать" : members.length === 1 ? "Удалить пространство и выйти" : "Подтвердить выход"}</button>
           <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(false)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>
         </div>
       </AppDialog>}

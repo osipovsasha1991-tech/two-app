@@ -1,3 +1,4 @@
+import { unsafeText } from "../safety.mjs";
 import {cardRequest,resolveCards} from "./card-store";
 import {encodeCard,labels,reference,unpack} from "./cards.mjs";
 const cardLabel=(type:string)=>labels[type as keyof typeof labels]||"Карточка";
@@ -97,6 +98,7 @@ async function mutate(client:PoolClient,id:string,user:string,dek:Buffer,body:Re
   if(op==="edit"){
     const {card}=message(row,id,user,dek);
     requireInput(typeof text==="string"&&(validText(text)||(text===""&&(row.has_files||card))));
+    if(unsafeText(text)) throw new ChatError(409,"unsafe_content");
     const payload=card?encodeCard(card,text):text||"\0";
     requireInput(Buffer.byteLength(payload)<=32000);
     const sealed=encrypt(dek,id,messageId,user,row.seq+"v"+(row.version+1),payload);
@@ -265,6 +267,7 @@ export async function messaging(client:PoolClient, user:string, path:string[], m
       if(!current)throw new ChatError(404,"not_found");
       requireInput(current.ref.anchor===card.anchor);
     }
+    if(unsafeText(text)) throw new ChatError(409,"unsafe_content");
     const payload=card?encodeCard(card,text):text||"\0";
     requireInput(Buffer.byteLength(payload)<=32000);
     if(reply&&!(await client.query("SELECT m.id FROM messaging.messages m WHERE m.id=$1 AND conversation_id=$2 AND "+visible,[reply,id])).rowCount)throw new ChatError(404,"not_found");
