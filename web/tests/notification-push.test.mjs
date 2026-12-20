@@ -201,13 +201,12 @@ test("worker RLS context resets per transaction and delivery queue claims use SK
   const context = await readFile(new URL("../src/lib/db-context-core.mjs", import.meta.url), "utf8");
   const worker = await readFile(new URL("../src/lib/notification-worker.ts", import.meta.url), "utf8");
   const route = await readFile(new URL("../src/app/api/internal/notification-delivery/route.ts", import.meta.url), "utf8");
-  const proxy = await readFile(new URL("../src/proxy.ts", import.meta.url), "utf8");
   assert.match(context, /\["app\.notification_worker", "0"\]/u);
   assert.match(worker, /FOR UPDATE SKIP LOCKED/u);
   assert.match(worker, /set_config\('app\.notification_worker', '1', true\)/u);
   assert.match(worker, /setUserScope\(client, item\.userId\)/u);
   assert.match(route, /NOTIFICATION_WORKER_SECRET/u);
-  assert.match(proxy, /isNotificationWorkerRequestAuthorized/u);
+  assert.match(route, /isNotificationWorkerRequestAuthorized/u);
 });
 
 test("subscription persistence queues delivery atomically and logout removes this device subscription", async () => {

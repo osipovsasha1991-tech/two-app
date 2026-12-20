@@ -116,7 +116,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     return <button type="button" className={styles.icon} disabled={busy} title={label} aria-label={label} onClick={click}><Icon name={name}/></button>;
   }
   const error=failure&&<p role="alert">{failure} <button onClick={()=>refresh(v=>v+1)}>Повторить</button></p>;
-  const cards=<div className={styles.grid}>{lists?.slice(0,home?4:undefined).map(l=>
+  const cards=<div className={styles.grid}>{lists?.filter(list=>!home || list.itemCount>list.purchasedCount).slice(0,home?4:undefined).map(l=>
     <a className={styles.card} key={l.id} href={all+"&shopping="+l.id}>
       <span><Icon name="bag"/><strong>{l.name}</strong></span>
       <Progress list={l} compact={home}/>
@@ -155,8 +155,13 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
                 title={done?"Вернуть в активные":"Куплено"} aria-label={done?"Вернуть в активные":"Куплено"}
                 onClick={()=>void save({kind:"item",item})}><Icon name={done?"undo":"check"}/></button>
               <div><div className={done?styles.done:undefined}>{item.title} <span>{quantity(item)}</span></div>{extra&&<small>{extra}</small>}</div>
+              <details className={styles.actions}>
+                <summary aria-label={"Действия с товаром "+item.title}>•••</summary>
+                <div>
               {action("edit","Изменить товар",()=>show({kind:"item",item}))}
               {action("remove","Удалить товар",()=>show({kind:"item",item,remove:true}))}
+                </div>
+              </details>
             </article>;
           })}
         </div>;

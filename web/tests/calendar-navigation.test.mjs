@@ -67,7 +67,7 @@ test("calendar UI has independent selected month and year dropdowns plus working
   assert.match(calendarUi, /setEvents\(expandCalendarEvents\(result\.events as CalendarEvent\[\], from, to\)\)/u);
 });
 
-test("calendar labels internal categories in Russian and shows friendly time zones while storing IANA values", () => {
+test("calendar labels internal categories in Russian and uses the local zone without asking during event creation", () => {
   assert.equal(calendarCategoryLabel("RELATIONSHIP"), "Отношения");
   assert.equal(calendarCategoryLabel("DATE"), "Свидание");
   assert.equal(calendarCategoryLabel("relationship_start"), "Памятная дата");
@@ -77,7 +77,9 @@ test("calendar labels internal categories in Russian and shows friendly time zon
   assert.ok(options.some((item) => item.value === "Europe/Moscow" && item.label === "Москва · UTC+03:00"));
   assert.ok(options.every((item) => !item.label.includes("Europe/Moscow") && !item.label.includes("/")));
   assert.match(calendarUi, /calendarCategoryLabel\(event\.category\)/u);
-  assert.match(calendarUi, /calendarTimeZoneOptions\(timeZone, new Date\(`\$\{eventDate\}T12:00:00\.000Z`\)\)/u);
+  assert.doesNotMatch(calendarUi, /Часовой пояс события/u);
+  assert.ok(calendarUi.includes('setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")'));
+  assert.ok(calendarUi.includes("zonedLocalDateTimeToIso(eventDate, eventTime, timeZone"));
   assert.match(calendarUi, /stickyHeader showCloseButton closeButtonLabel="Закрыть окно события"/u);
   assert.doesNotMatch(calendarUi, /Укажите зону IANA/u);
 });

@@ -50,8 +50,8 @@ export async function GET(request: Request) {
             FROM couple_finance_expense_splits s WHERE s.couple_id=e.couple_id AND s.expense_id=e.id),'[]'::json) AS splits
         FROM couple_finance_expenses e WHERE e.couple_id=$1 AND ($2::date IS NULL OR e.paid_on BETWEEN $2::date AND $3::date)
           AND ($4::uuid IS NULL OR e.trip_id=$4::uuid) ORDER BY e.paid_on DESC,e.created_at DESC LIMIT 200`, [auth.coupleId,bounds.start,bounds.end,tripId]),
-      db.query(`SELECT id,note,from_user_id AS "fromUserId",to_user_id AS "toUserId",amount::text,currency,settled_on::text AS "settledOn"
-        FROM couple_finance_settlements WHERE couple_id=$1 AND ($2::date IS NULL OR settled_on BETWEEN $2::date AND $3::date) ORDER BY settled_on DESC,id DESC`, [auth.coupleId,bounds.start,bounds.end]),
+      db.query(`SELECT from_user_id AS "fromUserId",to_user_id AS "toUserId",amount::text,currency,settled_on::text AS "settledOn"
+        FROM couple_finance_settlements WHERE couple_id=$1 AND ($2::date IS NULL OR settled_on BETWEEN $2::date AND $3::date) ORDER BY settled_on DESC`, [auth.coupleId,bounds.start,bounds.end]),
       db.query(`SELECT b.id,b.trip_id AS "tripId",b.name,b.category,b.amount::text,b.currency,b.starts_on::text AS "startsOn",b.ends_on::text AS "endsOn",
           COALESCE((SELECT SUM(e.amount) FROM couple_finance_expenses e WHERE e.couple_id=b.couple_id AND e.currency=b.currency AND e.paid_on BETWEEN b.starts_on AND b.ends_on
             AND (b.trip_id IS NULL OR e.trip_id=b.trip_id) AND (b.category IS NULL OR lower(e.category)=lower(b.category))),0)::text AS spent
@@ -180,7 +180,7 @@ export async function PATCH(request: Request) {
       try {
         await client.query("BEGIN"); await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE",[auth.coupleId]);
         const ids = await lockedMemberIds(client, auth.coupleId);
-        if (!ids.includes(auth.user.id)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Участник пары не найден." }, { status: 403, headers: noStore }); }
+        if (!ids.includes(auth.user.id)) { await client.query("ROLLBACK"); return NextResponse.json({error:"Участник пары не найден."},{status:403,headers:noStore}); }
         if(!ids.includes(paidBy)){await client.query("ROLLBACK");return NextResponse.json({error:"Плательщик не является участником пары."},{status:400,headers:noStore});}
         if(tripId){const trip=await client.query("SELECT 1 FROM couple_trips WHERE id=$1 AND couple_id=$2 AND status<>'archived'",[tripId,auth.coupleId]);if(!trip.rowCount){await client.query("ROLLBACK");return NextResponse.json({error:"Путешествие не найдено."},{status:404,headers:noStore});}}
         const split=buildExpenseSplits({amount,method:method as "equal"|"percent"|"amount"|"payer",paidBy,members:ids.map((memberId)=>({id:memberId})),distribution:input.distribution&&typeof input.distribution==="object"?input.distribution as Record<string,string|number>: {}});

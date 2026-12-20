@@ -76,7 +76,7 @@ function healthyRows(registered = historicalMigrations) {
 
 function fakeClient({ registered = historicalMigrations, users = [], couples = {}, failAt = null,
   ownerMissing = null, referenceMissing = [], coverConflicts = 0, settingsConflicts = 0,
-  extraColumns = [], extraTables = [], legacyPhotoAlbumTrigger = true } = {}) {
+  extraColumns = [], extraTables = [], legacyPhotoAlbumTrigger = true, vehicleGuards = true } = {}) {
   const events = [];
   let activeUser = "";
   const fixture = healthyRows(registered);
@@ -105,6 +105,7 @@ function fakeClient({ registered = historicalMigrations, users = [], couples = {
         proname: "two_sync_photo_album_from_legacy",
         definition: "CREATE TRIGGER two_sync_photo_album_from_legacy AFTER INSERT OR UPDATE OF couple_id, album_id, sort_order ON public.couple_photos FOR EACH ROW EXECUTE FUNCTION two_sync_photo_album_from_legacy()",
       }] : [] };
+      if (sql.includes("two_vehicle_inbox_source")) return { rows: [{ guarded: vehicleGuards }] };
       if (sql.includes("to_regprocedure")) return { rows: [{ exists: true }] };
       if (sql.includes("to_regclass")) return { rows: [{ exists: true }] };
       if (sql === "SELECT version FROM public.schema_migrations ORDER BY version") return { rows: fixture.registered.map((version) => ({ version })) };
@@ -169,6 +170,27 @@ test("post-migration verification requires all migration tables, columns and for
   assert.deepEqual(result.finalRlsMissing, []);
   assert.equal(result.legacyPhotoAlbumSyncTrigger, true);
   assert.match(renderProductionPreflight(result), /Post-migration schema check: PASS/u);
+});
+
+test("vehicle upgrade requires ownership of the notification policies and all guards after migration", async () => {
+  const before = [...historicalMigrations, ...pendingMigrations];
+  const files = [...before, "2026121901_vehicles.sql"];
+  const extraColumns = Object.entries(FINAL_MIGRATION_COLUMNS).flatMap(([table, columns]) => columns.map((column) => [table, column, "text"]));
+  const baseline = { registered: before, extraColumns, extraTables: FINAL_MIGRATION_TABLES.filter(name => name !== "vehicles") };
+  const pending = await inspectProductionDatabaseReadOnly(fakeClient(baseline), files);
+  assert.equal(pending.readyForMigration, true);
+  assert.deepEqual(pending.finalSchemaMissingTables, ["vehicles"]);
+  for (const ownerMissing of ["user_notifications", "notification_delivery_outbox"]) {
+    const blocked = await inspectProductionDatabaseReadOnly(fakeClient({ ...baseline, ownerMissing }), files);
+    assert.deepEqual(blocked.ownershipMissing, [ownerMissing]);
+    assert.equal(blocked.readyForMigration, false);
+  }
+  for (const vehicleGuards of [true, false]) {
+    const client = fakeClient({ registered: files, extraColumns, extraTables: FINAL_MIGRATION_TABLES, vehicleGuards });
+    const after = await inspectProductionDatabaseReadOnly(client, files);
+    assert.equal(after.readyForMigration, vehicleGuards);
+    assert.equal(after.postMigrationComplete, vehicleGuards);
+  }
 });
 
 test("0912-0919 contain no standalone transaction control or table destruction and runner owns atomicity", async () => {

@@ -2,6 +2,11 @@ import { chatHint, messengerPushEnabled } from "@/lib/messaging/push";
 import { sendNotification } from "web-push";
 import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
+import { partnerTarget } from "@/lib/calendar-reminder";
+import { birthdaySources } from "@/lib/birthday-sources";
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
+import { addCalendarDays, buildAutomaticCalendarEvents } from "@/lib/calendar-core.mjs";
+import { uuid } from "@/lib/calendar-transaction";
 import { loadNotificationSourceData, persistNotificationCandidates, persistNotificationDeliveryCandidates } from "@/lib/notification-data";
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import {
@@ -47,7 +52,7 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise
   try {
     await client.query("BEGIN");
     inTransaction = true;
-    await client.query("SELECT set_config('app.notification_worker', '1', true)");
+    await client.query("SELECT set_config('app.notification_worker', '1', true), set_config('app.vehicle_worker', '1', true)");
     const result = await work(client);
     await client.query("COMMIT");
     inTransaction = false;
@@ -126,7 +131,7 @@ async function processUserQueueItem(item: ClaimedUser, now: Date) {
     await client.query(`DELETE FROM notification_delivery_outbox
       WHERE user_id=$1::uuid AND delivered_at IS NULL AND dead_at IS NULL
         AND (lease_until IS NULL OR lease_until < NOW())
-        AND kind NOT IN ('message','push_test') AND delivery_key <> ALL($2::text[])`, [item.userId, validKeys]);
+        AND kind <> 'partner_reminder' AND kind NOT IN ('message','push_test') AND delivery_key <> ALL($2::text[])`, [item.userId, validKeys]);
     await client.query(`UPDATE notification_user_queue
       SET failures=0, next_run_at=NOW() + INTERVAL '1 minute', lease_until=NULL, lease_token=NULL, updated_at=NOW()
       WHERE user_id=$1::uuid AND lease_token=$2::uuid`, [item.userId, item.leaseToken]);
@@ -147,7 +152,7 @@ async function claimDeliveries(limit: number, chat=false): Promise<ClaimedDelive
   return transaction(async (client) => {
     const result = await client.query(`WITH due AS (
         SELECT id FROM notification_delivery_outbox
-        WHERE kind ${chat?'':'NOT'} IN ('message','push_test') AND next_attempt_at <= NOW() AND scheduled_at <= NOW()
+        WHERE kind <> 'partner_reminder' AND kind ${chat?'':'NOT'} IN ('message','push_test') AND next_attempt_at <= NOW() AND scheduled_at <= NOW()
           AND delivered_at IS NULL AND dead_at IS NULL
           AND attempts < 8 AND (lease_until IS NULL OR lease_until < NOW())
         ORDER BY next_attempt_at, id
@@ -220,6 +225,33 @@ async function getDeliverySettings(userId: string) {
       time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1::uuid`, [userId]);
     return mapSettings(result.rows[0]);
   });
+}
+
+const vehicleKeyPrefix = "automatic:auto-vehicle-";
+
+// Reconcile the claimed job with the currently visible vehicle on every try.
+// A changed deadline, revoked sharing or stale lease invalidates the old key.
+async function vehicleDeliveryTime(item: ClaimedDelivery, settings: ReturnType<typeof mapSettings>, now: Date) {
+  const sourceId = item.deliveryKey.slice(vehicleKeyPrefix.length, vehicleKeyPrefix.length + 36);
+  if (!uuid.test(sourceId) || item.kind !== "event") return null;
+  const rows = await transaction(async (client) => {
+    await setUserScope(client, item.userId);
+    const source = await client.query(`SELECT v.* FROM (${vehicleSelect}) v
+      WHERE v.id=$1 AND EXISTS (
+        SELECT FROM notification_delivery_outbox o
+        JOIN user_push_subscriptions s ON s.id=o.subscription_id AND s.user_id=o.user_id
+        JOIN sessions a ON a.id=s.session_id AND a.user_id=s.user_id AND a.expires_at>now()
+        WHERE o.id=$2 AND o.lease_token=$3 AND o.lease_until>now()
+          AND o.user_id=$4 AND o.delivery_key=$5 AND o.delivered_at IS NULL AND o.dead_at IS NULL
+      )`, [sourceId, item.id, item.leaseToken, item.userId, item.deliveryKey]);
+    return source.rows;
+  });
+  if (!rows.length) return null;
+  // The longest lead is thirty days. Allow for quiet hours and both edges of UTC.
+  const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const automaticEvents = buildVehicleEvents(rows, new Date(day - 2*86400000), new Date(day + 32*86400000));
+  const deliveries = buildNotificationDeliveryCandidates({ automaticEvents, settings, now });
+  return deliveries.find((delivery) => delivery.deliveryKey === item.deliveryKey)?.scheduledAt ?? null;
 }
 
 async function settleDelivery(item: ClaimedDelivery, plan: { action: string; statusCode?: number | null; nextAttemptAt?: string | null }) {
@@ -305,6 +337,59 @@ async function chatBatch(vapid:Parameters<typeof dispatchPush>[3]) {
   return count;
 }
 
+// One logical outbox item. Each device has its own lease, attempts and terminal state.
+async function partnerBatch(vapid:Parameters<typeof dispatchPush>[3]) {
+  const rows=await transaction(async client=>(await client.query(`WITH due AS (
+    SELECT id FROM partner_reminder_devices WHERE delivered_at IS NULL AND dead_at IS NULL
+      AND (lease_until IS NULL OR lease_until<now()) AND next_attempt_at<=now() AND attempts<8
+    ORDER BY next_attempt_at,id LIMIT 16 FOR UPDATE SKIP LOCKED)
+    UPDATE partner_reminder_devices d SET lease_token=gen_random_uuid(),lease_until=now()+interval '5 minutes'
+      FROM due, notification_delivery_outbox o WHERE d.id=due.id AND o.id=d.task_id
+      RETURNING d.*,o.user_id,o.delivery_key`)).rows);
+  const byId=new Map(rows.map(d=>[d.id,d]));
+  return processNotificationDeliveries({
+    claim:async()=>rows.map(d=>({id:d.id,attempts:d.attempts+1,subscription:null,deliveryKey:d.delivery_key})),
+    send:async(_sub,_body,key,job)=>{
+      const d=byId.get(job.id)!;
+      const target=await transaction(async client=>{
+        await setUserScope(client,d.user_id);
+        return partnerTarget(client,d.id,d.lease_token,d.user_id);
+      });
+      if (!target) return {cancel:true};
+      const now=new Date();
+      const allowed=deferDuringQuietHours(now,mapSettings(target.settings));
+      if (!allowed) return {cancel:true};
+      if (allowed>now) return {deferUntil:allowed.toISOString()};
+      const s=target.device;
+      const sub=decryptPushSubscription({ciphertext:s.encrypted_subscription,iv:s.encryption_iv,tag:s.encryption_tag},
+        process.env.NOTIFICATION_SUBSCRIPTION_SECRET??"",localPushOptions());
+      const response=await dispatchPush(sub,target.payload,key,vapid);
+      return {statusCode:response.statusCode};
+    },
+    settle:async(id,plan)=>transaction(async client=>{
+      const d=byId.get(id)!;
+      // Serialize completion across replicas, including partial success.
+      if (!(await client.query("SELECT id FROM notification_delivery_outbox WHERE id=$1 FOR UPDATE",[d.task_id])).rowCount) return;
+      const updated=await client.query(`UPDATE partner_reminder_devices SET
+        lease_token=NULL,lease_until=NULL,attempts=attempts+CASE WHEN $3='defer' THEN 0 ELSE 1 END,
+        delivered_at=CASE WHEN $3='delivered' THEN now() END,
+        dead_at=CASE WHEN $3 IN ('cancel','remove-subscription','dead-letter') THEN now() END,
+        last_status=$4,next_attempt_at=coalesce($5::timestamptz,now())
+        WHERE id=$1 AND lease_token=$2`,[id,d.lease_token,plan.action,plan.statusCode??null,plan.nextAttemptAt??null]);
+      if (!updated.rowCount) return;
+      if (plan.action==="remove-subscription") {
+        await client.query("DELETE FROM user_push_subscriptions WHERE id=$1 AND session_id=$2 AND user_id=$3",
+          [d.subscription_id,d.session_id,d.user_id]);
+      }
+      await client.query(`UPDATE notification_delivery_outbox SET updated_at=now(),
+        delivered_at=CASE WHEN summary.sent THEN now() END,dead_at=CASE WHEN NOT summary.sent THEN now() END
+        FROM (SELECT bool_or(delivered_at IS NOT NULL) AS sent,
+          bool_and(delivered_at IS NOT NULL OR dead_at IS NOT NULL) AS done
+          FROM partner_reminder_devices WHERE task_id=$1) summary WHERE id=$1 AND summary.done`,[d.task_id]);
+    })
+  });
+}
+
 export async function runNotificationWorker(now = new Date(), fast=false) {
   if (!pushConfigReady()) throw new Error("Notification delivery is not configured.");
   let chatFailed=false;
@@ -344,12 +429,37 @@ export async function runNotificationWorker(now = new Date(), fast=false) {
     now,
     send: async (subscription, payload, _deliveryKey, rawJob) => {
       const item = rawJob as ClaimedDelivery;
+      if (item.deliveryKey.startsWith("automatic:auto-birthday-")) {
+        const valid = await transaction(async client=>{
+          await setUserScope(client,item.userId);
+          // Revalidate this specific birthday and its lease. Do not fetch a
+          // user's whole calendar, activity and collections for each device.
+          const sourceId=item.deliveryKey.slice("automatic:auto-birthday-".length).slice(0,36);
+          if (!uuid.test(sourceId)) return false;
+          const source=await client.query(`SELECT b.* FROM (
+            SELECT * FROM (${birthdaySources(true)}) dates WHERE id=$1
+            UNION ALL SELECT user_id,display_name,birthday,birthday_visibility,NULL,NULL,NULL,NULL
+              FROM profiles WHERE user_id=$1 AND birthday IS NOT NULL
+          ) b WHERE EXISTS (SELECT FROM notification_delivery_outbox o WHERE o.id=$2 AND o.lease_token=$3
+            AND o.user_id=$4 AND o.lease_until>now() AND public.two_birthday_source(o.delivery_key,o.user_id) IS NOT NULL)`,
+          [sourceId,item.id,item.leaseToken,item.userId]);
+          const today=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate());
+          return buildAutomaticCalendarEvents({children:source.rows},new Date(today-2*86400000),new Date(today+32*86400000))
+            .some(e=>"automatic:"+e.id+":"+addCalendarDays(e.startsAt.slice(0,10),-(source.rows[0]?.reminder_days ?? 0))===item.deliveryKey);
+        });
+        if (!valid) return {cancel:true};
+      }
       if (!subscription) throw Object.assign(new Error("Invalid stored subscription"), { statusCode: 410 });
       const settings = await getDeliverySettings(item.userId);
       if (!settingAllows(item.kind, settings)) return { cancel: true };
       const nextAllowed = deferDuringQuietHours(now, settings);
       if (!nextAllowed) return { cancel: true };
       if (nextAllowed.getTime() > now.getTime()) return { deferUntil: nextAllowed.toISOString() };
+      if (item.deliveryKey.startsWith(vehicleKeyPrefix)) {
+        const scheduledAt = await vehicleDeliveryTime(item, settings, now);
+        if (!scheduledAt) return { cancel: true };
+        if (Date.parse(scheduledAt) > now.getTime()) return { deferUntil: scheduledAt };
+      }
       const response = await dispatchPush(subscription, payload, _deliveryKey, vapidDetails);
       return { statusCode: response.statusCode };
     },
@@ -358,6 +468,8 @@ export async function runNotificationWorker(now = new Date(), fast=false) {
       if (item) await settleDelivery(item, plan);
     },
   });
+  // A failure in the optional lane must not prevent the regular calendar run.
+  const partner = await partnerBatch(vapidDetails);
   if(chatFailed)throw Error("Chat batch failed");
-  return { chatCount, usersClaimed: userItems.length, usersCompleted, usersFailed, ...deliveries };
+  return { chatCount, partner, usersClaimed: userItems.length, usersCompleted, usersFailed, ...deliveries };
 }

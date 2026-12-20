@@ -1,3 +1,4 @@
+import { resolvePartnerTag } from "@/lib/calendar-reminder";
 import { randomUUID } from "node:crypto";
 import { messengerPushEnabled } from "@/lib/messaging/push";
 import { NextResponse } from "next/server";
@@ -70,6 +71,8 @@ export async function GET(request: Request) {
     const reminder = new URL(request.url).searchParams.get("reminder");
     if (reminder !== null) {
       if (!/^two-[a-f0-9]{24}$/.test(reminder)) return NextResponse.json({target:null}, {status:400,headers:noStore});
+      const manual=await resolvePartnerTag(user.id,reminder);
+      if (manual) return NextResponse.json({target:manual},{headers:noStore});
       failureStage = "load_notification_sources";
       const visible = await loadNotificationSourceData(db, user.id, new Date(Date.now() - 86400000), 368);
       return NextResponse.json({target:resolveReminderTag(reminder,visible)}, {headers:noStore});
@@ -81,7 +84,7 @@ export async function GET(request: Request) {
         WHEN user_notification_settings.time_zone='UTC' THEN EXCLUDED.time_zone
         ELSE user_notification_settings.time_zone END`, [user.id, timeZone]);
     failureStage = "load_notification_settings";
-    const settingsResult = await db.query("SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1", [user.id]);
+    const settingsResult = await db.query("SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled, time_zone, quiet_hours_start, quiet_hours_end, partner_reminder_details FROM user_notification_settings WHERE user_id=$1", [user.id]);
     const settings = safeSettings(settingsResult.rows[0]);
     const messages=messengerPushEnabled()?(await db.query("SELECT messages_enabled AS enabled,message_sounds AS sounds FROM user_notification_settings WHERE user_id=$1",[user.id])).rows[0]:null;
     const now = new Date();
@@ -97,7 +100,10 @@ export async function GET(request: Request) {
     // Older versions generated a second, one-day-late key. Keep stored history
     // untouched and suppress that exact key in both the feed and its badge.
     const obsolete = sources.obsoleteKeys;
-    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at
+    // calendar_inbox_source checks membership and visibility for *both* reads,
+    // including older clients, by looking up only the referenced birthday.
+    const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at,
+          CASE WHEN starts_with(n.dedupe_key, 'automatic:auto-vehicle-') THEN substr(n.dedupe_key, 11) END AS vehicle_event_id
         FROM user_notifications n
         WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
@@ -108,7 +114,16 @@ export async function GET(request: Request) {
         AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
         AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
         AND n.dedupe_key <> ALL($1::text[])`, [obsolete]);
-    return NextResponse.json({ messages, notifications: items.rows, unreadCount: unread.rows[0]?.count ?? 0, settings }, { headers: noStore });
+    // A rename keeps the same dedupe key and read state. Resolve its current title
+    // only against the authenticated viewer's visible calendar.
+    const titles = new Map<string, string>();
+    for (const event of sources.automaticEvents) {
+      if (event.category === "vehicle") titles.set(String(event.id), String(event.title));
+    }
+    const notifications = items.rows.map(item => item.vehicle_event_id
+      ? { ...item, title: titles.get(item.vehicle_event_id) ?? item.title } : item);
+    return NextResponse.json({ messages, notifications, unreadCount: unread.rows[0]?.count ?? 0, settings,
+      partnerDetails:settingsResult.rows[0]?.partner_reminder_details===true }, { headers: noStore });
   } catch (error) {
     console.error("Notification center request failed.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось загрузить уведомления.", requestId }, { status: 500, headers: noStore });
@@ -125,6 +140,11 @@ export async function POST(request: Request) {
     if (!(await consumeRateLimit(`notifications:user:${user.id}`, 60, 3600))) return jsonTooManyRequests();
     const body = await readJsonObject(request);
     if (!body || typeof body.action !== "string") return NextResponse.json({ error: "Проверьте данные запроса." }, { status: 400, headers: noStore });
+    if(body.action==="partner-details" && typeof body.enabled==="boolean"){
+      await db.query(`INSERT INTO user_notification_settings(user_id,partner_reminder_details) VALUES($1,$2)
+        ON CONFLICT(user_id) DO UPDATE SET partner_reminder_details=excluded.partner_reminder_details`,[user.id,body.enabled]);
+      return NextResponse.json({ok:true},{headers:noStore});
+    }
     if(body.action==="messages" && messengerPushEnabled()){
       if(typeof body.enabled!=="boolean"||typeof body.sounds!=="boolean")return NextResponse.json({error:"Проверьте настройки сообщений."},{status:400,headers:noStore});
       await db.query(`INSERT INTO user_notification_settings(user_id,messages_enabled,message_sounds) VALUES($1,$2,$3)

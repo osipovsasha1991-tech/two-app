@@ -131,9 +131,6 @@ export function assertStagingApplicationConfig(env) {
 
   assertStagingS3Config(env);
   assertStagingSmtpConfig(env);
-  if (!env.STAGING_ACCESS_USER || !env.STAGING_ACCESS_PASSWORD || new TextEncoder().encode(env.STAGING_ACCESS_PASSWORD).length < 24) {
-    throw new Error("Staging access protection requires a user and a password of at least 24 bytes.");
-  }
   if (typeof env.STORAGE_CLEANUP_SECRET !== "string" || new TextEncoder().encode(env.STORAGE_CLEANUP_SECRET).length < 32) {
     throw new Error("STORAGE_CLEANUP_SECRET must contain at least 32 bytes in the staging app environment.");
   }
@@ -141,41 +138,13 @@ export function assertStagingApplicationConfig(env) {
   if (pushVariables.some((name) => env[name]) || env.TWO_MESSENGER_PUSH_ENABLED === "1") {
     throw new Error("Web Push must remain disabled in staging.");
   }
-  if (!/^[A-Za-z0-9._-]{1,64}$/u.test(env.STAGING_ACCESS_USER)) throw new Error("STAGING_ACCESS_USER contains unsupported characters.");
   return true;
 }
 
 export function assertAllowedStagingObjectKey(key) {
   if (typeof key !== "string" || key.length > 256 || key.includes("..") || key.includes("\\") || key.startsWith("/")) return false;
   const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-    return new RegExp(`^(?:(?:pending/)?avatars/${uuid}/${uuid}|(?:pending/)?wishlists/${uuid}/${uuid}|couples/${uuid}/${uuid}|couples/${uuid}/thumbnails/${uuid}\\.webp|pending/couples/${uuid}/${uuid}|trips/${uuid}/bookings/${uuid}/${uuid})$`, "iu").test(key);
-}
-
-export function isStagingBasicAuthorizationAllowed(header, username, password) {
-  if (typeof header !== "string" || header.length > 4096 || !username || !password) return false;
-  const match = /^Basic ([A-Za-z0-9+/]+={0,2})$/u.exec(header);
-  if (!match) return false;
-  let binary;
-  try { binary = atob(match[1]); } catch { return false; }
-  if (btoa(binary) !== match[1]) return false;
-  const decoded = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  try { new TextDecoder("utf-8", { fatal: true }).decode(decoded); } catch { return false; }
-  const separator = decoded.indexOf(0x3a);
-  if (separator < 0) return false;
-  const receivedUser = decoded.slice(0, separator);
-  const receivedPassword = decoded.slice(separator + 1);
-  const encoder = new TextEncoder();
-  const expectedUser = encoder.encode(username);
-  const expectedPassword = encoder.encode(password);
-  const constantTimeEqual = (left, right) => {
-    if (left.length !== right.length) return false;
-    let difference = 0;
-    for (let index = 0; index < left.length; index += 1) difference |= left[index] ^ right[index];
-    return difference === 0;
-  };
-  const userMatches = constantTimeEqual(receivedUser, expectedUser);
-  const passwordMatches = constantTimeEqual(receivedPassword, expectedPassword);
-  return userMatches && passwordMatches;
+    return new RegExp(`^(?:(?:pending/)?avatars/${uuid}/${uuid}|(?:pending/)?wishlists/${uuid}/${uuid}|couples/${uuid}/${uuid}|couples/${uuid}/thumbnails/${uuid}\\.webp|pending/couples/${uuid}/${uuid}|vehicles/${uuid}/${uuid}|trips/${uuid}/bookings/${uuid}/${uuid})$`, "iu").test(key);
 }
 
 export function isStagingCleanupRequestAuthorized(method, pathname, authorization, secret) {

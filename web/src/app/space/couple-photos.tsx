@@ -1,7 +1,9 @@
 "use client";
+import ReportButton from "./report-button";
+import {useConfirmation} from "@/components/confirmation";
 import {ShareButton} from "./smart-cards";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useImperativeHandle, type Ref, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
@@ -18,7 +20,8 @@ const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 120 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
-export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
+export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { uploaderRef?: Ref<{ open: () => void }>; focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
+  const ask = useConfirmation();
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [events, setEvents] = useState<EventOption[]>([]);
@@ -183,6 +186,21 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
     setShowUploader(true);
   }
 
+  const uploadForm = useRef<HTMLFormElement>(null);
+  useImperativeHandle(uploaderRef, () => ({
+    open() {
+      if (!selectedAlbumId && galleryTab !== "all") switchGalleryTab("all");
+      if (!showUploader) {
+        openUploader();
+        if (!selectedAlbumId && galleryTab === "personal") setVisibility("private");
+      }
+      requestAnimationFrame(() => {
+        uploadForm.current?.scrollIntoView({ block: "start" });
+        uploadForm.current?.focus({ preventScroll: true });
+      });
+    },
+  }));
+
   function closeUploader() {
     if (busy) return;
     resetUploaderDefaults();
@@ -206,7 +224,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
     }
     const targetAlbum = albums.find((album) => album.id === albumId);
     const photoVisibility = targetAlbum?.visibility ?? visibility;
-    if (photoVisibility === "shared" && !window.confirm("Все выбранные фотографии будут видны вашему партнёру. Продолжить?")) return;
+    if (photoVisibility === "shared" && !await ask("Загрузить фото", "Все выбранные фотографии будут видны вашему партнёру. Продолжить?")) return;
     setBusy(true);
     let completedCount = 0;
     const totalBytes = files.reduce((total, file) => total + file.size, 0);
@@ -319,7 +337,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
 
   async function saveAlbum(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingAlbum && albumVisibility === "shared" && !window.confirm("Общий альбом и его фотографии будут видны обоим участникам. Создать его?")) return;
+    if (!editingAlbum && albumVisibility === "shared" && !await ask("Создать альбом", "Общий альбом и его фотографии будут видны обоим участникам. Создать его?")) return;
     setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/couples/albums", {
@@ -393,7 +411,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
   }
 
   async function changePhotoVisibility(photo: Photo, next: "shared" | "private") {
-    const confirmed = window.confirm(next === "shared"
+    const confirmed = await ask(next === "shared" ? "Открыть доступ" : "Сделать личным", next === "shared"
       ? "Партнёр получит доступ к этому воспоминанию. Личные альбомы и обложки будут отсоединены. Продолжить?"
       : "Воспоминание станет личным и исчезнет из общих альбомов, календаря, путешествий и главной партнёра. Продолжить?");
     if (!confirmed) return;
@@ -553,7 +571,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
         <div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-1 font-serif text-2xl text-[var(--ink)]">Фото и альбомы</h2><p className="mt-1 max-w-xl text-sm leading-5 text-[var(--muted)]">Общие и личные снимки вашей истории.</p></div>
         <div className="flex w-full gap-2 sm:w-auto">
           <button type="button" onClick={() => beginAlbumEdit()} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)] sm:flex-none">Новый альбом</button>
-          <button type="button" data-button-variant="primary" onClick={() => showUploader ? closeUploader() : openUploader()} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white sm:flex-none">{showUploader ? "Скрыть загрузку" : "Добавить фото"}</button>
+          {(!uploaderRef || showUploader || selectedAlbum) && <button type="button" data-button-variant="primary" onClick={() => showUploader ? closeUploader() : openUploader()} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white sm:flex-none">{showUploader ? "Скрыть загрузку" : uploaderRef ? "Добавить в альбом" : "Добавить фото"}</button>}
         </div>
       </div>
       <div role="tablist" aria-label="Разделы воспоминаний" className="mt-6 grid grid-cols-2 gap-1 rounded-2xl bg-[#f2efe7] p-1 sm:grid-cols-4">
@@ -587,7 +605,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
         <div className="flex gap-2">{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => beginAlbumEdit(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Изменить</button>}{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => setPendingDeleteAlbum(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--color-error)]/30 px-3 text-sm text-[var(--color-error)]">Удалить</button>}</div>
       </div>}
 
-      {showUploader && <form onSubmit={submit} className="mb-6 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
+      {showUploader && <form ref={uploadForm} tabIndex={-1} aria-label="Новая загрузка" onSubmit={submit} className="scroll-mt-20 mb-6 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3"><div><p className="eyebrow">ДОБАВИТЬ В ИСТОРИЮ</p><h3 className="mt-1 font-serif text-xl">Новая загрузка</h3></div><button type="button" disabled={busy} onClick={closeUploader} aria-label="Закрыть форму загрузки" className="min-h-10 rounded-full px-3 text-[var(--muted)]">Закрыть</button></div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="grid gap-1 text-sm sm:col-span-2">Фотографии · до 5 файлов, JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ каждый<input id="couple-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required onChange={(event) => chooseFiles(event.target.files)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 py-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
@@ -663,6 +681,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
           {canManageCoupleCover && selectedPhoto.visibility === "shared" && <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void setCoupleCover(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)]">Сделать общей фотографией пары</button>}
           {selectedPhoto.isMine && <button type="button" disabled={busy} onClick={() => void changePhotoVisibility(selectedPhoto, selectedPhoto.visibility === "shared" ? "private" : "shared")} className="min-h-11 rounded-xl border border-[var(--gold)]/50 px-4 py-3 text-sm text-[var(--forest)]">{selectedPhoto.visibility === "shared" ? "Сделать личной" : "Поделиться с партнёром"}</button>}
           <div className="grid grid-cols-2 gap-2"><a href={selectedPhoto.url + "?download=1"} download referrerPolicy="no-referrer" className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Скачать</a><button type="button" onClick={() => void sharePhoto(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Поделиться</button></div>
+          {!selectedPhoto.isMine && selectedPhoto.visibility === "shared" && <ReportButton kind="photo" id={selectedPhoto.id} key={selectedPhoto.id}/>}
           {(selectedPhoto.isMine || selectedPhoto.visibility === "shared") && <button type="button" disabled={busy} onClick={() => setPendingDelete(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--color-error)]/30 px-4 py-3 text-sm text-[var(--color-error)]">Удалить фотографию</button>}
         </div>
       </div>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { russianEntryNoun } from "../src/lib/home-summary-core.mjs";
+import { russianEntryNoun, selectHomeEvents } from "../src/lib/home-summary-core.mjs";
 import { daysInclusive, relationshipDay, buildAutomaticCalendarEvents } from "../src/lib/calendar-core.mjs";
 import { dateInTimeZone } from "../src/lib/notification-time-core.mjs";
 import { buildNotificationCandidates, formatNotificationBody } from "../src/lib/notification-core.mjs";
@@ -22,6 +22,35 @@ test("inclusive relationship days and milestones agree on home and calendar",()=
     }
     assert.ok(events.some(e=>e.title==="Вашим отношениям 1 год"&&e.startsAt.startsWith("2027-02-20")));
   }
+});
+
+test("home skips today's repeated day count, keeping the next event even on the same day", () => {
+  const today = dateInTimeZone("2026-12-15T21:00Z", "Europe/Moscow");
+  const counter = { sourceId: "start", daysFromRelationshipStart: true, daysTogether: daysInclusive(start, today) };
+  const [milestone, anniversary] = buildAutomaticCalendarEvents(source, today, "2027-03-01", "home");
+  assert.equal(milestone.title, "300 дней вместе");
+  assert.equal(anniversary.title, "Вашим отношениям 1 год");
+  const manual = { id: "manual", title: milestone.title, startsAt: today + "T12:00:00Z" };
+  const later = { id: "later", title: "Театр", startsAt: "2026-12-18T18:00:00Z" };
+  const candidates = [milestone, manual, later, anniversary];
+  assert.deepEqual(selectHomeEvents(candidates, counter, today), [manual, later, anniversary]);
+  assert.deepEqual(selectHomeEvents([milestone, anniversary], counter, today), [anniversary]);
+  assert.deepEqual(selectHomeEvents([milestone], counter, today), []);
+  assert.equal(candidates[0], milestone, "the calendar source is unchanged");
+});
+
+test("home keeps milestones before local midnight and when the counter is missing or different", () => {
+  const today = "2026-12-16";
+  const yesterday = dateInTimeZone("2026-12-15T20:59Z", "Europe/Moscow");
+  const [milestone] = buildAutomaticCalendarEvents(source, yesterday, "2026-12-17", "home");
+  const counter = { sourceId: "start", daysFromRelationshipStart: true, daysTogether: 300 };
+  assert.deepEqual(selectHomeEvents([milestone], { ...counter, daysTogether: 299 }, yesterday), [milestone]);
+  for (const other of [undefined, { ...counter, daysFromRelationshipStart: false },
+    { ...counter, sourceId: "other" }, { ...counter, daysTogether: 301 }]) {
+    assert.deepEqual(selectHomeEvents([milestone], other, today), [milestone]);
+  }
+  const [anniversary] = buildAutomaticCalendarEvents(source, "2027-02-20", "2027-02-21", "home");
+  assert.deepEqual(selectHomeEvents([anniversary], { ...counter, daysTogether: 366 }, "2027-02-20"), [anniversary]);
 });
 
 test("local midnight, leap day, DST and date-only anniversary reminders",()=>{
@@ -95,7 +124,7 @@ test("recent memory cards open the selected private photo in the memories viewer
 
 test("shared couple cover can only be set by the owner from a photo in the same couple", () => {
   assert.match(coupleApi, /cover_photo_id IS NOT NULL THEN '\/api\/couples\/photos\/' \|\| c\.cover_photo_id::text/u);
-  assert.match(coupleApi, /if \(currentMembership\.rows\[0\]\?\.role !== "owner"\)/u);
+  assert.match(coupleApi, /role !== "owner" && \(setCover \|\| role !== "member"\)/u);
   assert.match(coupleApi, /SELECT id FROM couple_photos WHERE id=\$1 AND couple_id=\$2 FOR KEY SHARE/u);
   assert.match(coupleApi, /UPDATE couples SET cover_photo_id=\$2/u);
   assert.match(photos, /canManageCoupleCover && selectedPhoto\.visibility === "shared" && <button/u);
@@ -115,7 +144,7 @@ test("the home highlights one next event directly after the days card and routes
   assert.match(home, /homeSummary\?\.nextEvents\?\.\[0\]/u);
   assert.doesNotMatch(home, /homeSummary\.nextEvents\.map/u, "the former duplicate list is removed");
   assert.match(home, /eventId: event\.id, eventDate: event\.startsAt/u);
-  assert.match(home, /Пока нет ближайших событий/u);
+  assert.match(home, /Планов пока нет/u);
   assert.match(home, /createEvent: true/u);
   assert.match(home, /setCalendarCreateEventRequested\(data\.createEvent === true\)/u);
   assert.match(home, /openCreateEvent=\{calendarCreateEventRequested\}/u);
@@ -124,21 +153,21 @@ test("the home highlights one next event directly after the days card and routes
 });
 
 test("home block DOM order stays fixed on mobile and desktop despite data states", () => {
-  const welcome = home.indexOf('<section className="welcome">');
+  const welcome = home.indexOf('<section className="welcome ');
   const cover = home.indexOf('alt="Общая фотография пары"', welcome);
   const feature = home.indexOf('<div className="home-feature-grid">');
   const days = home.indexOf('<section className="days-card">', feature);
   const event = home.indexOf('<section aria-label="Ближайшее событие"', feature);
   const actions = home.indexOf('<div className="home-actions-grid">', event);
-  const createEvent = home.indexOf('<section className="create-event-prompt', actions);
-  const quick = home.indexOf('<section className="quick-section">', actions);
-  const content = home.indexOf('<div className="home-content-grid">', quick);
+  const createEvent = home.indexOf('<div className="create-event-prompt', actions);
+  const content = home.indexOf('<div className="home-content-grid">', createEvent);
+  const shopping = home.indexOf('<Shopping home', content);
   const trip = home.indexOf('ВАШЕ ПУТЕШЕСТВИЕ', content);
   const tasks = home.indexOf('ВАШИ ДЕЛА', content);
   const wishlist = home.indexOf('ИДЕИ ДЛЯ ПАРТНЁРА', content);
   const memories = home.indexOf('Недавние моменты', content);
   assert.ok(welcome >= 0 && cover > welcome && days > feature && event > days);
-  assert.ok(createEvent > event && quick > createEvent);
+  assert.ok(createEvent > event && content > createEvent && shopping > content && trip > shopping);
   assert.ok(trip > content && tasks > trip && wishlist > tasks && memories > wishlist);
   assert.match(home, /homeSummary\?\.errors\?\.includes\("nextEvents"\)[\s\S]*Не удалось загрузить ближайшее событие[\s\S]*Повторить/u);
   assert.match(home, /homeSummaryLoadError \? <div[\s\S]*Не удалось обновить главную[\s\S]*retryHomeSummary/u);

@@ -1,3 +1,4 @@
+import { api, registerAndVerify, waitForMailToken } from "./local-accounts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
@@ -49,62 +50,6 @@ async function checkLayout(page: Page, tab: string) {
     }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 6 });
   }
   await page.setViewportSize(viewport);
-}
-
-async function api(
-  context: BrowserContext,
-  method: string,
-  path: string,
-  body?: unknown,
-  expectedStatus = 200,
-  extraHeaders: Record<string, string> = {},
-) {
-  const response = await context.request.fetch(`${appOrigin}${path}`, {
-    method,
-    ...(body === undefined ? {} : { data: body }),
-    headers: { origin: appOrigin as string, ...extraHeaders },
-    timeout: 20_000,
-  });
-  expect(response.status(), `${method} ${path}`).toBe(expectedStatus);
-  const contentType = response.headers()["content-type"] ?? "";
-  const data = contentType.includes("application/json") ? await response.json() as JsonRecord : {};
-  return { response, data };
-}
-
-async function waitForMailToken(email: string): Promise<string> {
-  const deadline = Date.now() + 25_000;
-  while (Date.now() < deadline) {
-    const listResponse = await fetch(`${mailpitOrigin}/api/v1/messages?limit=100`, { signal: AbortSignal.timeout(3000) });
-    if (listResponse.ok) {
-      const payload = await listResponse.json() as { messages?: JsonRecord[] };
-      const summary = (payload.messages ?? []).find((message) => JSON.stringify(message).includes(email));
-      const id = summary?.ID ?? summary?.Id ?? summary?.id;
-      if (typeof id === "string") {
-        const detailResponse = await fetch(`${mailpitOrigin}/api/v1/message/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(3000) });
-        if (detailResponse.ok) {
-          const serialized = JSON.stringify(await detailResponse.json());
-          const token = serialized.match(/token=([a-f0-9]{64})/u)?.[1];
-          if (token) return token;
-        }
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  throw new Error("Mailpit did not capture the expected local auth email before the timeout.");
-}
-
-async function registerAndVerify(context: BrowserContext, displayName: string) {
-  const email = `two-e2e-${randomUUID()}@example.invalid`;
-  const password = "E2e!test-pass-123";
-  const checked = await api(context, "POST", "/api/auth/check-email", { email }, 200);
-  expect(checked.data.accountExists).toBe(false);
-  await api(context, "POST", "/api/auth/register", { email, password, displayName }, 202);
-  await api(context, "POST", "/api/auth/resend-verification", { email }, 200);
-  const token = await waitForMailToken(email);
-  await api(context, "POST", "/api/auth/verify-email", { token }, 200);
-  const me = await api(context, "GET", "/api/auth/me", undefined, 200);
-  expect(Boolean(me.data.user ?? me.data.id)).toBe(true);
-  return { email, password };
 }
 
 async function uploadPhoto(context: BrowserContext, options: {
@@ -209,17 +154,30 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     await page.getByRole("button",{name:/^Уведомления/}).click();
     await expect(panel).toBeVisible();
   };
+  async function saveReminder(target: Page) {
+    await target.goto(home+"?tab=calendar");
+    await target.getByRole("button",{name:"Добавить событие",exact:true}).click();
+    const dialog=target.getByRole("dialog",{name:"Новое событие"});
+    await dialog.getByLabel("Название").fill("Проверка уведомлений");
+    await dialog.getByRole("button",{name:"Сохранить событие"}).click();
+    await expect(dialog).toHaveCount(0);
+  }
   await platform(page,device);
   await page.goto(home);
+  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  await saveReminder(page);
   await expect(hint).toContainText(mobile?"На вашем iPhone не включены уведомления":"На вашем устройстве не включены уведомления");
   expect(await metrics()).toEqual([0,0]);
   const dismiss=hint.getByRole("button",{name:"Скрыть подсказку об уведомлениях"});
   expect((await dismiss.boundingBox())!.width).toBeGreaterThanOrEqual(44);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:testInfo.outputPath("notification-home.png")});
+  await page.screenshot({path:testInfo.outputPath("notification-after-save.png")});
   await dismiss.click();
   await expect(hint).toHaveCount(0);
-  await page.reload();
+  await saveReminder(page);
+  await expect(hint).toHaveCount(0);
+  await page.goto(home);
   await expect(page.locator(".welcome")).toBeVisible();
   await expect(hint).toHaveCount(0);
   await page.evaluate(()=>localStorage.setItem("test:update","1"));
@@ -241,7 +199,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     const second=await b.newPage();
     const other="http://push-sink:8765/push/"+randomUUID();
     await platform(second,other);
-    await second.goto(home);
+    await saveReminder(second);
     const secondHint=second.getByRole("complementary",{name:"Подсказка об уведомлениях"});
     await secondHint.getByText("Включить уведомления").click();
     await expect(secondHint).toHaveCount(0);
@@ -255,7 +213,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     await secondHint.getByRole("button",{name:"Настройки уведомлений в TWO"}).click();
     const settings=second.getByRole("region",{name:"Диагностика устройства"});
     await expect(settings).toContainText(mobile?"Разрешите уведомления для TWO в настройках iPhone":"Разрешите уведомления для TWO в настройках устройства");
-    await settings.getByRole("button",{name:"Восстановить уведомления"}).click();
+    await expect(settings.getByRole("button",{name:"Восстановить уведомления"})).toHaveCount(0);
     expect(await second.evaluate(()=>localStorage.getItem("test:prompts"))).toBe("1");
     await second.evaluate(()=>{
       localStorage.setItem("test:permission","granted");
@@ -356,6 +314,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("home");
     await home.click();
     await expect(page).toHaveURL(base+"&shopping="+id);
+    await page.locator("article summary[aria-label^=Действия]").first().click();
     await click("Изменить товар");
     await dialog.getByLabel("Название").fill("Яблоки зелёные");
     await save();
@@ -368,6 +327,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("expanded");
     await save();
     const milk=page.locator("article").filter({hasText:"Молоко"});
+    if (!await milk.locator("details[open]").count()) await milk.locator("summary").click();
     await milk.getByLabel("Изменить товар").click();
     await dialog.getByText("Дополнительные параметры").click();
     await dialog.getByLabel(/Цена/).fill("124,50");
@@ -398,6 +358,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await snap("items");
     await partner.getByLabel("Вернуть в активные").click();
     await expect(milk.getByLabel("Куплено")).toBeVisible({timeout:22000});
+    if (!await milk.locator("details[open]").count()) await milk.locator("summary").click();
     await milk.getByLabel("Удалить товар").click();
     await dialog.getByRole("button",{name:"Удалить",exact:true}).click();
     await expect(milk).toHaveCount(0);
@@ -408,12 +369,19 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await api(a,"POST","/api/couples/milestones",{kind:"relationship_start",title:"Вместе",date:start.toISOString().slice(0,10),showInCalendar:true,showOnHome:true},201);
     await page.goto(appOrigin+"/space");
     await expect(page.locator(".days-number")).toHaveText("300");
+    await expect(page.locator(".days-card h2")).toHaveText("дней вместе");
     const next=page.locator(".next-event-card");
-    await expect(next).toContainText("300 дней вместе");
-    await expect(next).toContainText("Сегодня");
+    const anniversary="Вашим отношениям 1 год";
+    await expect(next).toContainText(anniversary);
+    await expect(next).toContainText(/Через 6[67] дн\./u);
+    await expect(next).not.toContainText("300 дней вместе");
     await expect(next).not.toContainText("↗");
     await next.click({position:{x:12,y:12}});
-    await expect(page.locator(".calendar-event-card").filter({hasText:"300 дней вместе"})).toBeVisible();
+    const calendar=page.locator('[data-space-tab="calendar"]');
+    const dayEvents=calendar.locator(".calendar-event-card");
+    await expect(dayEvents.filter({hasText:anniversary})).toBeVisible();
+    await calendar.getByRole("button",{name:"Сегодня",exact:true}).click();
+    await expect(dayEvents.filter({hasText:"300 дней вместе"})).toBeVisible();
   }finally{await b.close();await outsider.close();}
 });
 
@@ -458,6 +426,11 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const second = await registerAndVerify(partner, "TWO E2E Two");
     expect(second.email.endsWith("@example.invalid")).toBe(true);
     await api(partner, "POST", "/api/couples/join", { token: inviteToken }, 200);
+    const renamed = await api(partner, "PATCH", "/api/couples/mine", { name: "Together" }, 200);
+    expect(renamed.data.couple).toMatchObject({ name: "Together", role: "member" });
+    await api(partner, "PATCH", "/api/couples/mine", { action: "set_cover", photoId: "11111111-1111-4111-8111-111111111111" }, 403);
+    expect((await api(owner, "GET", "/api/couples/mine", undefined, 200)).data.couple).toMatchObject({ name: "Together", role: "owner" });
+    await api(owner, "PATCH", "/api/couples/mine", { name: "Our space" }, 200);
     const sharedCouple = await api(partner, "GET", "/api/couples/mine", undefined, 200);
     // Check the shared Web routes against the Swift Decodable fields at 702e60b.
     expect(sharedCouple.data.couple).toMatchObject({ id: coupleId, name: expect.any(String), role: expect.any(String) });
@@ -750,8 +723,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const closeCalendar = calendarDialog.getByRole("button", { name: "Закрыть окно события" });
     await expect(closeCalendar).toBeVisible();
     const timeZoneSelect = calendarDialog.getByRole("combobox", { name: "Часовой пояс события" });
-    await expect(timeZoneSelect.locator("option:checked")).toContainText("Москва · UTC+03:00");
-    expect(await timeZoneSelect.locator("option").allTextContents()).not.toContain("Europe/Moscow");
+    await expect(timeZoneSelect).toHaveCount(0);
     const startDateInput = calendarDialog.getByLabel("Дата начала");
     const startTimeInput = calendarDialog.getByLabel("Время начала");
     if (testInfo.project.name !== "chromium-desktop") {
@@ -775,12 +747,13 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await calendarDialog.getByRole("button", { name: "Сохранить событие" }).click();
     await expect(page.getByRole("heading", { name: uiEventTitle, exact: true })).toBeVisible();
     await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
+    await page.locator('[aria-controls="calendar-period"]').click();
     const monthSelector = page.getByRole("combobox", { name: "Месяц" });
     const yearSelector = page.getByRole("combobox", { name: "Год" });
     const workspace = page.locator(".calendar-workspace");
     const info = workspace.locator(".calendar-selected-day [data-day-kind]");
     const choose = async (label:string, day:number) => {
-      const cell = workspace.locator("button[data-day-kind]").filter({hasText:new RegExp("^"+day+"$")});
+      const cell = workspace.locator('button[data-day-kind]:not([data-adjacent])').filter({hasText:new RegExp("^"+day+"$")});
       await expect(cell).toHaveAccessibleName(new RegExp(label));
       await cell.click();
       await expect(info).toHaveText(label);
@@ -853,11 +826,12 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByPlaceholder("Название").fill("TWO E2E edited New Year route");
     await page.getByRole("button", { name: "Сохранить маршрут" }).click();
     await expect(page.getByText("TWO E2E edited New Year route")).toBeVisible();
-    page.once("dialog", (dialog) => dialog.accept());
+
     const removePoint=page.getByRole("button", { name: "Удалить TWO E2E edited New Year route" });
     // Saving collapses the editor. Centre the short action above the fixed mobile bar.
     await removePoint.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
     await removePoint.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Удалить", exact:true}).click();
     await expect(page.getByText("TWO E2E edited New Year route")).toHaveCount(0);
     const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
     expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
@@ -1317,9 +1291,27 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
     const image = sharp({create:{width:80,height:60,channels:3,background:"green"}});
     const png = { name:"lake.png", mimeType:"image/png", buffer:await image.png().toBuffer() };
     const link = (name:string) => section.getByRole("link",{name,exact:true});
-    await page.route("**"+path, route => route.abort(), {times:1});
+    // Fail exactly the first booking POST at the browser transport layer.
+    // WebKit can lose the *next* file's bytes during page.route teardown.
+    // Port 1 is browser-blocked. The PNG and the PDF retry use native XHR.
+    await page.evaluate(path => {
+      const prototype = XMLHttpRequest.prototype;
+      const open = prototype.open;
+      prototype.open = function (method: string, url: string | URL, ...args: unknown[]) {
+        const target = new URL(url, location.href);
+        if (method === "POST" && target.origin === location.origin && target.pathname === path) {
+          prototype.open = open;
+          target.port = "1";
+        }
+        Reflect.apply(open, this, [method, target.href, ...args]);
+      };
+    }, path);
+    const pngSaved = page.waitForResponse(response =>
+      new URL(response.url()).pathname === path && response.request().method() === "POST");
     await choose([pdf,png]);
+    expect((await pngSaved).status()).toBe(201);
     await expect(link("lake.png")).toBeVisible({timeout:15000});
+    await expect(section.getByRole("alert")).toContainText("Соединение прервалось");
     await section.getByRole("button",{name:"Повторить"}).click();
     await expect(link(pdf.name)).toBeVisible();
     await expect(link("lake.png")).toHaveCount(1);
@@ -1360,11 +1352,13 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
     await expect(section.getByRole("alert")).toContainText("Выберите PDF");
     await section.getByRole("button",{name:"Убрать"}).click();
     const remove = section.getByRole("button",{name:"Удалить ticket.pdf"});
-    page.once("dialog", d=>d.dismiss());
+
     await remove.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Отмена"}).click();
     await expect(link(pdf.name)).toBeVisible();
-    page.once("dialog", d=>d.accept());
+
     await remove.click();
+    await page.locator(".two-confirmation").getByRole("button",{name:"Удалить файл"}).click();
     await expect(link(pdf.name)).toHaveCount(0);
     await api(partner,"GET",src,undefined,404);
     await page.getByRole("button",{name:"← Все путешествия"}).click();

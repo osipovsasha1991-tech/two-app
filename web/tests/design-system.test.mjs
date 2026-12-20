@@ -137,13 +137,14 @@ test("workspace compact-density tokens retain readable baseline spacing", async 
   assert.match(css, /@supports\s*\(-webkit-touch-callout:\s*none\)[\s\S]*?font-size:\s*16px/u);
 });
 
-test("notifications and sign-out are reachable from profile settings, not the home or top bar", async () => {
+test("home offers creation and notifications while sign-out stays in profile settings", async () => {
   const page = await readFile(path.join(sourceRoot, "app/space/page.tsx"), "utf8");
   const headerStart = page.indexOf('<header className="topbar">');
   const headerEnd = page.indexOf("</header>", headerStart);
   assert.ok(headerStart >= 0 && headerEnd > headerStart);
   assert.doesNotMatch(page.slice(headerStart, headerEnd), /Выйти/u);
-  assert.equal((page.match(/<NotificationCenter \/>/gu) ?? []).length, 1);
+  assert.match(page.slice(headerStart, headerEnd), /Добавить событие[\s\S]*?<NotificationCenter \/>/u);
+  assert.ok(page.includes('activeTab!=="home" && <NotificationCenter />'));
   for (const tab of ["home", "calendar", "memories", "collection", "profile"]) {
     assert.match(page, new RegExp(`visitedTabs\\.includes\\("${tab}"\\) && <div data-space-tab="${tab}" hidden=\\{activeTab !== "${tab}"\\}>`, "u"));
   }

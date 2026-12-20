@@ -20,6 +20,8 @@ export async function initializeDatabaseContext(client, sessionTokenHash) {
     ["app.signup_user_id", ""],
     ["app.storage_worker", "0"],
     ["app.notification_worker", "0"],
+    // Protocol marker only. Existing owner and worker policies still apply.
+    ["app.calendar_v2", "1"],
   ];
   for (const [name, value] of localSettings) {
     await client.query("SELECT set_config($1, $2, true)", [name, value]);

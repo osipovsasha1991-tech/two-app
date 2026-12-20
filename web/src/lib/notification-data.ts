@@ -1,3 +1,5 @@
+import { birthdaySources } from "@/lib/birthday-sources";
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, addCalendarDays, relationshipMilestones } from "@/lib/calendar-core.mjs";
 import { buildNotificationCandidates } from "@/lib/notification-core.mjs";
 import { buildNotificationDeliveryCandidates } from "@/lib/notification-push-core.mjs";
@@ -22,20 +24,21 @@ function utcRange(now: Date, days: number) {
 /** Load source records only through the caller's transaction and its current RLS context. */
 export async function loadNotificationSourceData(query: Queryable, userId: string, now: Date, days: number) {
   const { start, end } = utcRange(now, days);
-  const [eventRows, birthdayRows, milestoneRows, childrenRows, entryRows, partnerActivityRows] = await Promise.all([
+  const [eventRows, birthdayRows, milestoneRows, childrenRows, vehicleRows, entryRows, partnerActivityRows] = await Promise.all([
     queryAtStage(query, "load_notification_events", `SELECT id, title, category, starts_at, ends_at, all_day, recurrence, reminders, time_zone, visibility
       FROM calendar_events
       WHERE starts_at < $2::timestamptz AND (COALESCE(ends_at, starts_at) >= $1::timestamptz
         OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
       ORDER BY starts_at LIMIT 500`, [start, end]),
-    queryAtStage(query, "load_notification_birthdays", `SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+    queryAtStage(query, "load_notification_birthdays", `SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
       WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility='partner' AND p.user_id IN (
         SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
       )))`, [userId]),
     // Sensitive milestones are hidden by default in the profile. A saved explicit
     // calendar opt-in is the privacy setting that permits calendar/reminder use.
     queryAtStage(query, "load_notification_milestones", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE"),
-    queryAtStage(query, "load_notification_children", "SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE AND birthday IS NOT NULL"),
+    queryAtStage(query, "load_notification_children", birthdaySources(true)),
+    queryAtStage(query, "load_notification_vehicles", vehicleSelect),
     queryAtStage(query, "load_notification_entries", `SELECT id, title, collection_category, details, calendar_event_id, completed_at
       FROM couple_entries WHERE kind='collection' AND collection_category IN ('travel','task','goal')
       ORDER BY created_at DESC LIMIT 500`),
@@ -81,11 +84,16 @@ export async function loadNotificationSourceData(query: Queryable, userId: strin
     allDay: row.all_day, recurrence: row.recurrence, reminders: row.reminders, timeZone: row.time_zone,
     exceptions: exceptionMap.get(String(row.id)) ?? [],
   }));
-  const automatic = buildAutomaticCalendarEvents(
-    // Include both edges of the local calendar. Candidates filter by each user's IANA zone.
-    { birthdays: birthdayRows.rows, relationshipDates: milestoneRows.rows, children: childrenRows.rows },
-    new Date(start.getTime() - 86400000), new Date(end.getTime() + 86400000), "calendar"
-  );
+  // Include both edges of the local calendar. Candidates filter by each user's IANA zone.
+  const localStart = new Date(start.getTime() - 86400000);
+  const localEnd = new Date(end.getTime() + 86400000);
+  const automatic = [
+    ...buildAutomaticCalendarEvents(
+      { birthdays: birthdayRows.rows, relationshipDates: milestoneRows.rows, children: childrenRows.rows },
+      localStart, localEnd, "calendar"
+    ),
+    ...buildVehicleEvents(vehicleRows.rows, localStart, localEnd),
+  ];
   return {
     events: expandCalendarEvents([...events, ...automatic], start, end),
     automaticEvents: automatic,
@@ -116,6 +124,18 @@ export async function persistNotificationCandidates(query: Queryable, userId: st
 
 export async function persistNotificationDeliveryCandidates(query: Queryable, userId: string, deliveries: ReturnType<typeof buildNotificationDeliveryCandidates>) {
   if (!deliveries.length) return;
+  // The key denotes the local reminder day. A timezone or quiet-hours edit
+  // can move its instant without creating a second notification for that day.
+  const vehicles = deliveries.filter((item) => item.deliveryKey.startsWith("automatic:auto-vehicle-"));
+  if (vehicles.length) {
+    await query.query(`UPDATE notification_delivery_outbox o
+      SET scheduled_at=d.scheduled_at, next_attempt_at=d.scheduled_at, updated_at=now()
+      FROM unnest($2::text[], $3::timestamptz[]) AS d(delivery_key, scheduled_at)
+      WHERE o.user_id=$1 AND o.delivery_key=d.delivery_key AND o.scheduled_at<>d.scheduled_at
+        AND o.attempts=0 AND o.dead_at IS NULL AND o.delivered_at IS NULL
+        AND (o.lease_until IS NULL OR o.lease_until<now())`,
+    [userId, vehicles.map((job) => job.deliveryKey), vehicles.map((job) => job.scheduledAt)]);
+  }
   await query.query(`INSERT INTO notification_delivery_outbox (user_id, subscription_id, delivery_key, kind, scheduled_at)
     SELECT $1::uuid, s.id, d.delivery_key, d.kind, d.scheduled_at
     FROM jsonb_to_recordset($2::jsonb) AS d(delivery_key text, kind text, scheduled_at timestamptz)

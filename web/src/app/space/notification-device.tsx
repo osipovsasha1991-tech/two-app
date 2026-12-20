@@ -259,35 +259,36 @@ function useDevice(account: string) {
   return {device, operation, feedback, sync, request, dismissed, dismiss, open, setOpen};
 }
 
-const Context = createContext<ReturnType<typeof useDevice> | null>(null);
+const Context = createContext<(ReturnType<typeof useDevice> & { onSettings: () => void }) | null>(null);
 export function useNotificationDevice() {
   const value = useContext(Context);
   if (!value) throw Error("Missing device provider");
   return value;
 }
-export function NotificationDeviceProvider({account,children}:{account:string;children:ReactNode}) {
+export function NotificationDeviceProvider({account,children,onSettings}:{account:string;children:ReactNode;onSettings:()=>void}) {
   const value = useDevice(account);
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return <Context.Provider value={{...value,onSettings}}>{children}</Context.Provider>;
 }
 
-export function NotificationHint({onSettings}:{onSettings:()=>void}) {
-  const {device,operation,feedback,sync,dismissed,dismiss,setOpen} = useNotificationDevice();
+export function NotificationHint({purpose}:{purpose:string}) {
+  const {device,operation,feedback,sync,dismissed,dismiss,setOpen,onSettings} = useNotificationDevice();
+  const mounted = useRef<HTMLElement>(null);
   const [help,setHelp] = useState(false);
   if (!device.supported || dismissed) return null;
   const settings = () => {onSettings();setOpen(true);};
   if (device.permission==="granted") return null;
   const denied=device.permission==="denied";
-  return <aside aria-label="Подсказка об уведомлениях" className="mb-3 rounded-xl border border-[var(--line)] bg-[var(--paper)] text-xs text-[var(--muted)]">
+  return <aside ref={mounted} aria-label="Подсказка об уведомлениях" className="mb-3 rounded-xl border border-[var(--line)] bg-[var(--paper)] text-xs text-[var(--muted)]">
     <div className="flex items-center">
       <button type="button" disabled={operation==="enable"} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left"
         onClick={()=>denied ? setHelp(true) : void sync("enable",()=>{
-          if ((new URLSearchParams(location.search).get("tab") || "home")!=="home") return;
+          if (!mounted.current?.getClientRects().length) return;
           settings();
         })}>
         <svg aria-hidden="true" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
           <path d="M3 3l18 18M6 6a7 7 0 0 0-1 4c0 3-1 5-2 7h14M9 3.8A7 7 0 0 1 19 10c0 1.8.4 3.3 1 4.5M10 21h4"/>
         </svg>
-        <span>На вашем {device.iphone?"iPhone":"устройстве"} {denied?"отключены":"не включены"} уведомления.{" "}
+        <span>{purpose} На вашем {device.iphone?"iPhone":"устройстве"} {denied?"отключены":"не включены"} уведомления.{" "}
           <span className="font-medium text-[var(--forest)] underline underline-offset-2">Включить уведомления</span>
         </span>
       </button>

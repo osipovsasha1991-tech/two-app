@@ -1,5 +1,7 @@
 # TWO staging on Timeweb App Platform
 
+Release changes to staging first. Verify the deployed revision, login, and affected flows on stage.only-two.ru before a separately approved release to main. Keep staging data and service credentials isolated. HTTP Basic authentication is retired.
+
 This runbook configures a separate test application at `https://stage.only-two.ru`. It must not reuse the production PostgreSQL cluster, S3 bucket, SMTP credentials, or cleanup secret.
 
 ## Isolation requirements
@@ -31,7 +33,7 @@ Start: npm run start
 
 No Dockerfile, Docker Compose file, or Procfile exists in the project. Build and start do not run migrations. `next start` listens on port 3000 by default and honors `PORT` if the platform supplies it; use the application port expected by the panel and do not expose a database or S3 port. Timeweb's Next.js and backend deployment instructions describe SSR mode, startup settings, and the platform proxy: [Next.js deployment](https://timeweb.cloud/docs/apps/deploying-frontend-apps/nextjs), [backend apps](https://timeweb.cloud/docs/apps/deploying-backend-applications).
 
-Set the App Platform health-check path to `/api/health`. It returns only an empty `204`, is `no-store`/`noindex`, and exposes no environment, database, or user information. This exact GET/HEAD path is the only public exception to staging Basic Auth; App Platform requires a 2xx response: [health-check path](https://timeweb.cloud/docs/apps/healthcheck-path).
+Set the App Platform health-check path to `/api/health`. It returns only an empty `204`, is `no-store`/`noindex`, and exposes no environment, database, or user information. The staging website is public. Account sessions and internal bearer checks remain required where applicable. App Platform requires a 2xx response: [health-check path](https://timeweb.cloud/docs/apps/healthcheck-path).
 
 ## Staging environment variables
 
@@ -61,7 +63,6 @@ Add only these runtime variables as local settings on the staging app. Enter sec
 | `STAGING_SMTP_HOST`, `STAGING_SMTP_PORT`, `STAGING_SMTP_USER`, `STAGING_SMTP_PASSWORD` | Dedicated SMTP sandbox credentials only |
 | `STAGING_SMTP_SANDBOX` | `1`, only after provider sandbox is verified |
 | `STAGING_SMTP_ALLOWED_RECIPIENTS` | Nonempty JSON list of unique, normalized test addresses only |
-| `STAGING_ACCESS_USER`, `STAGING_ACCESS_PASSWORD` | Required Basic Auth gate; password minimum 24 UTF-8 bytes |
 | `STORAGE_CLEANUP_SECRET` | New random staging-only value of at least 32 bytes; required by app startup |
 | `PORT` | Leave to the platform if it supplies one; otherwise use the port configured for the app (Next.js default: `3000`) |
 
@@ -144,7 +145,7 @@ Do not enable public ACL or public website hosting. Add lifecycle expiry only fo
 3. If DNS is managed in Timeweb, use its domain panel to attach the subdomain. For an external DNS provider, add the **A record target shown for this staging app by the Timeweb panel**; do not copy an IP from production or guess one. Remove only conflicting records for the `stage` label, leaving apex and `www` records untouched. Timeweb's domain guide says the panel provides the A-record target for an external domain: [custom domains](https://timeweb.cloud/docs/apps/domain).
 4. Wait for DNS to resolve to the staging app. Timeweb says it issues and renews a Let's Encrypt certificate automatically after domain binding. Confirm the certificate is active and both HTTP-to-HTTPS behavior and `https://stage.only-two.ru` work before inviting testers.
 
-Do not add `https://only-two.ru` or `https://www.only-two.ru` as staging origins, SMTP links, CORS origins, or redirect targets. With `NODE_ENV=production`, `getTrustedOrigins()` accepts only `APP_URL`, except the fixed apex/www pair when the configured origin is one of those production domains. The staging origin therefore trusts only itself. Session cookies are `HttpOnly`, `SameSite=Lax`, `Secure` in production, and have no cross-subdomain `Domain` attribute. Every staging request, including APIs and static resources, is also behind the staging Basic Auth gate; all responses are no-store and noindex. This gate does not replace account sessions, CSRF, or RLS.
+Do not add `https://only-two.ru` or `https://www.only-two.ru` as staging origins, SMTP links, CORS origins, or redirect targets. With `NODE_ENV=production`, `getTrustedOrigins()` accepts only `APP_URL`, except the fixed apex/www pair when the configured origin is one of those production domains. The staging origin therefore trusts only itself. Session cookies are `HttpOnly`, `SameSite=Lax`, `Secure` in production, and have no cross-subdomain `Domain` attribute. Staging responses use no-store and noindex. This gate does not replace account sessions, CSRF, or RLS.
 
 ## PostgreSQL: three separate purposes
 
@@ -323,7 +324,7 @@ npm run db:staging:rls
 
 If the read-only state is not empty, do not run this block. It refuses to overwrite a non-empty unmarked schema. The command operates only on the fixed `two_stage` target and reports a fixed diagnostic if Timeweb denies a required privilege.
 
-Before enabling cleanup scheduling, confirm `object_storage_deletions` exists on `two_stage`, private staging S3 settings work, and the staging-only `STORAGE_CLEANUP_SECRET` is present. Schedule only `POST https://stage.only-two.ru/api/internal/storage-cleanup` with an empty body and `Authorization: Bearer <staging secret>`. The staging proxy permits this exact path/method only when the bearer matches; all other routes still require Basic Auth. Do not put the bearer in a URL, command-line argument, ordinary log, or production scheduler entry. Do not copy a production scheduler entry.
+Before enabling cleanup scheduling, confirm `object_storage_deletions` exists on `two_stage`, private staging S3 settings work, and the staging-only `STORAGE_CLEANUP_SECRET` is present. Schedule only `POST https://stage.only-two.ru/api/internal/storage-cleanup` with an empty body and `Authorization: Bearer <staging secret>`. The cleanup handler checks the bearer independently of the staging proxy. Do not put the bearer in a URL, command-line argument, ordinary log, or production scheduler entry. Do not copy a production scheduler entry.
 
 ## Staging validation checklist
 

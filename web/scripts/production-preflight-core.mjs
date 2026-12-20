@@ -12,14 +12,14 @@ export const FINAL_MIGRATION_TABLES = [
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 export const FINAL_RLS_TABLES = [
   "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_trips",
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 
 const REQUIRED_COLUMNS = {
@@ -39,6 +39,10 @@ const REQUIRED_COLUMNS = {
 };
 
 export const FINAL_MIGRATION_COLUMNS = {
+  couple_children: ["reminder_days"],
+  close_birthdays: ["id", "reminder_days"],
+  vehicle_files: ["id","vehicle_id","request_id","kind","file_name","byte_size","created_at","object_key"],
+  vehicles: ["nickname","osago_days","kasko_days","service_days","id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
   calendar_event_exceptions: ["override"],
   couples: ["cover_photo_id"],
   couple_entries: ["shopping_list_id", "task_list_id", "trip_id"],
@@ -88,6 +92,18 @@ const SQL = {
     JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
     WHERE n.nspname='public' AND c.relname='couple_photos'
       AND t.tgname='two_sync_photo_album_from_legacy' AND NOT t.tgisinternal`,
+  vehicleGuards: `SELECT
+      EXISTS (SELECT FROM pg_policies WHERE schemaname='public' AND tablename='vehicles'
+        AND policyname='two_vehicles_access' AND cmd='ALL' AND permissive='PERMISSIVE')
+      AND EXISTS (SELECT FROM pg_policies WHERE schemaname='public' AND tablename='vehicles'
+        AND policyname='two_vehicles_creator' AND cmd='INSERT' AND permissive='RESTRICTIVE')
+      AND EXISTS (SELECT FROM pg_policies WHERE schemaname='public' AND tablename='user_notifications'
+        AND policyname='two_vehicle_inbox_source' AND cmd='SELECT' AND permissive='RESTRICTIVE')
+      AND EXISTS (SELECT FROM pg_policies WHERE schemaname='public' AND tablename='notification_delivery_outbox'
+        AND policyname='two_vehicle_delivery_protocol' AND cmd='ALL' AND permissive='RESTRICTIVE')
+      AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.vehicles')
+        AND tgname='two_vehicle_identity' AND tgenabled IN ('O','A')
+        AND tgfoid=to_regprocedure('public.two_vehicle_identity_guard()')) AS guarded`,
   memberFunction: "SELECT to_regprocedure('public.enforce_couple_member_limit()') IS NOT NULL AS exists",
   ledgerExists: "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS exists",
   ledger: "SELECT version FROM public.schema_migrations ORDER BY version",
@@ -241,6 +257,16 @@ export async function inspectProductionDatabaseReadOnly(client, availableFiles) 
     const queue = planProductionMigrationQueue((versionsResult.rows ?? []).map((row) => row.version), availableFiles);
 
     const ownershipMissing = REQUIRED_OWNER_TABLES.filter((table) => !relationMap.get(table)?.can_alter);
+    if (queue.pending.includes("2026121902_vehicle_files_and_reminders.sql")) {
+      for (const table of ["vehicles","close_birthdays","couple_children","object_storage_deletions"]) {
+        if (relationMap.has(table) && !relationMap.get(table).can_alter) ownershipMissing.push(table);
+      }
+    }
+    if (queue.pending.includes("2026121901_vehicles.sql")) {
+      for (const table of ["user_notifications", "notification_delivery_outbox"]) {
+        if (relationMap.has(table) && !relationMap.get(table).can_alter) ownershipMissing.push(table);
+      }
+    }
     const referenceResult = await query("migration_reference_privileges", SQL.references, [REQUIRED_REFERENCE_TABLES]);
     const referenceMap = new Map((referenceResult.rows ?? []).map((row) => [row.table_name, row.can_reference]));
     const referencePrivilegesMissing = REQUIRED_REFERENCE_TABLES.filter((table) => referenceMap.get(table) !== true);
@@ -252,6 +278,11 @@ export async function inspectProductionDatabaseReadOnly(client, availableFiles) 
       const relation = relationMap.get(table);
       return relation && (!relation.rls_enabled || !relation.rls_forced);
     });
+
+    if (queue.registered.includes("2026121901_vehicles.sql")) {
+      const guards = await query("vehicle_access_guards", SQL.vehicleGuards);
+      if (guards.rows?.[0]?.guarded !== true) finalRlsMissing.push("vehicle_access_guards");
+    }
 
     const usersRelation = relationMap.get("users");
     const userVisibilityResult = usersRelation ? await query("data_scan_permissions", SQL.userVisibility) : { rows: [] };
@@ -385,7 +416,7 @@ export function renderProductionPreflight(result) {
   add("RLS/FORCE RLS", result.rlsMissing.length === 0, `tables with missing RLS protection=${result.rlsMissing.length}`);
   add("Migration ledger/order", result.ledgerExists && result.queue.consistent,
     `registered=${result.queue.registered.length}; unknown=${result.queue.unknown.length}; gaps=${result.queue.appliedAfterGap.length}; baseline 0911=${result.queue.baselinePresent}`);
-  lines.push(`Post-migration schema check: ${result.queue.pending.length ? `not final yet; pending=${result.queue.pending.length}` : result.postMigrationComplete ? "PASS; migration queue and expected additive objects are present" : `FAIL; missing tables=${result.finalSchemaMissingTables.length}; columns=${result.finalSchemaMissingColumns.length}; forced-RLS tables=${result.finalRlsMissing.length}`}`);
+  lines.push(`Post-migration schema check: ${result.queue.pending.length ? `not final yet; pending=${result.queue.pending.length}` : result.postMigrationComplete ? "PASS; migration queue and expected additive objects are present" : `FAIL; missing tables=${result.finalSchemaMissingTables.length}; columns=${result.finalSchemaMissingColumns.length}; RLS/guard checks=${result.finalRlsMissing.length}`}`);
   add("Legacy data checks", result.dataScanComplete && Object.values(result.dataConflicts).every((count) => count === 0),
     result.dataScanComplete ? `conflicting rows=${Object.values(result.dataConflicts).reduce((sum, n) => sum + n, 0)}` : "full data scan could not be completed; do not migrate");
   if (result.migrationNeedsLegacyChecks && result.existingPhotoCount > 0) {

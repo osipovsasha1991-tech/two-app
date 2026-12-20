@@ -1,10 +1,12 @@
 "use client";
+import { NotificationHint } from "./notification-device";
+import { PartnerReminderButton } from "./partner-reminder-button";
 import {ShareButton} from "./smart-cards";
 import { russianCalendarDay } from "@/lib/ru-production-calendar.mjs";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import AppDialog from "@/components/app-dialog";
-import { CALENDAR_MAX_YEAR, CALENDAR_MIN_YEAR, calendarCategoryLabel, calendarTimeZoneOptions, expandCalendarEvents, getCalendarEventDayRange, getCalendarFieldsAtInstant, getCalendarGridDays, selectCalendarMonth, selectCalendarYear, shiftCalendarMonth, zonedLocalDateTimeToIso } from "@/lib/calendar-core.mjs";
+import { CALENDAR_MAX_YEAR, CALENDAR_MIN_YEAR, calendarCategoryLabel, expandCalendarEvents, getCalendarEventDayRange, getCalendarFieldsAtInstant, getCalendarGridDays, selectCalendarMonth, selectCalendarYear, shiftCalendarMonth, zonedLocalDateTimeToIso } from "@/lib/calendar-core.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT } from "@/lib/calendar-refresh.mjs";
 
 type CalendarEvent = {
@@ -29,8 +31,10 @@ type CalendarEvent = {
   seriesOccurrenceStart?: string;
   hasOccurrenceOverride?: boolean;
   canEdit: boolean;
+  canRemind?: boolean;
   visibility: "private" | "partner";
   automatic?: boolean;
+  vehicleId?: string;
   linkedEntryId?: string | null;
   linkedEntryTitle?: string | null;
   tripId?: string | null;
@@ -52,7 +56,9 @@ const focusDate = (value?: string | null) => {
 const monthTitle = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
 const weekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-export default function CalendarView({ hasCouple, focusEventId, focusEventDate, onFocused, openCreateEvent = false, onCreateEventHandled }: { hasCouple: boolean; focusEventId?: string | null; focusEventDate?: string | null; onFocused?: () => void; openCreateEvent?: boolean; onCreateEventHandled?: () => void }) {
+export default function CalendarView({ accountKey,hasCouple, focusEventId, focusEventDate, onFocused, openCreateEvent = false, onCreateEventHandled }: { accountKey:string;hasCouple: boolean; focusEventId?: string | null; focusEventDate?: string | null; onFocused?: () => void; openCreateEvent?: boolean; onCreateEventHandled?: () => void }) {
+  const [savedReminder, setSavedReminder] = useState(false);
+  const [choosingPeriod, setChoosingPeriod] = useState(false);
   const [month, setMonth] = useState(() => {
     const focus = focusDate(focusEventDate);
     if (focus) return new Date(focus.getFullYear(), focus.getMonth(), 1);
@@ -90,7 +96,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
   const [until, setUntil] = useState("");
   const [reminder, setReminder] = useState(1440);
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
-  const [nowTimestamp] = useState(() => Date.now());
+  const [nowTimestamp,setNowTimestamp] = useState(() => Date.now());
   useEffect(() => {
     function rememberDay() {
       const url = new URL(window.location.href);
@@ -98,6 +104,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
       url.searchParams.delete("createEvent");
       if (!focusEventId) {
         url.searchParams.delete("event");
+        url.searchParams.delete("instance");
         url.searchParams.set("eventDate", selectedDay);
       }
       history.replaceState(history.state, "", url);
@@ -118,7 +125,9 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
     return () => cancelAnimationFrame(frame);
   }, [focusEventDate]);
 
+  const latestLoad=useRef(0);
   const load = useCallback(async () => {
+    const revision=++latestLoad.current;
     setLoading(true);
     setMessage("");
     const from = new Date(month.getFullYear(), month.getMonth() - 1, 1);
@@ -126,11 +135,13 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
     try {
       const response = await fetch(`/api/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`, { cache: "no-store" });
       const result = await response.json();
+      if (revision!==latestLoad.current) return;
       if (!response.ok) throw new Error(result.error || "Не удалось загрузить календарь.");
       setEvents(expandCalendarEvents(result.events as CalendarEvent[], from, to));
+      setNowTimestamp(Date.now());
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Не удалось загрузить календарь.");
-    } finally { setLoading(false); }
+      if (revision===latestLoad.current) setMessage(error instanceof Error ? error.message : "Не удалось загрузить календарь.");
+    } finally { if(revision===latestLoad.current) setLoading(false); }
   }, [month]);
 
   // The effect starts an async refresh; state changes occur after the fetch resolves.
@@ -143,17 +154,21 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
     };
     const timer = window.setInterval(refreshVisibleCalendar, 60000);
     window.addEventListener("focus", refreshVisibleCalendar);
+    document.addEventListener("visibilitychange",refreshVisibleCalendar);
     window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refreshVisibleCalendar);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", refreshVisibleCalendar);
+      document.removeEventListener("visibilitychange",refreshVisibleCalendar);
       window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refreshVisibleCalendar);
     };
   }, [load]);
 
   useEffect(() => {
     if (!focusEventId || !events.length) return;
-    const target = events.find((event) => event.id === focusEventId && event.occurrenceStart === focusEventDate)
+    const original = new URLSearchParams(window.location.search).get("instance");
+    const target = events.find((event) => event.id === focusEventId && event.occurrenceStart === focusEventDate &&
+      (!original || original===(event.seriesOccurrenceStart??event.occurrenceStart)))
       ?? events.find((event) => event.id === focusEventId && (!focusEventDate ||
         !focusEventDate.includes("T") || event.recurrence.frequency === "none"));
     if (!target) return;
@@ -193,7 +208,9 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
 
   const selectedEvents = byDay.get(selectedDay) ?? [];
   const selectedInfo = russianCalendarDay(selectedDay);
-  const upcoming = events.filter((event) => new Date(event.occurrenceStart).getTime() >= nowTimestamp).slice(0, 5);
+  const upcoming = events.filter((event) => event.allDay
+    ? event.occurrenceStart.slice(0,10)>=dateKey(new Date(nowTimestamp))
+    : new Date(event.occurrenceStart).getTime() >= nowTimestamp).slice(0, 5);
 
   function moveMonth(step: number) {
     const next = shiftCalendarMonth(month, step, selectedDay);
@@ -259,6 +276,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось сохранить событие.");
       setShowForm(false);
+      setSavedReminder(true);
       resetForm();
       onCreateEventHandled?.();
       await load();
@@ -323,10 +341,15 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
     <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <button type="button" aria-label="Предыдущий месяц" disabled={month.getFullYear() === CALENDAR_MIN_YEAR && month.getMonth() === 0} onClick={() => moveMonth(-1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl disabled:cursor-not-allowed disabled:opacity-40">‹</button>
-        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="mt-1 font-serif text-2xl capitalize">{monthTitle.format(month)}</h2></div>
+        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="font-serif text-lg sm:text-2xl">
+          <button type="button" className="min-h-11 first-letter:uppercase" aria-expanded={choosingPeriod}
+            aria-controls="calendar-period" onClick={() => setChoosingPeriod(value => !value)}>
+            {monthTitle.format(month).replace(/\s*г\.$/u, "")} <span aria-hidden="true">{choosingPeriod ? "⌃" : "⌄"}</span>
+          </button>
+        </h2></div>
         <button type="button" aria-label="Следующий месяц" disabled={month.getFullYear() === CALENDAR_MAX_YEAR && month.getMonth() === 11} onClick={() => moveMonth(1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl disabled:cursor-not-allowed disabled:opacity-40">›</button>
       </div>
-      <div className="calendar-period-selectors relative z-10 mt-3 flex items-center justify-center gap-2">
+      <div id="calendar-period" hidden={!choosingPeriod} className={`calendar-period-selectors relative z-10 mt-3 flex-wrap items-center justify-center gap-2 ${choosingPeriod ? "flex" : "hidden"}`}>
         <label className="relative z-10">
           <span className="sr-only">Месяц</span>
           <select id="calendar-month" aria-label="Месяц" value={month.getMonth()} onChange={(event) => changeMonth(Number(event.target.value))} className="calendar-period-select min-w-32 appearance-none rounded-lg border border-[var(--line)] bg-[var(--paper)] py-2 pl-3 pr-8 text-sm">
@@ -351,11 +374,13 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
           const outOfRange = day.getFullYear() < CALENDAR_MIN_YEAR || day.getFullYear() > CALENDAR_MAX_YEAR;
           const info = russianCalendarDay(key);
           const rest = info && info.kind !== "working";
-          return <button key={key} type="button" disabled={outOfRange} data-day-kind={info?.kind} title={info?.label}
+          const adjacent = day.getMonth() !== month.getMonth();
+          return <button key={key} type="button" disabled={outOfRange} data-adjacent={adjacent || undefined} data-day-kind={info?.kind} title={info?.label}
             data-button-variant={selected ? "primary" : "secondary"} onClick={() => selectDay(day)}
             aria-label={`${day.toLocaleDateString("ru-RU")}, событий: ${dayEvents.length}${info ? ", "+info.label : ""}`}
-            aria-pressed={selected} className={`flex min-h-12 flex-col items-center rounded-xl px-1 py-1 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-14 ${day.getMonth() !== month.getMonth() ? "text-[var(--stone)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
+            aria-pressed={selected} className={`flex min-h-12 flex-col items-center rounded-xl px-1 py-1 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-14 ${adjacent && !selected ? "bg-[var(--ivory)] text-[var(--muted)]" : "text-[var(--ink)]"} ${selected ? "bg-[var(--forest)] text-white" : today ? "border border-[var(--gold)]" : "hover:bg-[var(--ivory)]"}`}>
             <span className={rest && !selected ? "font-medium text-[var(--color-error)]" : undefined}>{day.getDate()}</span>
+            {adjacent && day.getDate() === 1 && <span aria-hidden="true" className="text-[11px] leading-3">{day.toLocaleDateString("ru-RU", { month: "short" }).slice(0, 3)}.</span>}
             <span className="mt-1 flex min-h-1 gap-0.5">{dayEvents.slice(0, 3).map((item) => <i key={item.occurrenceId} className={`size-1 rounded-full ${selected ? "bg-white" : "bg-[var(--gold)]"}`} />)}</span>
             {info && <span aria-hidden="true" className={`mt-1 h-0.5 w-3 rounded-full border-t-2 ${info.kind==="transfer" ? "border-dashed" : ""} ${selected ? "border-white" : rest ? "border-[var(--color-error)]" : "border-[var(--forest)]"}`} />}
           </button>;
@@ -363,6 +388,7 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
       </div>
       <button data-button-variant="primary" type="button" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }} className="mt-5 w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">Добавить событие</button>
       {message && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{message}</p>}
+      {savedReminder && <NotificationHint purpose="Чтобы получить напоминание о событии в выбранное время, разрешите уведомления." />}
       {loading && <p className="mt-3 text-center text-sm text-[var(--muted)]">Обновляем календарь…</p>}
     </div>
 
@@ -373,28 +399,42 @@ export default function CalendarView({ hasCouple, focusEventId, focusEventDate, 
         className={`mt-2 text-sm font-medium ${selectedInfo.kind==="working" ? "text-[var(--forest)]" : "text-[var(--color-error)]"}`}>
         {selectedInfo.label}
       </p>}
-      <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId} key={event.occurrenceId} className="calendar-event-card rounded-xl bg-[var(--ivory)] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] uppercase tracking-widest text-[var(--gold)]">{event.scope === "couple" ? "Вместе" : "Личное"} · {calendarCategoryLabel(event.category)}</p><h3 className="mt-1 font-medium">{event.title}</h3>{!event.automatic&&event.visibility==="partner"&&<ShareButton id={event.id} type="event" anchor={event.recurrence.frequency==="none"?undefined:event.seriesOccurrenceStart??event.occurrenceStart}/>}{event.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{event.description}</p>}{event.location && <p className="mt-2 text-xs text-[var(--muted)]">{event.location}</p>}{event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="mt-2 block break-all text-xs text-[var(--forest)] underline">Открыть ссылку</a>}<p className="mt-2 text-xs text-[var(--muted)]">{event.allDay ? "Весь день" : new Date(event.occurrenceStart).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}{event.occurrenceEnd && !event.allDay ? ` — ${new Date(event.occurrenceEnd).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}` : ""}</p>{event.tripId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: event.tripId } }))} className="mt-3 min-h-11 text-sm text-[var(--forest)] underline">Открыть путешествие</button>}{event.linkedEntryId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: event.linkedEntryId } }))} className="mt-3 text-sm text-[var(--forest)] underline">К записи: {event.linkedEntryTitle || "открыть коллекцию"}</button>}{event.linkedPhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: event.linkedPhotoId } }))} className="mt-3 block text-sm text-[var(--forest)] underline">Фото события · {event.linkedPhotoCount || 1}</button>}</div>{event.canEdit && <div className="flex shrink-0 gap-1">{!event.tripId && <button type="button" disabled={busy} onClick={() => editEvent(event)} aria-label="Изменить событие" className="rounded-full px-3 py-2 text-sm text-[var(--forest)] hover:bg-white">Изменить</button>}{!event.tripId && <button type="button" disabled={busy} onClick={() => askDelete(event)} aria-label="Удалить событие" className="rounded-full px-3 py-2 text-lg leading-none text-[var(--color-error)] hover:bg-white">×</button>}</div>}</div></article>)}{!selectedEvents.length && <p className="py-3 text-sm text-[var(--muted)]">На эту дату событий нет.</p>}</div>
+      <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId} key={event.occurrenceId} className="calendar-event-card rounded-xl bg-[var(--ivory)] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] uppercase tracking-widest text-[var(--gold)]">{event.scope === "couple" ? "Вместе" : "Личное"} · {calendarCategoryLabel(event.category)}</p><h3 className="mt-1 font-medium">{event.title}</h3>{!event.automatic&&event.visibility==="partner"&&<ShareButton id={event.id} type="event" anchor={event.recurrence.frequency==="none"?undefined:event.seriesOccurrenceStart??event.occurrenceStart}/>}{event.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{event.description}</p>}{event.location && <p className="mt-2 text-xs text-[var(--muted)]">{event.location}</p>}{event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="mt-2 block break-all text-xs text-[var(--forest)] underline">Открыть ссылку</a>}<p className="mt-2 text-xs text-[var(--muted)]">{event.allDay ? "Весь день" : new Date(event.occurrenceStart).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}{event.occurrenceEnd && !event.allDay ? ` — ${new Date(event.occurrenceEnd).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}` : ""}</p>{event.tripId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: event.tripId } }))} className="mt-3 min-h-11 text-sm text-[var(--forest)] underline">Открыть путешествие</button>}{event.linkedEntryId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: event.linkedEntryId } }))} className="mt-3 text-sm text-[var(--forest)] underline">К записи: {event.linkedEntryTitle || "открыть коллекцию"}</button>}{event.linkedPhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: event.linkedPhotoId } }))} className="mt-3 block text-sm text-[var(--forest)] underline">Фото события · {event.linkedPhotoCount || 1}</button>}</div>{event.canEdit && <div className="flex shrink-0 gap-1">{!event.tripId && <button type="button" disabled={busy} onClick={() => editEvent(event)} aria-label="Изменить событие" className="rounded-full px-3 py-2 text-sm text-[var(--forest)] hover:bg-white">Изменить</button>}{!event.tripId && <button type="button" disabled={busy} onClick={() => askDelete(event)} aria-label="Удалить событие" className="rounded-full px-3 py-2 text-lg leading-none text-[var(--color-error)] hover:bg-white">×</button>}</div>}</div>
+        {event.automatic && event.category === "vehicle" && (
+          <button type="button" className="mt-1 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4"
+            onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "profile", vehicleId: event.vehicleId } }))}>
+            Открыть автомобиль
+          </button>
+        )}
+        {event.canRemind && <PartnerReminderButton key={accountKey+event.occurrenceId+event.occurrenceStart}
+          eventId={event.id} occurrenceId={event.seriesOccurrenceStart && event.seriesOccurrenceStart!==event.occurrenceStart
+            ? event.seriesOccurrenceStart+"@"+event.occurrenceStart : event.occurrenceStart}/>}
+      </article>)}{!selectedEvents.length && <p className="py-3 text-sm text-[var(--muted)]">На эту дату событий нет.</p>}</div>
     </div>
 
-    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--gold)]">СКОРО</p><h2 className="mt-2 font-serif text-2xl">Ближайшие события</h2><ul className="mt-4 grid gap-3">{upcoming.map((event) => <li key={event.occurrenceId}><button type="button" onClick={() => { const [year, monthIndex, day] = eventDateKey(event, event.occurrenceStart).split("-").map(Number); selectDay(new Date(year, monthIndex - 1, day)); }} className="flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{event.title}</span><span className="text-xs text-[var(--muted)]">{new Date(event.occurrenceStart).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: event.allDay ? "UTC" : event.timeZone || "UTC" })}</span></span><span className="text-[var(--gold)]">↗</span></button></li>)}</ul>{!upcoming.length && <p className="mt-3 text-sm text-[var(--muted)]">Добавьте первую важную дату.</p>}</div>
+    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--gold)]">СКОРО</p><h2 className="mt-2 font-serif text-2xl">Ближайшие события</h2><ul className="mt-4 grid gap-3">{upcoming.map((event) => <li key={event.occurrenceId}><button type="button" onClick={() => { const [year, monthIndex, day] = eventDateKey(event, event.occurrenceStart).split("-").map(Number); selectDay(new Date(year, monthIndex - 1, day)); }} className="block w-full min-w-0 rounded-xl bg-[var(--ivory)] p-3 text-left"><span className="block min-w-0"><span className="block truncate text-sm font-medium">{event.title}</span><span className="text-xs text-[var(--muted)]">{new Date(event.occurrenceStart).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: event.allDay ? "UTC" : event.timeZone || "UTC" })}</span></span></button></li>)}</ul>{!upcoming.length && <p className="mt-3 text-sm text-[var(--muted)]">Добавьте первую важную дату.</p>}</div>
 
     {(showForm || openCreateEvent) && <AppDialog title={editingId ? "Изменить событие" : "Новое событие"} description="Событие сохранится в вашем личном или общем календаре." onClose={() => { setShowForm(false); resetForm(); onCreateEventHandled?.(); }} closeDisabled={busy} stickyHeader showCloseButton closeButtonLabel="Закрыть окно события">
       <form onSubmit={createEvent} className="grid gap-3">
         <label className="grid gap-1 text-sm">Название<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
-        <label className="grid gap-1 text-sm">Описание<textarea maxLength={5000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="grid min-w-0 gap-1 text-sm">Дата начала<input type="date" required value={eventDate} onChange={(event) => setEventDate(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid min-w-0 gap-1 text-sm">Время начала<input type="time" disabled={allDay} value={eventTime} onChange={(event) => setEventTime(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div>
-        {!allDay && <label className="grid gap-1 text-sm">Часовой пояс события<select aria-label="Часовой пояс события" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3">{calendarTimeZoneOptions(timeZone, new Date(`${eventDate}T12:00:00.000Z`)).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><span className="text-xs text-[var(--muted)]">Время события сохранится по выбранному городу, в том числе при сезонном переводе часов.</span></label>}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allDay} onChange={(event) => setAllDay(event.target.checked)} />Весь день</label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="grid min-w-0 gap-1 text-sm">Дата окончания<input type="date" min={eventDate} value={eventEndDate} onChange={(event) => setEventEndDate(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid min-w-0 gap-1 text-sm">Время окончания<input type="time" disabled={allDay || !eventEndDate} value={eventEndTime} onChange={(event) => setEventEndTime(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div>
         <label className="grid gap-1 text-sm">Календарь<select value={scope} disabled={Boolean(editingId)} onChange={(event) => setScope(event.target.value as "personal" | "couple")} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 disabled:opacity-70"><option value="personal">Только для меня</option>{hasCouple && <option value="couple">Общее событие</option>}</select></label>
         {scope === "personal" && hasCouple && editScope !== "one" && <label className="grid gap-1 text-sm">Видимость личного события<select value={visibility} onChange={(event) => setVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value="private">Только для меня</option><option value="partner">Показать партнёру</option></select></label>}
-        <label className="grid gap-1 text-sm">Категория<select value={category} onChange={(event) => setCategory(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3">{[["relationship", "Отношения"], ["date", "Свидание"], ["birthday", "День рождения"], ["holiday", "Праздник"], ["trip", "Путешествие"], ["family", "Семья"], ["task", "Дела"], ["shopping", "Покупки"], ["other", "Другое"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label className="grid gap-1 text-sm">Место<input maxLength={240} value={location} onChange={(event) => setLocation(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
-        <label className="grid gap-1 text-sm">Внешняя ссылка<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
-        {editScope !== "one" && <><div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Повторение<select value={frequency} onChange={(event) => setFrequency(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3">{[["none", "Нет"], ["daily", "Ежедневно"], ["weekly", "Еженедельно"], ["monthly", "Ежемесячно"], ["yearly", "Ежегодно"], ["custom", "Интервал"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{frequency !== "none" && <label className="grid gap-1 text-sm">Интервал<input type="number" min={1} max={365} value={interval} onChange={(event) => setInterval(Number(event.target.value))} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label>}</div>
-        {frequency !== "none" && <label className="grid gap-1 text-sm">Повторять до (необязательно)<input type="date" value={until} onChange={(event) => setUntil(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>}</>}
         <label className="grid gap-1 text-sm">Напоминание<select value={reminder} onChange={(event) => setReminder(Number(event.target.value))} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3"><option value={0}>В день события</option><option value={60}>За час</option><option value={1440}>За день</option><option value={4320}>За три дня</option><option value={10080}>За неделю</option><option value={43200}>За месяц</option><option value={-1}>Свой интервал</option></select></label>
         {reminder === -1 && <label className="grid gap-1 text-sm">За сколько минут<input type="number" min={5} max={525600} step={5} required value={customReminder} onChange={(event) => setCustomReminder(Number(event.target.value))} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /><span className="text-xs text-[var(--muted)]">От 5 минут до года до события.</span></label>}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="grid min-w-0 gap-1 text-sm">Дата окончания<input type="date" min={eventDate} value={eventEndDate} onChange={(event) => setEventEndDate(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label><label className="grid min-w-0 gap-1 text-sm">Время окончания<input type="time" disabled={allDay || !eventEndDate} value={eventEndTime} onChange={(event) => setEventEndTime(event.target.value)} className="min-w-0 w-full rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label></div>
+        <label className="grid gap-1 text-sm">Категория<select value={category} onChange={(event) => setCategory(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3">{[["relationship", "Отношения"], ["date", "Свидание"], ["birthday", "День рождения"], ["holiday", "Праздник"], ["trip", "Путешествие"], ["family", "Семья"], ["task", "Дела"], ["shopping", "Покупки"], ["other", "Другое"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        {editScope !== "one" && <><div className="grid grid-cols-2 gap-3"><label className="grid gap-1 text-sm">Повторение<select value={frequency} onChange={(event) => setFrequency(event.target.value)} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3">{[["none", "Нет"], ["daily", "Ежедневно"], ["weekly", "Еженедельно"], ["monthly", "Ежемесячно"], ["yearly", "Ежегодно"], ["custom", "Интервал"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{frequency !== "none" && <label className="grid gap-1 text-sm">Интервал<input type="number" min={1} max={365} value={interval} onChange={(event) => setInterval(Number(event.target.value))} className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-2 py-3" /></label>}</div>
+        {frequency !== "none" && <label className="grid gap-1 text-sm">Повторять до (необязательно)<input type="date" value={until} onChange={(event) => setUntil(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>}</>}
+        <details key={editingId ?? "new"} open={Boolean(editingId && (description || location || url))} className="rounded-xl border border-[var(--line)] px-3">
+          <summary className="cursor-pointer py-3 text-sm font-medium">Описание, место и ссылка</summary>
+          <div className="grid gap-3 pb-3">
+        <label className="grid gap-1 text-sm">Описание<textarea maxLength={5000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <label className="grid gap-1 text-sm">Место<input maxLength={240} value={location} onChange={(event) => setLocation(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+        <label className="grid gap-1 text-sm">Внешняя ссылка<input type="url" maxLength={2048} value={url} onChange={(event) => setUrl(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
+          </div>
+        </details>
         {editingId && events.find((item) => item.id === editingId)?.recurrence.frequency !== "none" && <label className="grid gap-1 text-sm">Изменить<select value={editScope} onChange={(event) => {
           const value = event.target.value as "one" | "series" | "future";
           setEditScope(value);

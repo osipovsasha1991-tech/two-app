@@ -4,7 +4,8 @@
     "26ead0fbeee199f85836968c3de89c8e8f25987c": 16,
     "09b72dd7a4daa565d2795f1097b61a46d41d928f": 30,
     "codex/two-ios-backend (local)": 31,
-    "5.2C": 32
+    "5.2C": 32,
+    "925e6992d3e339284a5656ff066d8ab3f6168296": 41
   },
   "sha256": {
     "2026120701_invites_rate_limits.sql": "af4e7527dc8ea555c4c7c1dcf6d778f4a328092f3e25044c55bb6e228e76ec89",
@@ -38,6 +39,15 @@
     "2026121303_rich_messaging.sql": "3f654f17dad25131da8d99e14b66c7b73d5ef5b5cd624ac0ac7a6e199e5d5476",
     "2026121401_messenger_push.sql": "10b0e275f3be9a954867ed753837babe63388507af2f488dec9276cdc902cd51",
     "2026121501_finance_member_scope.sql": "7031a9c4d809320076a9c7aa0a902ee99ff49d3e79f27c078b9a2925147a821c",
-    "2026121502_serialize_member_limit.sql": "04f9a38becd00bc6a52050a0655b79714d0687309ea241445526a089fd8d06c9"
+    "2026121502_serialize_member_limit.sql": "04f9a38becd00bc6a52050a0655b79714d0687309ea241445526a089fd8d06c9",
+    "2026121701_calendar_partner_reminders.sql": "552611be497de70a05f496df73c333278d0ad2dc6e225ec43082630cb29b55ae",
+    "2026121801_calendar_rollback_safety.sql": "594ca0d12f28d6aaeabbd7e795546c248333a941a02670b35c8b483122bab02f",
+    "2026121901_vehicles.sql": "8bf8b5e7ed43628bd67c909fab39b41c796db02b49254ce5070440cb61272717",
+    "2026121902_vehicle_files_and_reminders.sql": "2f83db1425194c7e8a67d340f8428f7a0d665cfe8f3c77c4a9196eb1c83ced7a",
+    "2026121903_shared_space_name.sql": "68063fa670ce831af17fc8b39a30e52ec270a5ac9c7897ebeb5d563c3069153a",
+    "2026122001_account_deletion_requests.sql": "342e60e1a6a2d852ac088a7326ee634465104ac5af1a521ea7f54dbc8b11dc3c",
+    "2026122002_vehicle_file_authorship.sql": "faaee52948f54ebd959c67eaa2a7470101401b21dd48c7bf183af0c8bcf89e0a",
+    "2026122003_account_erasure.sql": "025572679b41d2963ea0e60f0a944a8433ef5e52fc27fedbc6eeb4db8c732c3c",
+    "2026122004_safety.sql": "26f3f262d187e882857eed499e4cc859bc83e0dcae7864e9e975897db1ab2952"
   }
 }

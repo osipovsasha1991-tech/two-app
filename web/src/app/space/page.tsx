@@ -1,5 +1,5 @@
-
 "use client";
+import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
 import { useUpdateBlocker } from "../pwa-activity";
 import { APP_VERSION } from "../pwa-version";
@@ -16,8 +16,9 @@ import Messenger from "./messenger";
 import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
+import VehiclesPanel from "@/app/space/vehicles-panel";
 import NotificationCenter from "@/app/space/notification-center";
-import { NotificationDeviceProvider, NotificationHint } from "./notification-device";
+import { NotificationDeviceProvider } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
@@ -68,12 +69,14 @@ type HomeSummary = {
 export default function Home() {
   const router = useRouter();
 
+  const photoUploader = useRef<{ open: () => void }>(null);
   const [activeTab, setActiveTab] = useState("home");
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const [visitedTabs, setVisitedTabs] = useState<string[]>(["home"]);
   const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
   const [profileSettings, setProfileSettings] = useState(false);
+  const [vehicleTarget, setVehicleTarget] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [chatPush,setChatPush]=useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -109,6 +112,9 @@ export default function Home() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   useUpdateBlocker(uploadingAvatar || !!selectedAvatarFile || savingProfile);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [blockTarget, setBlockTarget] = useState("");
+  const partnerToBlock = profileId && members.length === 2 && members.some(m => m.user_id === profileId)
+    ? members.find(m => m.user_id !== profileId)?.user_id : undefined;
   const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
   const homeSummaryRef = useRef<HomeSummary | null>(null);
   const [homeSummaryLoadError, setHomeSummaryLoadError] = useState(false);
@@ -119,6 +125,7 @@ export default function Home() {
   const [focusTripId, setFocusTripId] = useState<string | null>(null);
   const [focusWishlistItemId, setFocusWishlistItemId] = useState<string | null>(null);
   const [focusPhotoId, setFocusPhotoId] = useState<string | null>(null);
+  const [reminderMissing,setReminderMissing]=useState(false);
   const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
   const [focusCalendarEventDate, setFocusCalendarEventDate] = useState<string | null>(null);
   const [calendarCreateEventRequested, setCalendarCreateEventRequested] = useState(false);
@@ -143,6 +150,7 @@ export default function Home() {
     if (tab !== "profile") setFocusWishlistItemId(null);
     if (tab !== "memories") setFocusPhotoId(null);
     setProfileSettings(false);
+    setVehicleTarget(null);
     setActiveTab(tab);
     setVisitedTabs((current) => current.includes(tab) ? current : [...current, tab]);
     if (updateUrl && typeof window !== "undefined") {
@@ -286,14 +294,15 @@ export default function Home() {
     setLeavingCouple(true);
     setLeaveMessage("");
     try {
-      const response = await fetch("/api/couples/leave", {
+      const response = await fetch(blockTarget ? "/api/safety/block" : "/api/couples/leave", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmSoloSpaceDeletion: solo }),
+        body: JSON.stringify(blockTarget ? {partnerId:blockTarget,confirm:true} : { confirmSoloSpaceDeletion: solo }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось выйти из пространства.");
       setConfirmLeave(false);
+      setBlockTarget("");
       setCouple(null);
       setMembers([]);
       setActiveTab("home");
@@ -470,13 +479,16 @@ export default function Home() {
         void fetch("/api/notifications?reminder=" + reminder, {cache:"no-store",signal})
           .then(response => response.ok ? response.json() : null)
           .then(data => {
-            if (signal.aborted || original !== location.href || !data?.target) return;
+            if (signal.aborted || original !== location.href) return;
+            if (!data?.target) { setReminderMissing(true); return; }
+            setReminderMissing(false);
             const target = new URLSearchParams(data.target);
             history.replaceState(history.state, "", "/space?" + target);
             syncTab();
-          }).catch(() => { /* Keep the calendar available for an expired reminder. */ });
+          }).catch(() => { if (!signal.aborted) setReminderMissing(true); });
       }
       const tab = params.get("tab") || "home";
+      if (!reminder) setReminderMissing(false);
       const nextTab = tabs.some((item) => item.id === tab) ? tab : "home";
       pendingScrollRestore.current = typeof event?.state?.twoScrollY === "number"
         ? event.state.twoScrollY
@@ -492,8 +504,20 @@ export default function Home() {
       const section=params.get("section");
       if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
-      setProfileSettings(event?.state?.twoProfileSettings === true || params.get("settings") === "1");
-      setCalendarCreateEventRequested(params.get("createEvent") === "1");
+      // Legacy calendar links also include settings=1.
+      const vehicle = tab === "profile" && params.get("vehicles") === "1";
+      if (vehicle) setProfileSection("basic");
+      setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
+      // Empty string opens the vehicle list without targeting a particular car.
+      setVehicleTarget(vehicle ? (params.get("car") ?? "") : null);
+      // Consume deep links before AppDialog pushes its own history entry.
+      const requestEditor = params.get("createEvent") === "1";
+      if (requestEditor) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("createEvent");
+        window.history.replaceState(window.history.state, "", url);
+      }
+      setCalendarCreateEventRequested(requestEditor && tab === "calendar");
     };
     syncTab();
     window.addEventListener("popstate", syncTab);
@@ -520,7 +544,10 @@ export default function Home() {
       if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
       const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
       const tripId = typeof data.tripId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.tripId) ? data.tripId : null;
-      const eventId = typeof data.eventId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ? data.eventId : null;
+      const eventId = typeof data.eventId === "string" && (
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.eventId) ||
+        /^auto-vehicle-[a-f0-9-]{36}-(osago|kasko|service)-\d{4}-\d{2}-\d{2}$/u.test(data.eventId)
+      ) ? data.eventId : null;
       const photoId = typeof data.photoId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.photoId) ? data.photoId : null;
       const eventDate = typeof data.eventDate === "string" && Number.isFinite(Date.parse(data.eventDate)) ? data.eventDate : null;
       tabScrollPositions.current.set(activeTabRef.current, window.scrollY);
@@ -539,8 +566,18 @@ export default function Home() {
       if (eventId) params.set("event", eventId);
       if (eventDate) params.set("eventDate", eventDate);
       if (photoId && tab === "memories") params.set("photo", photoId);
-      if (data.createEvent === true && tab === "calendar") params.set("createEvent", "1");
-      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
+      // Opening the editor is a one-shot action, not the underlying calendar URL.
+      const vehicle = tab === "profile" && typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId)
+        ? data.vehicleId : null;
+      if (vehicle) {
+        setProfileSection("basic");
+        params.set("section", "basic");
+        params.set("vehicles", "1");
+        params.set("car", vehicle);
+      }
+      setProfileSettings(false);
+      setVehicleTarget(vehicle);
+      window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: false, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
@@ -597,78 +634,77 @@ export default function Home() {
     );
   }
 
+  const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
+  const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
     <main className="app-shell">
-      <header className="topbar">
-        <div className="brand">TWO<span>.</span></div>
-      </header>
 
-      <NotificationDeviceProvider account={signingOut ? "" : profileId}>
-      <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
+      <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
+        activateTab("profile", false);
+        setProfileSettings(true);
+        window.history.pushState({ ...window.history.state, twoTab: "profile", twoProfileSettings: true, twoScrollY: 0 }, "", "/space?tab=profile&settings=1");
+      }}>
+      <ConfirmationProvider>
+        <header className="topbar">
+          {activeTab==="home" && <button type="button" aria-label="Добавить событие" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-xl text-[var(--ink)] shadow-sm transition hover:border-[var(--gold)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.7" strokeLinecap="round"><path d="M12 4v16M4 12h16"/></svg>
+          </button>}
+          <div className="brand">TWO<span>.</span></div>
+          {activeTab==="home" && <NotificationCenter />}
+        </header>
+        <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
-            <NotificationHint onSettings={()=>{
-              activateTab("profile",false);
-              setProfileSettings(true);
-              window.history.pushState({...window.history.state, twoTab:"profile", twoProfileSettings:true, twoScrollY:0}, "", "/space?tab=profile&settings=1");
-            }}/>
             <div className="home-overview">
-              <section className="welcome">
+              <section className="welcome relative has-[img]:pr-16">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
                 <h1>{couple ? coupleNames || couple.name || "Ваше пространство" : <>{profileName || "Добро пожаловать"}, <em>это TWO.</em></>}</h1>
-                <p className="subtitle">{couple?.name || (couple ? "Маленький мир, который принадлежит только вам двоим." : "Собирайте важное для себя и создайте общее пространство, когда будете готовы.")}</p>
-                {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="mt-4 aspect-[16/7] w-full rounded-[1.4rem] object-cover" />}
+
+                {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="absolute right-0 top-0 size-14 rounded-2xl object-cover" />}
               </section>
 
               <div className="home-feature-grid">
                 {couple ? <section className="days-card">
-                  <p className="eyebrow light">ВАША ИСТОРИЯ</p>
+                  <details className="relative z-10">
+                    <summary className="flex min-h-11 cursor-pointer flex-wrap items-baseline gap-x-3">
                   <div className="days-number">{homeSummary && Object.hasOwn(homeSummary, "daysTogether") ? homeSummary.daysTogether ?? "—" : "—"}</div>
                   <h2 className="first-letter:uppercase">{russianDayNoun(homeSummary?.daysTogether ?? 0)} {homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h2>
+                      <span className="ml-auto text-sm underline underline-offset-4">Даты</span>
+                    </summary>
                   <p>{homeSummary?.errors?.includes("relationship") ? "Не удалось обновить счётчик." : homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p>
                   {homeSummary?.daysFromRelationshipStart && homeSummary.daysInTwo !== null && homeSummary.daysInTwo !== undefined && <p className="mt-1 text-xs text-white/75">Пространству TWO — {russianDayCount(homeSummary.daysInTwo)}</p>}
+                  </details>
                   {homeSummary?.errors?.includes("relationship") && <button type="button" onClick={retryHomeSummary} className="mt-2 text-sm text-white underline">Повторить</button>}
                   <div className="card-decoration">TWO</div>
                 </section> : <section className="days-card"><p className="eyebrow light">НАЧНИТЕ СВОЮ ИСТОРИЮ</p><h2 className="mt-3 text-2xl">Общее пространство для двоих</h2><p className="mt-2">Пригласите партнёра или присоединитесь по приглашению.</p><button type="button" onClick={() => router.push("/setup")} className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-medium text-[var(--color-primary)]">Создать или присоединиться</button></section>}
 
                 <section aria-label="Ближайшее событие" className="next-event-card relative rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-5">
-                  <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>
+                {!noPlans && <p className="eyebrow">СЛЕДУЮЩЕЕ СОБЫТИЕ</p>}
                   {homeSummary?.errors?.includes("nextEvents") ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось загрузить ближайшее событие.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
                     : homeSummary?.nextEvents?.[0] ? (() => {
                       const event = homeSummary.nextEvents[0];
                       const eventDate = new Date(event.startsAt);
                       return <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: event.id, eventDate: event.startsAt } }))} className="mt-2 block w-full rounded-xl bg-[var(--ivory)] px-3 py-3 text-left hover:bg-[var(--color-surface-secondary)] after:absolute after:inset-0">
                         <span className="block truncate font-medium">{event.title}</span>
-                        <span className="mt-1 block text-sm text-[var(--muted)]">{event.relativeDate && event.relativeDate+" · "}{eventDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: event.allDay ? "UTC" : undefined })}</span>
+                        <span className="mt-1 block text-sm text-[var(--muted)]">{event.relativeDate && event.relativeDate+" · "}{eventDate.toLocaleString("ru-RU", { day: "numeric", month: "long", ...(event.allDay ? {} : {hour:"2-digit", minute:"2-digit"}), timeZone: event.allDay ? "UTC" : undefined })}</span>
                       </button>;
-                    })() : homeSummary ? <p className="mt-2 text-sm text-[var(--muted)]">Пока нет ближайших событий</p>
+                    })() : homeSummary ? <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-[var(--muted)]">Планов пока нет</p><div>{createEventButton}</div></div>
                       : homeSummaryLoadError ? <div className="mt-2 text-sm text-[var(--muted)]"><p>Не удалось обновить главную.</p><button type="button" onClick={retryHomeSummary} className="mt-2 text-[var(--forest)] underline">Повторить</button></div>
                         : <p className="mt-2 text-sm text-[var(--muted)]">Загружаем событие…</p>}
                 </section>
               </div>
 
-              <div className="home-actions-grid">
-                <section className="create-event-prompt rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
-                  <p className="eyebrow">ВАШИ ПЛАНЫ</p>
-                  <h2 className="mt-1 font-serif text-xl">Запланируйте следующий момент</h2>
-                  <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="mt-3 w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>
-                </section>
-
-                <section className="quick-section">
-                  <div className="section-heading"><p className="eyebrow">ВАШ МИР</p><h2>Что создадим сегодня?</h2></div>
-                  <div className="quick-grid">
-                    <button onClick={() => activateTab("calendar")} className="quick-card"><span>▦</span><strong>Календарь</strong><small>Даты и планы</small></button>
-                    <button onClick={() => activateTab("memories")} className="quick-card"><span>♡</span><strong>Воспоминания</strong><small>Моменты вместе</small></button>
-                    <button onClick={() => activateTab("collection")} className="quick-card"><span>◇</span><strong>Коллекция</strong><small>То, что нравится</small></button>
-                    <button onClick={() => activateTab("profile")} className="quick-card"><span>∞</span><strong>Профиль</strong><small>О вас и ваших предпочтениях</small></button>
-                  </div>
-                </section>
-              </div>
+              {!noPlans && <div className="home-actions-grid">
+                <div className="create-event-prompt sm:col-span-full">
+                  {createEventButton}
+                </div>
+              </div>}
             </div>
 
             <div className="home-content-grid">
+                {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : homeSummary?.nextTrip && <section className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
               {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
@@ -684,17 +720,18 @@ export default function Home() {
                 : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
               {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} {russianEntryNoun(summary.expenseCount)}</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
-              {couple && activeTab==="home" && <Shopping home/>}
+
             </div>
         </div>}
         {visitedTabs.includes("calendar") && <div data-space-tab="calendar" hidden={activeTab !== "calendar"}>
-          <CalendarView hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
+          {reminderMissing && <p role="status" className="mb-3 text-sm text-[var(--muted)]">Событие больше недоступно.</p>}
+          <CalendarView accountKey={profileId+":"+(couple?.id??"")} hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         </div>}
         {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
-            {couple ? <CollectionWorkspace focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+            {couple ? <CollectionWorkspace key={profileId + ":" + couple.id} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
-          {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" /><CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+          {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("profile") && <div data-space-tab="profile" hidden={activeTab !== "profile"}>
           <section className="couple-page">
@@ -704,6 +741,9 @@ export default function Home() {
                 setProfileSettings(true);
                 const params = new URLSearchParams(window.location.search);
                 params.set("tab", "profile");
+                params.delete("vehicles");
+                params.delete("car");
+                setVehicleTarget(null);
                 params.set("settings", "1");
                 window.history.pushState({ ...(window.history.state ?? {}), twoTab: "profile", twoProfileSettings: true }, "", `/space?${params.toString()}`);
               }} aria-label="Настройки аккаунта" title="Настройки аккаунта" className="grid size-12 shrink-0 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] transition hover:bg-[var(--ivory)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--forest)]">
@@ -719,13 +759,16 @@ export default function Home() {
                   setProfileSettings(false);
                   const params = new URLSearchParams(window.location.search);
                   params.delete("settings");
+                  params.delete("vehicles");
+                  params.delete("car");
+                  setVehicleTarget(null);
                   window.history.replaceState({ ...(window.history.state ?? {}), twoProfileSettings: false }, "", `/space?${params.toString()}`);
                 }
               }} className="mb-3 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4">← Назад в профиль</button>
               <p className="eyebrow">НАСТРОЙКИ TWO</p><h2 className="mt-1 font-serif text-xl">Настройки</h2>
               <section className="settings-group settings-notifications mt-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--ivory)] p-3">
                 <div className="min-w-0"><h3 className="font-medium">Уведомления</h3><p className="mt-1 text-xs text-[var(--muted)]">Напоминания, сообщения и настройки устройства</p></div>
-                <NotificationCenter />
+                {activeTab!=="home" && <NotificationCenter />}
               </section>
               <section className="settings-group mt-5 border-t border-[var(--line)] pt-4">
               <p className="eyebrow">АККАУНТ</p><h3 className="mt-1 font-serif text-lg">Безопасность аккаунта</h3>
@@ -745,35 +788,39 @@ export default function Home() {
                 {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
               </div>
 
-              {profileSection === "basic" && <form id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic" onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
-                <p className="eyebrow">ОСНОВНОЕ</p>
-                {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
-                <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
-                <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
-                <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
-                <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
-                {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
-                <label className="grid gap-1 text-sm">Фото профиля · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
-                {selectedAvatarFile && avatarStage && <div className="rounded-xl bg-[var(--ivory)] p-3 text-sm" role="status">{avatarStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${avatarProgress}%`}<progress aria-label="Прогресс загрузки фото профиля" max={100} value={avatarStage === "processing" ? 100 : avatarProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
-                {selectedAvatarFile && !uploadingAvatar && avatarMessage && <button type="button" onClick={() => void uploadAvatarFile(selectedAvatarFile)} className="justify-self-start rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Повторить загрузку фото</button>}
-                {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[var(--color-error)] underline">Удалить фото профиля</button>}
-                {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
-                <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
-              </form>}
+              {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
+                <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
+                  hasCouple={Boolean(couple)} initialOpen={vehicleTarget !== null} focusId={vehicleTarget || null} />
+                <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
+                  <p className="eyebrow">ОСНОВНОЕ</p>
+                  {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
+                  <label className="grid gap-1 text-sm">Ваше имя<input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <label className="grid gap-1 text-sm">Дата рождения<input type="date" value={profileBirthday} onChange={(event) => setProfileBirthday(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <label className="grid gap-1 text-sm">Кому виден день рождения<select value={profileBirthdayVisibility} onChange={(event) => setProfileBirthdayVisibility(event.target.value as "private" | "partner")} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мне и партнёру</option><option value="private">Только мне</option></select></label>
+                  <label className="grid gap-1 text-sm">Пол (необязательно)<select value={profileGender} onChange={(event) => setProfileGender(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="">Не указывать</option><option value="woman">Женщина</option><option value="man">Мужчина</option><option value="non_binary">Небинарная персона</option><option value="unspecified">Другое</option></select></label>
+                  <label className="grid gap-1 text-sm">Город<input maxLength={120} value={profileCity} onChange={(event) => setProfileCity(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
+                  <button data-button-variant="primary" disabled={savingProfile} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingProfile ? "Сохраняем…" : "Сохранить профиль"}</button>
+                  {profileMessage && <p role="status" className="text-sm text-[var(--forest)]">{profileMessage}</p>}
+                  <label className="grid gap-1 text-sm">Фото профиля · JPEG, PNG, WebP, HEIC или HEIF · до 40 МБ<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" disabled={uploadingAvatar} onChange={(event) => void handleAvatarChange(event.target.files?.[0])} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--forest)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white" /></label>
+                  {selectedAvatarFile && avatarStage && <div className="rounded-xl bg-[var(--ivory)] p-3 text-sm" role="status">{avatarStage === "processing" ? "Проверяем и сохраняем фотографию…" : `Загружаем фотографию · ${avatarProgress}%`}<progress aria-label="Прогресс загрузки фото профиля" max={100} value={avatarStage === "processing" ? 100 : avatarProgress} className="mt-2 h-2 w-full accent-[var(--forest)]" /></div>}
+                  {selectedAvatarFile && !uploadingAvatar && avatarMessage && <button type="button" onClick={() => void uploadAvatarFile(selectedAvatarFile)} className="justify-self-start rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)]">Повторить загрузку фото</button>}
+                  {profileAvatar && <button type="button" disabled={uploadingAvatar} onClick={handleAvatarRemove} className="justify-self-start text-sm text-[var(--color-error)] underline">Удалить фото профиля</button>}
+                  {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
+                  <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
+                </form>
+              </div>}
 
               {(profileSection === "preferences" || profileSection === "wishlist") && <ProfilePanels key={profileSection} hasCouple={Boolean(couple)} gender={profileGender} initialTab={profileSection} showTabs={false} panelId={`profile-panel-${profileSection}`} labelId={`profile-tab-${profileSection}`} focusWishlistItemId={profileSection === "wishlist" ? focusWishlistItemId : null} />}
               {profileSection === "we" && <div id="profile-panel-we" role="tabpanel" aria-labelledby="profile-tab-we" className="mt-5 grid gap-5">
                 {couple && <>
                   <div className="member-profile-grid" aria-label="Участники пары">{members.map((member) => <article className="member-profile" key={member.user_id}>{member.avatar_url ? <Image unoptimized width={76} height={76} className="member-avatar" src={member.avatar_url} alt={`Фото профиля: ${member.display_name || "участник TWO"}`} /> : <div className="member-avatar" aria-hidden="true">{(member.display_name || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}<h2>{member.display_name || "Участник TWO"}</h2><p>{member.role === "owner" ? "Владелец пространства" : "Участник пространства"}</p></article>)}</div>
-                  <div className="couple-names"><h2>{coupleNames || couple.name}</h2><p>{couple.name}</p></div>
-                  {couple.role === "owner" && <form onSubmit={handleCoupleNameChange} className="grid gap-2 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><label className="grid gap-1 text-sm">Название пространства<input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><button data-button-variant="primary" disabled={savingCoupleName} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем…" : "Сохранить название"}</button>{coupleNameMessage && <p role="status" className="text-sm text-[var(--forest)]">{coupleNameMessage}</p>}</form>}
+                  <div className="couple-names"><h2>{coupleNames || couple.name}</h2>{coupleNames && coupleNames !== couple.name && <p>{couple.name}</p>}</div>
+                  <form onSubmit={handleCoupleNameChange} className="grid gap-2 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><label className="grid gap-1 text-sm">Название пространства<input required maxLength={60} value={coupleNameDraft} onChange={(event) => setCoupleNameDraft(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label><button data-button-variant="primary" disabled={savingCoupleName} className="rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white disabled:opacity-60">{savingCoupleName ? "Сохраняем…" : "Сохранить название"}</button>{coupleNameMessage && <p role="status" className="text-sm text-[var(--forest)]">{coupleNameMessage}</p>}</form>
                   <div className="couple-counter"><p className="eyebrow light">{homeSummary?.daysFromRelationshipStart ? "ВАШЕ ВРЕМЯ ВМЕСТЕ" : "КАЖДЫЙ ДЕНЬ — ВАШ"}</p><div className="couple-number">{russianDayCount(homeSummary?.daysFromRelationshipStart ? homeSummary.daysTogether ?? -1 : homeSummary?.daysInTwo ?? -1)}</div><h3>{homeSummary?.daysFromRelationshipStart ? "вместе" : "в TWO"}</h3><p>{homeSummary?.daysFromRelationshipStart ? `С ${homeSummary.relationshipStartDate ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${homeSummary.relationshipStartDate}T12:00:00.000Z`)) : "даты начала отношений"}${homeSummary.relationshipDuration ? ` · ${russianDuration(homeSummary.relationshipDuration)}` : ""}` : `Общее пространство создано ${coupleCreatedDate}`}</p></div>
                   {homeSummary?.daysFromRelationshipStart && <div className="couple-counter"><p className="eyebrow light">ВРЕМЯ В TWO</p><div className="couple-number">{russianDayCount(homeSummary.daysInTwo ?? -1)}</div><h3>своё пространство</h3><p>Создано {coupleCreatedDate}</p></div>}
                   <ProfilePanels hasCouple gender={profileGender} initialTab="shared" showTabs={false} />
                   {couple.role === "owner" && (members.length < 2 ? <InvitePanel /> : <p className="rounded-xl bg-[var(--ivory)] p-4 text-sm text-[var(--muted)]">В паре уже два участника — приглашение недоступно.</p>)}
-                  <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(true)} className="mt-4 rounded-xl border border-[var(--color-error)] px-4 py-3 text-sm text-[var(--color-error)] disabled:opacity-60">Выйти из пары</button>{leaveMessage && <p role="alert" className="mt-3 text-sm text-[var(--color-error)]">{leaveMessage}</p>}</section>
+                  <section className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-5"><p className="eyebrow">СОСТАВ ПАРЫ</p><h2 className="mt-2 text-xl">Выйти из пространства</h2><p className="mt-2 text-sm text-[var(--muted)]">{members.length === 1 ? "Без второго участника выход удалит это пространство и все его записи." : "Если вы покинете пару, второй участник сохранит доступ ко всем общим данным."}</p><button type="button" disabled={leavingCouple} onClick={() => {setBlockTarget("");setConfirmLeave(true);}} className="mt-4 rounded-xl border border-[var(--color-error)] px-4 py-3 text-sm text-[var(--color-error)] disabled:opacity-60">Выйти из пары</button>{partnerToBlock && <button type="button" className="mt-3 block min-h-11 text-sm text-[var(--color-error)]" disabled={leavingCouple} onClick={()=>{setBlockTarget(partnerToBlock);setLeaveMessage("");setConfirmLeave(true);}}>Заблокировать партнёра</button>}{leaveMessage && <p role="alert" className="mt-3 text-sm text-[var(--color-error)]">{leaveMessage}</p>}</section>
                 </>}
                 {!couple && <ProfilePanels hasCouple={false} gender={profileGender} initialTab="shared" showTabs={false} />}
               </div>}
@@ -792,26 +839,28 @@ export default function Home() {
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={() => activateTab(tab.id)}
           >
-            <span className="nav-icon">{tab.icon}{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
-            <span>{tab.label}</span>
+            <span className="nav-icon"><span aria-hidden="true">{tab.icon}</span>{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
+            {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
+              : <span>{tab.label}</span>}
           </button>
         ))}
       </nav>
       {confirmLeave && couple && <AppDialog
-        title="Выйти из пары?"
-        description={members.length === 1
+        title={blockTarget ? "Заблокировать партнёра?" : "Выйти из пары?"}
+        description={blockTarget ? "Вы выйдете из пары. Общие записи останутся у партнёра, переписка перейдёт в архив. Этот аккаунт больше не сможет написать вам или снова создать с вами пару. Отменить блокировку в приложении нельзя." : members.length === 1
           ? "Вы единственный участник. Пространство, приглашения и общие записи будут удалены без возможности восстановления."
           : "Общие данные останутся партнёру. Если вы владелец, партнёр станет владельцем пространства."}
         onClose={() => setConfirmLeave(false)}
         closeDisabled={leavingCouple}
       >
         <div className="grid gap-3">
-          <button type="button" disabled={leavingCouple} onClick={() => void handleLeaveCouple()} className="rounded-xl bg-[var(--color-error)] px-4 py-3 text-sm font-medium text-white">{leavingCouple ? "Выходим…" : members.length === 1 ? "Удалить пространство и выйти" : "Подтвердить выход"}</button>
+          {leaveMessage && <p role="alert">{leaveMessage}</p>}
+          <button type="button" disabled={leavingCouple} onClick={() => void handleLeaveCouple()} className="rounded-xl bg-[var(--color-error)] px-4 py-3 text-sm font-medium text-white">{leavingCouple ? "Выходим…" : blockTarget ? "Заблокировать" : members.length === 1 ? "Удалить пространство и выйти" : "Подтвердить выход"}</button>
           <button type="button" disabled={leavingCouple} onClick={() => setConfirmLeave(false)} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>
         </div>
       </AppDialog>}
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
-      </ShareProvider>
+      </ShareProvider></ConfirmationProvider>
       </NotificationDeviceProvider>
     </main>
   );

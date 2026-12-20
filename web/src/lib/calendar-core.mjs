@@ -1,3 +1,4 @@
+import { birthdayForYear } from "./close-birthdays.mjs";
 const FREQUENCIES = new Set(["none", "daily", "weekly", "monthly", "yearly", "custom"]);
 const STANDARD_REMINDER_MINUTES = new Set([0, 60, 1440, 4320, 10080, 43200]);
 const MAX_REMINDER_MINUTES = 525600;
@@ -66,7 +67,7 @@ export function isValidIanaTimeZone(value) {
 
 const CALENDAR_CATEGORY_LABELS = Object.freeze({
   relationship: "Отношения", relationship_start: "Памятная дата", anniversary: "Годовщина",
-  date: "Свидание", birthday: "День рождения", holiday: "Праздник", trip: "Путешествие",
+  date: "Свидание", birthday: "День рождения", holiday: "Праздник", trip: "Путешествие", vehicle: "Автомобиль",
   travel: "Путешествие", family: "Семья", task: "Дела", shopping: "Покупки", other: "Событие",
   first_kiss: "Памятная дата", first_sex: "Памятная дата", wedding: "Годовщина",
 });
@@ -264,7 +265,7 @@ function russianYears(years) {
   return "лет";
 }
 
-function russianAge(age) { return `${age} ${russianYears(age)}`; }
+export function russianAge(age) { return `${age} ${russianYears(age)}`; }
 
 /** Creates virtual all-day entries from profile and couple dates without writing duplicate rows. */
 /** @param {{birthdays?: Array<{user_id?: string; id?: string; display_name?: string | null; birthday?: string | null}>, relationshipDates?: Array<{id?: string; kind?: string; title?: string; event_date?: string; show_in_calendar?: boolean; show_on_home?: boolean}>, children?: Array<{id?: string; display_name?: string | null; birthday?: string | null}>}} data */
@@ -276,30 +277,42 @@ export function buildAutomaticCalendarEvents({ birthdays = [], relationshipDates
   const startYear = start.getUTCFullYear();
   const endYear = end.getUTCFullYear();
 
-  function add(sourceId, date, title, scope = "couple", category = "other") {
+  function add(sourceId, date, title, scope = "couple", category = "other", extra = {}) {
     const key = dateKeyUtc(date);
     const timestamp = date.getTime();
     // Date-only milestones occupy the whole UTC calendar day, including when
     // a request starts later that day (for example the home page's current time).
     if (timestamp >= end.getTime() || timestamp + 86400000 <= start.getTime()) return;
     output.push({
-      id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
+      ...extra, id: `auto-${sourceId}-${key}`, title, description: "", category, startsAt: `${key}T00:00:00.000Z`, endsAt: null,
       allDay: true, location: null, url: null, recurrence: { frequency: "none", interval: 1, until: null }, reminders: [],
-      visibility: "partner", canEdit: false, exceptions: [], scope, automatic: true,
+      visibility: scope === "personal" ? "private" : "partner", canEdit: false, exceptions: [], scope, automatic: true,
     });
   }
 
   for (const person of [...birthdays, ...children]) {
     const birth = normalizeDateOnlyValue(person.birthday) ?? "";
-    if (!isValidDateOnly(birth)) continue;
+    if (!person.birth_day && !isValidDateOnly(birth)) continue;
     const sourceId = person.user_id || person.id;
     if (!sourceId) continue;
     const name = typeof person.display_name === "string" && person.display_name.trim() ? person.display_name.trim() : null;
-    for (let year = startYear; year <= endYear; year += 1) {
-      const occurrence = dateAtYear(birth, year);
-      const age = year - Number(birth.slice(0, 4));
+    for (let year = startYear; year <= endYear + 1; year += 1) {
+      const parts = person.birth_day
+        ? { day: person.birth_day, month: person.birth_month, year: person.birth_year }
+        : { day: Number(birth.slice(8)), month: Number(birth.slice(5, 7)), year: Number(birth.slice(0, 4)) };
+      const projected = birthdayForYear(parts, year);
+      if (!projected) continue;
+      const occurrence = new Date(projected.date + "T00:00:00Z");
+      const age = projected.age;
       const label = name ? `День рождения · ${name}` : "День рождения";
-      add(`birthday-${sourceId}`, occurrence, age > 0 ? `${label} · ${russianAge(age)}` : label, "couple", "birthday");
+      const personal = (person.birthday_visibility ?? person.visibility) === "private";
+      add(`birthday-${sourceId}`, occurrence, age > 0 ? `${label} · ${russianAge(age)}` : label, personal ? "personal" : "couple", "birthday",
+        { reminderDays: person.reminder_days });
+      if (person.reminder_days > 0) {
+        add("advance-birthday-" + sourceId, new Date(occurrence.getTime() - person.reminder_days * 86400000),
+          "Напоминание · " + label + " · " + projected.date.split("-").reverse().join("."),
+          personal ? "personal" : "couple", "birthday", { advance: true });
+      }
     }
   }
 
@@ -382,6 +395,14 @@ export function expandCalendarEvents(events, rangeStart, rangeEnd, maxPerSeries 
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) return [];
   const output = [];
   for (const event of events) {
+    // GET /calendar/events already expanded these instances on the server.
+    // Preserve their original series anchor, photo links and per-instance ACL.
+    if (event.occurrenceId && typeof event.occurrenceStart==="string") {
+      const startMs=Date.parse(event.occurrenceStart);
+      const endMs=event.occurrenceEnd ? Date.parse(event.occurrenceEnd) : startMs+(event.allDay?86400000:1);
+      if (startMs<end.getTime() && endMs>start.getTime()) output.push(event);
+      continue;
+    }
     const base = new Date(event.startsAt);
     if (!Number.isFinite(base.getTime())) continue;
     const frequency = event.recurrence?.frequency ?? "none";

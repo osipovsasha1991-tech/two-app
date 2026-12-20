@@ -1,4 +1,5 @@
 "use client";
+import {ChatPhoto} from "./chat-photo";
 import {useEffect,useRef,useState} from "react";
 import AppDialog from "@/components/app-dialog";
 import { holdUpdate, useUpdateBlocker } from "../pwa-activity";
@@ -86,16 +87,14 @@ export function Gallery({files,chat}:{files:Media[];chat:string}){
   return <div className="chat-files">
     {files.map(file=><div key={file.id} className={file.kind}>
       {file.kind==="photo"?<button type="button" aria-label="Открыть фотографию" onClick={()=>{show(photos.indexOf(file));setZoom(false);}}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img alt="Фото" loading="lazy" src={url(chat,file)+"?thumb"}/></button>:<>
+        <ChatPhoto alt="Фото" loading="lazy" src={url(chat,file)+"?thumb"}/></button>:<>
         {file.kind==="document"?<DocumentDownload chat={chat} file={file}/>:<>
           <Player file={file} src={url(chat,file)}/><span>{duration(file.duration??0)}</span>
           <a download href={url(chat,file)+"?download"}>Скачать</a></>}</>}
     </div>)}
     {current&&<AppDialog fullScreen title="Фотография" onClose={()=>show(-1)}>
       <div className="overflow-auto max-h-[65dvh]">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={url(chat,current)} alt="Фотография" onDoubleClick={()=>setZoom(!zoom)} style={{width:zoom?"200%":"100%",maxWidth:"none"}}/>
+        <ChatPhoto src={url(chat,current)} alt="Фотография" onDoubleClick={()=>setZoom(!zoom)} style={{width:zoom?"200%":"100%",maxWidth:"none"}}/>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         {photos.length>1&&<><button disabled={!index} onClick={()=>show(index-1)}>Предыдущая</button><button disabled={index>=photos.length-1} onClick={()=>show(index+1)}>Следующая</button></>}

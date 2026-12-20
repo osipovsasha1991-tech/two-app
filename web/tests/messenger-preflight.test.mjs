@@ -1,18 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { checkKeys, inspect, checkLedger, releaseFiles, validateReleaseFiles } from "../scripts/messenger-preflight.mjs";
+import { readFile, readdir } from "node:fs/promises";
+import { checkKeys, inspect, checkLedger, releaseFiles, verifyMessengerQueue } from "../scripts/messenger-preflight.mjs";
 
-async function historicalRelease() {
+async function historicalQueue() {
   const dir = new URL("../database/migrations/", import.meta.url);
-  const files = (await readdir(dir)).filter(name => name.endsWith(".sql")).sort();
-  return validateReleaseFiles(dir, files.slice(0, 30));
+  const migrations = (await readdir(dir)).filter(f=>f.endsWith(".sql")).sort();
+  assert.equal(new Set(migrations.map(f=>f.split("_")[0])).size, migrations.length);
+  assert.deepEqual(migrations.slice(30), [
+    "2026121501_finance_member_scope.sql", "2026121502_serialize_member_limit.sql",
+    "2026121701_calendar_partner_reminders.sql", "2026121801_calendar_rollback_safety.sql",
+    "2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql", "2026122002_vehicle_file_authorship.sql", "2026122003_account_erasure.sql", "2026122004_safety.sql"
+  ]);
+  return verifyMessengerQueue(migrations.slice(0,30));
 }
-
-test("the historical 29 -> 30 release command refuses the extended migration queue", async () => {
-  await assert.rejects(releaseFiles(), /^Error: queue$/u);
+test("calendar upgrade preserves the exact 5.2C/D migration prefix",async()=>{
+  const hashes = {
+    "2026121501_finance_member_scope.sql":"7031a9c4d809320076a9c7aa0a902ee99ff49d3e79f27c078b9a2925147a821c",
+    "2026121502_serialize_member_limit.sql":"04f9a38becd00bc6a52050a0655b79714d0687309ea241445526a089fd8d06c9"
+  };
+  for (const [file,hash] of Object.entries(hashes)) {
+    const sql = await readFile(new URL("../database/migrations/"+file,import.meta.url),"utf8");
+    assert.equal(createHash("sha256").update(sql.replaceAll("\r\n","\n")).digest("hex"),hash);
+  }
+});
+test("Messenger release: its old apply command must reject the expanded calendar queue",async()=>{
+  await assert.rejects(releaseFiles(), /^Error: queue$/);
 });
 
 test("Messenger release: current and historical AES keys must be distinct and canonical",()=>{
@@ -25,7 +40,7 @@ test("Messenger release: current and historical AES keys must be distinct and ca
     assert.throws(()=>checkKeys({...env,TWO_MESSAGING_OLD_KEYS:JSON.stringify(value)}));
 });
 test("Messenger release: exact 29 -> 30, reject gaps, unexpected or partial versions",async()=>{
-  const files=await historicalRelease();
+  const files=await historicalQueue();
   const rows=files.map(version=>({version}));
   checkLedger(files,rows.slice(0,29),"before");
   checkLedger(files,rows,"after");
@@ -34,7 +49,7 @@ test("Messenger release: exact 29 -> 30, reject gaps, unexpected or partial vers
   }
 });
 test("Messenger release: read-only transaction rolls back on success, missing privileges or query failure",async()=>{
-  const files=await historicalRelease();
+  const files=await historicalQueue();
   for(const phase of ["before","after"]) for(const fail of ["","acl","sql"]) {
     const statements=[];
     const client={async query(sql) {

@@ -10,7 +10,6 @@ import { detectTripAttachmentType, MAX_TRIP_ATTACHMENT_BYTES, sanitizeTripAttach
 import { putPrivateTripAttachment } from "@/lib/object-storage";
 import { normalizeImageBuffer } from "@/lib/image-validation.mjs";
 import { enqueueObjectDeletions } from "@/lib/storage-cleanup";
-import { isStagingBasicAuthorizationAllowed } from "@/lib/staging-config-core.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,11 +18,7 @@ const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie", "X-Robot
 function stagingChallenge(request: Request) {
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging") return;
   if (betaRouteAllowed(process.env, request.headers, request.method, new URL(request.url).pathname)) return;
-  if (!isStagingBasicAuthorizationAllowed(request.headers.get("authorization") ?? "",
-    process.env.STAGING_ACCESS_USER ?? "", process.env.STAGING_ACCESS_PASSWORD ?? "")) {
-    return new Response("Staging access required.", { status: 401,
-      headers: { ...noStore, "WWW-Authenticate": 'Basic realm="TWO staging", charset="UTF-8"' } });
-  }
+  if (request.headers.has("x-two-beta")) return new Response(null, { status: 403, headers: noStore });
 }
 
 export function OPTIONS(request: Request) {

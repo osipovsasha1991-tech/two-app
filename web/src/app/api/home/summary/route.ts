@@ -1,4 +1,5 @@
-import { groupCalendarExceptions } from "@/lib/calendar-exceptions";
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
+import { birthdaySources } from "@/lib/birthday-sources";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -6,7 +7,7 @@ import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, daysInclusive } from "@/lib/calendar-core.mjs";
 import { dateLabel } from "@/lib/notification-core.mjs";
-import { collectHomeSections, relationshipDuration } from "@/lib/home-summary-core.mjs";
+import { collectHomeSections, homeEventLimit, relationshipDuration, selectHomeEvents } from "@/lib/home-summary-core.mjs";
 import { dateInTimeZone, normalizeTimeZone } from "@/lib/notification-time-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
@@ -55,53 +56,52 @@ export async function GET(request: Request) {
     const sections = await collectHomeSections({
       nextEvents: async () => {
         const nowDate = now.toISOString();
-        const [events, birthdays, relationshipDates, children] = await Promise.all([
+        const [events, birthdays, relationshipDates, children, vehicles] = await Promise.all([
           queryAtStage("load_events", `SELECT id, couple_id, trip_id, title, description, category, starts_at, ends_at, all_day,
               location, url, recurrence, reminders, time_zone, visibility
-            FROM calendar_events event
-            WHERE ((starts_at < $2::timestamptz AND ((all_day AND COALESCE(ends_at, starts_at) >= date_trunc('day', $1::timestamptz))
+            FROM calendar_events
+            WHERE starts_at < $2::timestamptz AND ((all_day AND COALESCE(ends_at, starts_at) >= date_trunc('day', $1::timestamptz))
               OR COALESCE(ends_at, starts_at) >= $1::timestamptz
-              OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date))))
-              OR EXISTS (
-                SELECT 1 FROM calendar_event_exceptions override_row
-                WHERE override_row.event_id=event.id AND override_row.override IS NOT NULL
-                  AND (override_row.override->>'startsAt')::timestamptz < $2::timestamptz
-                  AND COALESCE((override_row.override->>'endsAt')::timestamptz, (override_row.override->>'startsAt')::timestamptz) >= $1::timestamptz
-              )
-            )
+              OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
             ORDER BY starts_at LIMIT 500`, [nowDate, rangeEnd]),
-          queryAtStage("load_birthdays", `SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+          queryAtStage("load_birthdays", `SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
             WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
               SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
             )))`, [user.id]),
           queryAtStage("load_relationship_dates", "SELECT id, kind, title, event_date, show_in_calendar, show_on_home, sensitive FROM relationship_dates"),
-          queryAtStage("load_children", "SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE"),
+          queryAtStage("load_children", birthdaySources(false)),
+          queryAtStage("load_vehicles", vehicleSelect),
         ]);
         const exceptions = events.rows.length
-          ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])
-          : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string; override: unknown }> };
-        const { exceptionsByEvent, overridesByEvent } = groupCalendarExceptions(exceptions.rows);
+          ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])
+          : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string }> };
+        const exceptionsByEvent = new Map<string, string[]>();
+        for (const row of exceptions.rows) {
+          const key = String(row.event_id);
+          exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), new Date(row.occurrence_start).toISOString()]);
+        }
         const regular = events.rows.map((row) => ({
           id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
           startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
           recurrence: row.recurrence, reminders: row.reminders, timeZone: row.time_zone, scope: row.couple_id ? "couple" : "personal",
-          overrides: overridesByEvent.get(String(row.id)) ?? [],
           exceptions: exceptionsByEvent.get(String(row.id)) ?? [],
         }));
         const calendarStart = new Date(todayDate + "T00:00:00Z");
         const automatic = buildAutomaticCalendarEvents({ birthdays: birthdays.rows, relationshipDates: relationshipDates.rows, children: children.rows }, calendarStart, rangeEnd, "home");
-        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents(automatic, calendarStart, rangeEnd)]
+        const vehicleEvents = buildVehicleEvents(vehicles.rows, calendarStart, rangeEnd);
+        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents([...automatic, ...vehicleEvents], calendarStart, rangeEnd)]
           .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))
-          .slice(0, 3)
-          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, seriesOccurrenceStart: event.seriesOccurrenceStart, allDay: event.allDay, category: event.category,
+          // Keep a spare candidate until the independently loaded relationship counter is available.
+          .slice(0, homeEventLimit + 1)
+          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category,
             relativeDate: dateLabel(event.allDay ? event.occurrenceStart.slice(0,10) : dateInTimeZone(event.occurrenceStart,timeZone) ?? event.occurrenceStart.slice(0,10), todayDate) }));
       },
       relationship: async () => {
-        const result = await queryAtStage("load_relationship_dates", `SELECT event_date FROM relationship_dates
+        const result = await queryAtStage("load_relationship_dates", `SELECT id, event_date FROM relationship_dates
           WHERE kind='relationship_start' AND show_on_home=TRUE ORDER BY event_date LIMIT 1`);
         const startDate = normalizeDateOnlyValue(result.rows[0]?.event_date);
         if (startDate) {
-          return { daysTogether: daysInclusive(startDate, todayDate), daysInTwo, daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate), startDate };
+          return { sourceId: result.rows[0].id, daysTogether: daysInclusive(startDate, todayDate), daysInTwo, daysFromRelationshipStart: true, duration: relationshipDuration(startDate, todayDate), startDate };
         }
         return { daysTogether: daysInTwo, daysInTwo, daysFromRelationshipStart: false, duration: null, startDate: null };
       },
@@ -145,14 +145,14 @@ export async function GET(request: Request) {
     });
 
     const data = sections.data as Record<string, unknown>;
-    const relationship = data.relationship as { daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
+    const relationship = data.relationship as { sourceId?: string; daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
     return NextResponse.json({
       couple: couple ? {
         id: couple.id, name: couple.name, role: couple.role,
         coverPhotoUrl: couple.cover_photo_id ? `/api/couples/photos/${couple.cover_photo_id}` : null,
       } : null,
       ...(relationship ? { daysTogether: relationship.daysTogether, daysInTwo: relationship.daysInTwo, daysFromRelationshipStart: relationship.daysFromRelationshipStart, relationshipDuration: relationship.duration, relationshipStartDate: relationship.startDate } : {}),
-      ...(Object.hasOwn(data, "nextEvents") ? { nextEvents: data.nextEvents } : {}),
+      ...(Object.hasOwn(data, "nextEvents") ? { nextEvents: selectHomeEvents(data.nextEvents, couple ? relationship : undefined, todayDate) } : {}),
       ...(Object.hasOwn(data, "nextTrip") ? { nextTrip: data.nextTrip } : {}),
       ...(Object.hasOwn(data, "nextTasks") ? { nextTasks: data.nextTasks } : {}),
       ...(Object.hasOwn(data, "partnerWishlist") ? { partnerWishlist: data.partnerWishlist } : {}),

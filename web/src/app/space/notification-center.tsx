@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import AppDialog from "@/components/app-dialog";
 import { formatTripDate } from "@/lib/trip-date-core.mjs";
 import { formatNotificationBody } from "@/lib/notification-core.mjs";
+import { CALENDAR_DATA_UPDATED_EVENT } from "@/lib/calendar-refresh.mjs";
 import { useNotificationDevice } from "./notification-device";
 
 type Settings = {
@@ -22,6 +23,7 @@ type Notification = {
   title: string;
   body: string;
   calendar_event_id: string | null;
+  vehicle_event_id?: string | null;
   entry_id: string | null;
   target_date: string | null;
   created_at: string;
@@ -50,6 +52,7 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [details,setDetails]=useState(false);
   const [messages,setMessages]=useState<{enabled:boolean;sounds:boolean}|null>(null);
   const [testCode, setTestCode] = useState<number>();
   const [testResult,resultText]=useState("");
@@ -65,6 +68,7 @@ export default function NotificationCenter() {
       setItems(result.notifications);
       setUnreadCount(result.unreadCount);
       setSettings(result.settings);
+      setDetails(result.partnerDetails===true);
       if(result.messages)setMessages(result.messages);
       setMessage("");
     } catch (error) {
@@ -81,6 +85,12 @@ export default function NotificationCenter() {
   // The fetch synchronizes the unread badge with server state; it is not derived from local props.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const refresh = () => void load();
+    window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
+  }, [load]);
 
   useEffect(() => {
     const refresh = () => setRelativeNow(new Date());
@@ -201,7 +211,7 @@ export default function NotificationCenter() {
     setOpen(false);
     if (item.entry_id) window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: item.entry_id } }));
     else if (item.calendar_event_id || item.target_date) window.dispatchEvent(new CustomEvent("two:navigate", {
-      detail: { tab: "calendar", eventId: item.calendar_event_id ?? undefined, eventDate: item.target_date ?? undefined },
+      detail: { tab: "calendar", eventId: item.calendar_event_id ?? item.vehicle_event_id ?? undefined, eventDate: item.target_date ?? undefined },
     }));
   }
 
@@ -214,17 +224,7 @@ export default function NotificationCenter() {
     {open && <AppDialog title="Ваши уведомления" description="Важное о датах, путешествиях и общих делах." onClose={() => setOpen(false)} stickyHeader showCloseButton closeButtonLabel="Закрыть уведомления">
       <div className="grid gap-4 pr-1">
         <section aria-label="Настройки уведомлений" className="rounded-2xl bg-[var(--ivory)] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
-          <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
-          <div className="mt-4 border-t border-[var(--line)] pt-3">
-            <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>
-            {settings.quietHoursStart && settings.quietHoursEnd && <div className="mt-2 grid grid-cols-2 gap-3 text-xs text-[var(--muted)]">
-              <label className="grid gap-1">С <input type="time" value={settings.quietHoursStart} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursStart", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
-              <label className="grid gap-1">До <input type="time" value={settings.quietHoursEnd} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursEnd", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
-            </div>}
-            <p className="mt-2 text-[11px] text-[var(--muted)]">Часовой пояс: {settings.timeZone}</p>
-          </div>
-          <div className="mt-4 border-t border-[var(--line)] pt-3">
+          <div className="mb-4 border-b border-[var(--line)] pb-3">
             <h3 className="font-serif text-base">Системные уведомления</h3>
             <section aria-label="Диагностика устройства" className="mt-2 grid min-w-0 gap-2 rounded-xl bg-[var(--paper)] p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-1">
@@ -244,18 +244,17 @@ export default function NotificationCenter() {
                 : <p className="text-[var(--muted)]">{device.registered ? "Устройство подключено. В уведомлениях нет личных подробностей."
                   : device.permission==="default" ? "Разрешение на уведомления ещё не запрошено."
                   : operation ? "Проверяем подключение…" : "Подключение не подтверждено."}</p>}
-              <button type="button" data-button-variant="primary" disabled={busy||connecting||!device.supported}
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--forest)] px-3 text-white"
+                {device.permission!=="denied" && device.supported && <button data-button-variant={device.registered ? "secondary" : "primary"} type="button" disabled={busy||connecting}
+                  className={"inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-3 "+(device.registered ? "border border-[var(--forest)] text-[var(--forest)]" : "bg-[var(--forest)] text-white")}
                 onClick={()=>changeDevice("restore")}>
                 <svg aria-hidden="true" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
                   <path d="M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6M21 13a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/>
                 </svg>
                 {operation==="restore"?"Восстанавливаем уведомления…":"Восстановить уведомления"}
-              </button>
-              <p className="text-[11px] leading-relaxed text-[var(--muted)]">Если уведомления перестали приходить, восстановите подключение этого устройства</p>
+                </button>}
               {feedback && device.permission!=="denied" && !testResult && <p role="status">{feedback}</p>}
               {messages&&<>
-                <button type="button" className="min-h-11 rounded-full border border-[var(--forest)] px-3 text-[var(--forest)] disabled:opacity-60"
+                <button data-button-variant="primary" type="button" className="min-h-11 rounded-full bg-[var(--forest)] px-3 text-white disabled:opacity-60"
                   disabled={busy||connecting||!device.registered} onClick={()=>void testMessage()}>Отправить тестовое уведомление</button>
                 <p className="text-[11px] text-[var(--muted)]">Проверка обходит тихие часы только на этом устройстве.</p>
               </>}
@@ -280,6 +279,27 @@ export default function NotificationCenter() {
               </details>
             </section>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-serif text-lg">Напоминать о</h3><button type="button" disabled={busy || unreadCount === 0} onClick={() => void markAllRead()} className="text-xs text-[var(--forest)] underline disabled:opacity-50">Прочитать всё</button></div>
+          <label className="mt-3 flex min-h-11 items-center justify-between gap-3 text-sm">
+            <span>Подробности напоминаний партнёра<small className="mt-1 block text-[var(--muted)]">Показывать название или имя и дату на экране блокировки всех моих устройств</small></span>
+            <input type="checkbox" className="size-5 shrink-0" checked={details} disabled={busy || loading}
+              onChange={async event=>{
+                const enabled=event.target.checked;
+                setBusy(true);
+                try {await send("partner-details",{enabled});setDetails(enabled);setMessage("");}
+                catch {setMessage("Не удалось сохранить настройку.");} finally {setBusy(false);}
+              }}/>
+          </label>
+          <div className="mt-3 grid gap-2">{settingLabels.map(([key, label]) => <label key={key} className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>{label}</span><input type="checkbox" checked={settings[key]} disabled={busy} onChange={(event) => void updateSetting(key, event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>)}</div>
+          <div className="mt-4 border-t border-[var(--line)] pt-3">
+            <label className="flex min-h-10 items-center justify-between gap-3 text-sm text-[var(--ink)]"><span>Тихие часы</span><input type="checkbox" checked={Boolean(settings.quietHoursStart && settings.quietHoursEnd)} disabled={busy} onChange={(event) => void saveQuietHours(event.target.checked)} className="h-5 w-5 accent-[var(--forest)]" /></label>
+            {settings.quietHoursStart && settings.quietHoursEnd && <div className="mt-2 grid grid-cols-2 gap-3 text-xs text-[var(--muted)]">
+              <label className="grid gap-1">С <input type="time" value={settings.quietHoursStart} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursStart", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
+              <label className="grid gap-1">До <input type="time" value={settings.quietHoursEnd} disabled={busy} onChange={(event) => void updateQuietTime("quietHoursEnd", event.target.value)} className="min-h-10 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" /></label>
+            </div>}
+            <p className="mt-2 text-[11px] text-[var(--muted)]">Часовой пояс: {settings.timeZone}</p>
+          </div>
+
           {messages&&<div className="mt-4 grid gap-2 border-t border-[var(--line)] pt-3 text-sm">
             <h3 className="font-serif text-lg">Сообщения</h3>
             <label className="flex min-h-11 items-center justify-between">Новые сообщения<input type="checkbox" className="size-5 accent-[var(--forest)]" checked={messages.enabled} disabled={busy} onChange={e=>void changeMessages({...messages,enabled:e.target.checked})}/></label>

@@ -1,4 +1,6 @@
-import { groupCalendarExceptions } from "@/lib/calendar-exceptions";
+import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
+import { birthdaySources } from "@/lib/birthday-sources";
+import { isSharedCategory } from "@/lib/calendar-reminder";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -69,22 +71,42 @@ export async function GET(request: Request) {
     const exceptions = result.rows.length
       ? await db.query("SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
       : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string; override: unknown }> };
-    const { exceptionsByEvent, overridesByEvent } = groupCalendarExceptions(exceptions.rows);
+    const exceptionsByEvent = new Map<string, string[]>();
+    const overridesByEvent = new Map<string, Array<{ occurrenceStart: string; override: Record<string, unknown> }>>();
+    for (const row of exceptions.rows) {
+      const key = String(row.event_id);
+      const occurrenceStart = new Date(row.occurrence_start).toISOString();
+      if (row.override && typeof row.override === "object" && !Array.isArray(row.override)) {
+        overridesByEvent.set(key, [...(overridesByEvent.get(key) ?? []), { occurrenceStart, override: row.override as Record<string, unknown> }]);
+      } else {
+        exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), occurrenceStart]);
+      }
+    }
     failureStage = "load_birthdays";
-    const birthdays = await db.query(`SELECT p.user_id, p.display_name, p.birthday FROM profiles p
+    const birthdays = await db.query(`SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
         WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
           SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
         )))`, [user.id]);
     failureStage = "load_relationship_dates";
     const relationshipDates = await db.query("SELECT id, kind, title, event_date, show_in_calendar, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE", []);
     failureStage = "load_children";
-    const children = await db.query("SELECT id, display_name, birthday FROM couple_children WHERE show_in_calendar=TRUE", []);
+    const children = await db.query(birthdaySources(false), []);
+    const pair = await db.query(`SELECT membership_id FROM couple_members WHERE couple_id=
+      (SELECT couple_id FROM couple_members WHERE user_id=$1) ORDER BY membership_id`,[user.id]);
+    const shared = new Set([
+      ...children.rows.filter(r=>r.visibility==="partner").map(r=>"auto-birthday-"+r.id),
+      ...birthdays.rows.filter(r=>r.birthday_visibility==="partner").map(r=>"auto-birthday-"+r.user_id),
+      ...relationshipDates.rows.filter(r=>!r.sensitive).map(r=>"auto-date-"+r.id),
+    ]);
+    failureStage = "load_vehicles";
+    const vehicles = await db.query(vehicleSelect);
     failureStage = "build_automatic_events";
     const automaticEvents = buildAutomaticCalendarEvents({
-      birthdays: birthdays.rows.map((row) => ({ user_id: row.user_id, display_name: row.display_name, birthday: row.birthday })),
+      birthdays: birthdays.rows,
       relationshipDates: relationshipDates.rows,
       children: children.rows,
     }, from, to);
+    const vehicleEvents = buildVehicleEvents(vehicles.rows, from, to);
     const userEvents = result.rows.map((row) => ({
       id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
@@ -96,13 +118,16 @@ export async function GET(request: Request) {
     failureStage = "expand_user_calendar_events";
     const expandedUserEvents = expandCalendarEvents(userEvents, from, to);
     failureStage = "expand_automatic_calendar_events";
-    const expandedAutomaticEvents = expandCalendarEvents(automaticEvents, from, to);
+    const expandedAutomaticEvents = expandCalendarEvents([...automaticEvents, ...vehicleEvents], from, to);
     failureStage = "resolve_calendar_photo_links";
     const expanded = [...expandedUserEvents, ...expandedAutomaticEvents].map((event) => {
       const links = Array.isArray(event.linkedPhotoLinks) ? event.linkedPhotoLinks as Array<{ photoId?: string; occurrenceStart?: string | null }> : [];
       const seriesStart = event.seriesOccurrenceStart ?? event.occurrenceStart;
       const relevant = links.filter((link) => link.occurrenceStart === null || link.occurrenceStart === seriesStart);
-      return { ...event, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
+      const source = /^auto-(?:date|birthday)-[0-9a-f-]{36}/u.exec(String(event.id))?.[0];
+      const canRemind = pair.rowCount===2 && (event.automatic ? shared.has(source??"") :
+        event.scope==="couple" && event.visibility==="partner" && isSharedCategory(event.category));
+      return { ...event, canRemind, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
     });
     return NextResponse.json({ events: expanded.sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store, private", Vary: "Cookie" } });
   } catch (error) {

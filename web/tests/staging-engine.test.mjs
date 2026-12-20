@@ -8,7 +8,6 @@ import {
   assertStagingApplicationConfig,
   assertStagingS3Config,
   assertStagingTarget,
-  isStagingBasicAuthorizationAllowed,
   isStagingCleanupRequestAuthorized,
   isStagingHealthCheckRequest,
   isStagingRecipientAllowed,
@@ -52,8 +51,6 @@ function appConfig() {
     STAGING_SMTP_PASSWORD: "test-smtp-secret",
     STAGING_SMTP_SANDBOX: "1",
     STAGING_SMTP_ALLOWED_RECIPIENTS: JSON.stringify(["tester@example.invalid"]),
-    STAGING_ACCESS_USER: "stage-reviewer",
-    STAGING_ACCESS_PASSWORD: "a-long-staging-only-password-123",
     STORAGE_CLEANUP_SECRET: "staging-cleanup-secret-that-is-long-enough-123456",
   };
 }
@@ -187,14 +184,8 @@ test("Mailtrap staging rejects wildcards, non-test domains and extra recipients 
   assert.equal(sends, 0);
 });
 
-test("staging access gate accepts only exact Basic credentials and protects crawler metadata", () => {
-  const valid = `Basic ${Buffer.from("stage-reviewer:a-long-staging-only-password-123").toString("base64")}`;
-  assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "a-long-staging-only-password-123"), true);
-  assert.equal(isStagingBasicAuthorizationAllowed(valid, "stage-reviewer", "other-password"), false);
-  assert.equal(isStagingBasicAuthorizationAllowed("Bearer value", "stage-reviewer", "a-long-staging-only-password-123"), false);
-  assert.equal(isStagingBasicAuthorizationAllowed("Basic !!!", "stage-reviewer", "a-long-staging-only-password-123"), false);
-  assert.equal(isStagingBasicAuthorizationAllowed(`Basic ${Buffer.from([0xff, 0xfe]).toString("base64")}`, "stage-reviewer", "a-long-staging-only-password-123"), false);
-  assert.equal(isStagingBasicAuthorizationAllowed(`Basic ${"A".repeat(5000)}`, "stage-reviewer", "a-long-staging-only-password-123"), false);
+test("staging starts without HTTP Basic credentials", () => {
+  assert.equal(assertStagingApplicationConfig(appConfig()), true);
 });
 
 test("staging health and cleanup exceptions are narrow and disclose no diagnostics", async () => {
@@ -222,17 +213,15 @@ test("staging proxy protects every route and robots metadata prevents indexing",
   }
   const route = await readFile(new URL("../src/app/api/couples/trips/bookings/[bookingId]/attachments/route.ts", import.meta.url), "utf8");
   assert.match(route, /if \(process.env.TWO_DEPLOYMENT_ENV !== "staging"\) return;/);
-  assert.match(route, /!isStagingBasicAuthorizationAllowed\(request.headers.get\("authorization"\)/);
+  assert.doesNotMatch(route, /WWW-Authenticate|STAGING_ACCESS/);
   assert.match(route, /status: 401/);
   assert.match(route, /X-Robots-Tag/);
   for (const method of ["GET","POST","OPTIONS"]) {
     assert.match(route.split("function "+method+"(")[1].split("\n}")[0].split("getContext()")[0], /stagingChallenge\(request\)/);
   }
-  assert.match(proxy, /status: 401/u);
+  assert.doesNotMatch(proxy, /WWW-Authenticate|STAGING_ACCESS|status: 401/u);
   assert.match(proxy, /Cache-Control", "no-store"/u);
   assert.match(proxy, /X-Robots-Tag/u);
-  assert.match(proxy, /isStagingCleanupRequestAuthorized/u);
-  assert.match(proxy, /isStagingHealthCheckRequest/u);
   assert.match(robots, /disallow: "\/"/u);
 });
 

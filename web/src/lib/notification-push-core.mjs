@@ -152,11 +152,22 @@ function isoInstant(value) {
 }
 
 function subtractDateOnlyDays(value, days) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isInteger(days) || days < 0 || days > 7) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isInteger(days) || days < 0 || days > 30) return null;
   const date = new Date(`${value}T00:00:00.000Z`);
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
   date.setUTCDate(date.getUTCDate() - days);
   return date.toISOString().slice(0, 10);
+}
+
+// Subtract local calendar days before converting 09:00 to an instant, even
+// across a DST change. Each delivery points back to the same due-date event.
+function automaticReminderDates(event) {
+  const date = String(event.startsAt ?? "").slice(0, 10);
+  if (event.advance) return [];
+  if (Number.isInteger(event.reminderDays)) return [subtractDateOnlyDays(date, event.reminderDays)].filter(Boolean);
+  return event.category === "vehicle"
+    ? [7, 1, 0].map((days) => subtractDateOnlyDays(date, days)).filter(Boolean)
+    : [date];
 }
 
 function addSchedule(output, key, kind, instant, now, settings) {
@@ -200,11 +211,12 @@ export function buildNotificationDeliveryCandidates({ events = [], automaticEven
   }
 
   for (const event of automaticEvents) {
-    const kind = event.category === "birthday" ? "birthday" : "anniversary";
+    const kind = event.category === "vehicle" ? "event" : event.category === "birthday" ? "birthday" : "anniversary";
     if (!categoryEnabled(kind, settings)) continue;
-    const date = String(event.startsAt ?? "").slice(0, 10);
-    const scheduledAt = localDateTimeToInstant(date, "09:00", settings.timeZone);
-    if (scheduledAt) addSchedule(output, automaticKey(event.id, date), kind, scheduledAt, instant, settings);
+    for (const date of automaticReminderDates(event)) {
+      const scheduledAt = localDateTimeToInstant(date, "09:00", settings.timeZone);
+      if (scheduledAt) addSchedule(output, automaticKey(event.id, date), kind, scheduledAt, instant, settings);
+    }
   }
 
   for (const entry of entries) {
@@ -240,7 +252,7 @@ export function resolveReminderTag(tag, { events, automaticEvents, entries }) {
     }
   }
   for (const event of automaticEvents) {
-    if (notificationDeliveryTag(automaticKey(event.id, event.startsAt.slice(0,10))) === tag)
+    if (automaticReminderDates(event).some((date) => notificationDeliveryTag(automaticKey(event.id, date)) === tag))
       return { tab:"calendar", event:event.id, eventDate:event.startsAt };
   }
   for (const entry of entries) {

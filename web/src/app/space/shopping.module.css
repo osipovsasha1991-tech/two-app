@@ -1,4 +1,10 @@
 .panel,.home {color:var(--forest); min-width:0; overflow-wrap:anywhere; align-self:start}
+.actions {position:relative}
+.actions summary {width:44px;min-height:44px;display:grid;place-items:center;cursor:pointer;list-style:none}
+.actions summary::-webkit-details-marker {display:none}
+.actions[open] {display:flex;align-items:center;flex-wrap:wrap}
+.actions>div {display:flex;flex-wrap:wrap}
+
 .panel {margin:1rem auto;max-width:48rem}
 .home,.card,.row {background:var(--paper);border:1px solid var(--line);border-radius:1.15rem}
 .home {padding:1rem}

@@ -65,6 +65,14 @@ test("service worker displays neutral Russian text, updates badge and only navig
  await dispatch("push",{data:{json:()=>({tag:reminder})}});
  await dispatch("notificationclick",{notification:{...shown.at(-1),close(){}}});
  assert.equal(focused,"https://two.test/space?tab=calendar&reminder="+reminder);
+ const partner={type:"partner_reminder",tag:reminder,title:"TWO · Напоминание о событии",body:"Ужин · 18 декабря 2026 г. в 19:30",url:"https://other.invalid"};
+ await dispatch("push",{data:{json:()=>partner}});
+ assert.equal(shown.at(-1).title,partner.title);
+ assert.equal(shown.at(-1).body,partner.body);
+ await dispatch("notificationclick",{notification:{...shown.at(-1),close(){}}});
+ assert.equal(focused,"https://two.test/space?tab=calendar&reminder="+reminder);
+ await dispatch("push",{data:{json:()=>({...partner,title:"TWO",body:"private"})}});
+ assert.equal(shown.at(-1).body,"У вас новое напоминание.");
  windows[0].postMessage=(_,ports)=>ports[0].postMessage(false);
  await dispatch("notificationclick",{notification:{data:{hint},close(){}}});
  assert.equal(windows[1].url,"https://two.test/space?tab=chats&push="+hint);

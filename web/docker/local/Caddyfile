@@ -12,6 +12,12 @@ https://two.test:13443 {
 		}
 	}
 	handle {
-		reverse_proxy app:3000
+		reverse_proxy app:3000 {
+			# Retire idle upstream sockets before Node's 5s keep-alive limit.
+			# Never replay a POST when the upstream closes a connection.
+			transport http {
+				keepalive 2s
+			}
+		}
 	}
 }

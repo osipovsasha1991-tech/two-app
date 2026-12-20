@@ -7,7 +7,7 @@ import { createToken } from "@/lib/auth";
 const COOKIE_NAME = "two_session";
 const SESSION_DURATION_DAYS = 30;
 
-export async function createSession(userId: string): Promise<void> {
+export async function createSession(userId: string, deadline?: number): Promise<void> {
   const token = createToken();
   const tokenHash = await sessionDigest(token);
   const cookieStore = await cookies();
@@ -18,6 +18,10 @@ export async function createSession(userId: string): Promise<void> {
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + SESSION_DURATION_DAYS);
+  if (deadline !== undefined) {
+    if (!Number.isFinite(deadline) || deadline <= Date.now()) throw new Error("Session window ended");
+    expiresAt.setTime(Math.min(expiresAt.getTime(), deadline));
+  }
 
   await db.query(
     `INSERT INTO sessions (user_id, token_hash, expires_at)

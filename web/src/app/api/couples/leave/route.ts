@@ -12,11 +12,22 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401 });
   if (!(await consumeRateLimit(`couple-leave:user:${user.id}`, 3, 3600))) return jsonTooManyRequests();
 
+  const blocking = new URL(request.url).pathname.replace(/\/$/,"") === "/api/safety/block";
+  let blockTarget = "";
   let confirmSoloDeletion = false;
   try {
     const body: unknown = await readBoundedJson(request, 16 * 1024);
     if (!body || typeof body !== "object") return NextResponse.json({ error: "Проверьте подтверждение выхода." }, { status: 400 });
-    const value = (body as Record<string, unknown>).confirmSoloSpaceDeletion;
+    const input = body as Record<string, unknown>;
+    if (blocking) {
+      if (input.confirm !== true || typeof input.partnerId !== "string" || !input.partnerId || input.partnerId === user.id) {
+        return NextResponse.json({ error:"Подтвердите блокировку партнёра." },{status:400});
+      }
+      blockTarget = input.partnerId;
+    } else if (input.partnerId !== undefined) {
+      return NextResponse.json({ error:"Проверьте действие." },{status:400});
+    }
+    const value = input.confirmSoloSpaceDeletion;
     if (value !== undefined && typeof value !== "boolean") return NextResponse.json({ error: "Проверьте подтверждение выхода." }, { status: 400 });
     confirmSoloDeletion = value === true;
   } catch {
@@ -54,6 +65,13 @@ export async function POST(request: Request) {
       "SELECT user_id, role FROM couple_members WHERE couple_id = $1 ORDER BY user_id",
       [coupleId]
     );
+    if (blocking) {
+      if (memberResult.rows.length !== 2 || !memberResult.rows.some(row => row.user_id === blockTarget)) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error:"Состав пары изменился. Обновите страницу." },{status:409});
+      }
+      await client.query("INSERT INTO partner_blocks(blocker,blocked) VALUES ($1,$2) ON CONFLICT DO NOTHING",[user.id,blockTarget]);
+    }
     const departure = planCoupleDeparture(memberResult.rows, user.id, confirmSoloDeletion);
 
     if (departure.kind === "confirm-solo-deletion") {
@@ -85,7 +103,8 @@ export async function POST(request: Request) {
         [coupleId, departure.newOwnerId]
       );
     }
-    await client.query("DELETE FROM couple_members WHERE couple_id = $1 AND user_id = $2", [coupleId, user.id]);
+    const removed = await client.query("DELETE FROM couple_members WHERE couple_id = $1 AND user_id = $2", [coupleId, user.id]);
+    if (removed.rowCount !== 1) throw new Error("Member changed");
     await client.query("COMMIT");
     return NextResponse.json({ success: true, spaceDeleted: false, ownershipTransferred: Boolean(departure.newOwnerId), message: "Вы вышли из пространства. Оно и общие записи остались второму участнику." }, { headers: { "Cache-Control": "no-store" } });
   } catch {
