@@ -108,6 +108,13 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
 
+  function clearPreferenceForm() {
+    setEditingPreference(null);
+    setAnswer("");
+    setCustomCategory("");
+    if (hasCouple) setPreferenceVisibility("partner");
+  }
+
   async function submitPreference(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true); setMessage("");
@@ -120,7 +127,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
         : { categoryKey: key, categoryLabel, answer, visibility: preferenceVisibility }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось сохранить ответ.");
-      setAnswer(""); setCustomCategory(""); setEditingPreference(null); await load();
+      clearPreferenceForm(); await load();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить ответ."); }
     finally { setBusy(false); }
   }
@@ -263,7 +270,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
           {categoryKey === "custom" && <label className="grid gap-1 text-sm">Название категории<input required maxLength={100} value={customCategory} onChange={(event) => setCustomCategory(event.target.value)} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>}
           <label className="grid gap-1 text-sm">Твой ответ<input required maxLength={1000} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Можно добавить несколько ответов" className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3" /></label>
           <label className="grid gap-1 text-sm">Кто увидит ответ<select value={preferenceVisibility} onChange={(event) => setPreferenceVisibility(event.target.value as "private" | "partner")} className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-3 py-3"><option value="partner">Мой партнёр</option><option value="private">Только я</option></select></label>
-          <div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)] disabled:opacity-60">{busy ? "Сохраняем…" : editingPreference ? "Сохранить ответ" : "Добавить ответ"}</button>{editingPreference && <button type="button" disabled={busy} onClick={() => { setEditingPreference(null); setAnswer(""); }} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div>
+          <div className="flex gap-2"><button data-button-variant="primary" disabled={busy} className="flex-1 rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)] disabled:opacity-60">{busy ? "Сохраняем…" : editingPreference ? "Сохранить ответ" : "Добавить ответ"}</button>{editingPreference && <button type="button" disabled={busy} onClick={clearPreferenceForm} className="rounded-xl border border-[var(--line)] px-4 py-3 text-sm">Отмена</button>}</div>
         </form>
         <div className="grid gap-3">{preferences.map((item) => <article key={item.id} className="rounded-xl border border-[var(--line)] p-4"><div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-medium">{item.categoryLabel}</h3><p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{item.answer}</p><p className="mt-2 text-xs text-[var(--gold)]">{item.isMine ? item.visibility === "partner" ? "Видно партнёру" : "Личный ответ" : "Ответ партнёра"}</p></div>{item.isMine && <div className="flex gap-3"><button type="button" onClick={() => editPreference(item)} className="text-sm text-[var(--forest)]">Изменить</button><button type="button" onClick={() => setConfirmDelete({ kind: "preference", id: item.id, label: item.answer })} className="text-sm text-[var(--color-error)]">Удалить</button></div>}</div>{item.isMine && <div className="mt-3 flex flex-wrap gap-2"><button type="button" disabled={busy || item.visibility === "private"} onClick={() => void updatePreference(item, { visibility: "private" })} className="rounded-full border border-[var(--line)] px-3 py-1.5 text-xs">Скрыть от партнёра</button><button type="button" disabled={busy || item.visibility === "partner"} onClick={() => void updatePreference(item, { visibility: "partner" })} className="rounded-full border border-[var(--line)] px-3 py-1.5 text-xs">Показать партнёру</button></div>}</article>)}{!preferences.length && <p className="text-sm text-[var(--muted)]">Заполни первый ответ — здесь будут собираться твои предпочтения.</p>}</div>
       </div>}

@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     const album = parseAlbum(body as Record<string, unknown>);
     if (!album) return NextResponse.json({ error: "Проверьте название, описание и период альбома." }, { status: 400, headers: noStore });
     const input = body as Record<string, unknown>;
-    const visibility = input.visibility === undefined ? "private" : input.visibility;
+    const visibility = input.visibility === undefined ? "shared" : input.visibility;
     if (visibility !== "shared" && visibility !== "private") return NextResponse.json({ error: "Выберите доступ к альбому." }, { status: 400, headers: noStore });
     const calendarEventId = input.calendarEventId === undefined || input.calendarEventId === null || input.calendarEventId === "" ? null : input.calendarEventId;
     if (calendarEventId !== null && !isUuid(calendarEventId)) return NextResponse.json({ error: "Событие путешествия не найдено." }, { status: 400, headers: noStore });
