@@ -253,11 +253,8 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     setMessage("");
     try {
       const startIso = allDay ? `${eventDate}T00:00:00.000Z` : zonedLocalDateTimeToIso(eventDate, eventTime, timeZone);
-      // Keep an existing all-day range when editing its details without moving it.
-      const original = allDay && editingId ? events.find((item) => item.id === editingId) : null;
-      const keepRange = original?.allDay && original.startsAt.slice(0, 10) === eventDate && original.endsAt?.slice(0, 10) === eventEndDate;
       const endIso = allDay
-        ? `${keepRange ? eventEndDate : eventDate}T23:59:59.999Z`
+        ? `${eventEndDate || eventDate}T23:59:59.999Z`
         : eventEndDate ? zonedLocalDateTimeToIso(eventEndDate, eventEndTime || eventTime, timeZone) : null;
       const startsAt = startIso ? new Date(startIso) : null;
       const endsAt = endIso ? new Date(endIso) : null;
@@ -423,13 +420,11 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     {(showForm || openCreateEvent) && <AppDialog title={editingId ? "Изменить событие" : "Новое событие"} description="Событие сохранится в вашем личном или общем календаре." onClose={() => { setShowForm(false); resetForm(); onCreateEventHandled?.(); }} closeDisabled={busy} stickyHeader showCloseButton closeButtonLabel="Закрыть окно события">
       <form onSubmit={createEvent} className="grid grid-cols-1 gap-3">
         <label className="grid gap-1 text-sm">Название<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
-        <div className={allDay ? "grid grid-cols-1" : "grid grid-cols-1 gap-3 sm:grid-cols-2"}>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="grid min-w-0 gap-1 text-sm">Дата начала<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="date" required value={eventDate} onChange={(event) => setEventDate(event.target.value)} /></span></label>
-          {!allDay && <>
-            <label className="grid min-w-0 gap-1 text-sm">Время начала<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} /></span></label>
-            <label className="grid min-w-0 gap-1 text-sm">Дата окончания<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="date" min={eventDate} value={eventEndDate} onChange={(event) => setEventEndDate(event.target.value)} /></span></label>
-            <label className="grid min-w-0 gap-1 text-sm">Время окончания<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="time" disabled={!eventEndDate} value={eventEndTime} onChange={(event) => setEventEndTime(event.target.value)} /></span></label>
-          </>}
+          {!allDay && <label className="grid min-w-0 gap-1 text-sm">Время начала<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} /></span></label>}
+          <label className="grid min-w-0 gap-1 text-sm">Дата окончания<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="date" min={eventDate} value={eventEndDate} onChange={(event) => setEventEndDate(event.target.value)} /></span></label>
+          {!allDay && <label className="grid min-w-0 gap-1 text-sm">Время окончания<span className="date-time-field rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3"><input type="time" disabled={!eventEndDate} value={eventEndTime} onChange={(event) => setEventEndTime(event.target.value)} /></span></label>}
         </div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allDay} onChange={(event) => setAllDay(event.target.checked)} />Весь день</label>
         <label className="grid gap-1 text-sm">Календарь<select value={scope} disabled={Boolean(editingId)} onChange={(event) => setScope(event.target.value as "personal" | "couple")} className="rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3 disabled:opacity-70"><option value="personal">Только для меня</option>{hasCouple && <option value="couple">Общее событие</option>}</select></label>
