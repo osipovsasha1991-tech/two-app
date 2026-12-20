@@ -418,9 +418,16 @@ private struct ChatRoom: View {
                 .modifier(TranscriptVisibility(visible:$visible))
                 .accessibilityIdentifier("chat.transcript")
                 .onChange(of:writing) { _,focused in
-                    if focused, let last = history.rows.last {
-                        reader.scrollTo(last.id,anchor:.bottom)
-                    }
+                    guard focused, let last = history.rows.last else { return }
+                    position = last.id
+                    reader.scrollTo("transcript-end", anchor: .bottom)
+                }
+                // Lazy rows may still be measuring an earlier page when focus changes.
+                // Reconcile the final viewport once, without following subsequent manual scrolls.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    guard writing, let last = history.rows.last else { return }
+                    position = last.id
+                    reader.scrollTo("transcript-end", anchor: .bottom)
                 }
                 // Follow the keyboard animation and multi-line composer, without
                 // moving the reading position on ordinary scrolls or older-page loads.
@@ -640,7 +647,11 @@ private struct ChatRoom: View {
                 ChatFileButton(draft:draft,issue:$issue) { choosing = true }
                 TextField("Сообщение",text:$model.text,axis:.vertical)
                     .focused($writing)
-                    .lineLimit(1...5).textFieldStyle(.roundedBorder).padding(.vertical,5)
+                    .lineLimit(1...5).textFieldStyle(.plain)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Ink.wash, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Ink.detail.opacity(0.35)).allowsHitTesting(false) }
+                    .padding(.vertical, 5)
                     .accessibilityIdentifier("chat.text")
                 Button { send() } label: {
                     Image(systemName:"arrow.up.circle.fill").font(.title).minimumTapTarget()

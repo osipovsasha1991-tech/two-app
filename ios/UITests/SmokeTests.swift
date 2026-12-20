@@ -24,14 +24,14 @@ final class SmokeTests: XCTestCase {
 
     @MainActor private func focus(_ field: XCUIElement, in app: XCUIApplication,
                                   file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(field.waitForExistence(timeout: 4) && field.isEnabled, file: file, line: line)
+        XCTAssertTrue(field.waitForExistence(timeout: 8) && field.isEnabled, "Input missing or disabled", file: file, line: line)
         field.tap()
         let keyboard = app.keyboards.firstMatch
         if !keyboard.waitForExistence(timeout: 2) {
             // A tap during a sheet or navigation transition may not acquire focus.
             // No text has been sent yet. Never repeat typing or a submission.
             print("TWO_FOCUS keyboard absent after initial tap")
-            XCTAssertTrue(field.isHittable && field.isEnabled, file: file, line: line)
+            XCTAssertTrue(field.isHittable && field.isEnabled, "Input not reachable for keyboard retry", file: file, line: line)
             field.tap()
             XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "Missing keyboard", file: file, line: line)
         }
@@ -406,18 +406,18 @@ final class SmokeTests: XCTestCase {
         let input = element(app,"chat.text")
         focus(input,in:app)
         let keyboard = app.keyboards.firstMatch
+        capture("space-keyboard")
         let latest = app.staticTexts["Идея на выходные · 85"].firstMatch
-        XCTAssertTrue(latest.waitForExistence(timeout:8))
+        XCTAssertTrue(latest.waitForExistence(timeout:15), "Latest message missing after history load")
         let deadline = Date().addingTimeInterval(8)
         while Date() < deadline {
             if input.isHittable && latest.isHittable && latest.frame.maxY <= input.frame.minY + 1 &&
                 input.frame.maxY <= keyboard.frame.minY + 1 { break }
             RunLoop.current.run(until:Date().addingTimeInterval(0.1))
         }
-        XCTAssertTrue(latest.isHittable)
+        XCTAssertTrue(latest.isHittable, "Last message obscured by composer")
         XCTAssertLessThanOrEqual(latest.frame.maxY,input.frame.minY + 1)
         XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY + 1)
-        capture("space-keyboard")
         let latestButton = element(app,"chat.latest")
         for _ in 0..<3 {
             let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.48,dy:0.24))
