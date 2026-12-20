@@ -110,8 +110,8 @@ export async function GET(request: Request) {
     const userEvents = result.rows.map((row) => ({
       id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
-      timeZone: row.time_zone, recurrence: row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
-      visibility: row.visibility, canEdit: row.owner_user_id === user.id || Boolean(row.couple_id), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], overrides: overridesByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,
+      timeZone: row.time_zone, recurrence: row.recurrence?.financeId ? { frequency: "monthly", interval: 1, until: row.recurrence.until } : row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
+      visibility: row.visibility, canEdit: !row.recurrence?.financeId && (row.owner_user_id === user.id || Boolean(row.couple_id)), exceptions: exceptionsByEvent.get(String(row.id)) ?? [], overrides: overridesByEvent.get(String(row.id)) ?? [], createdAt: row.created_at, updatedAt: row.updated_at,
       linkedEntryId: row.linked_entry_id ?? null, linkedEntryTitle: row.linked_entry_title ?? null,
       linkedPhotoLinks: Array.isArray(row.linked_photo_links) ? row.linked_photo_links : [],
     }));
@@ -187,7 +187,7 @@ export async function PATCH(request: Request) {
       try {
         await client.query("BEGIN");
         const current = await client.query(`SELECT id, owner_user_id, couple_id, title, description, category, starts_at, ends_at, all_day, location, url, recurrence, reminders, time_zone, visibility
-          FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+          FROM calendar_events WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL)
             OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
         if (!current.rowCount) {
           await client.query("ROLLBACK");
@@ -242,7 +242,7 @@ export async function PATCH(request: Request) {
       try {
         await client.query("BEGIN");
         const current = await client.query(`SELECT id, owner_user_id, couple_id, starts_at, recurrence
-          FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+          FROM calendar_events WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL)
             OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
         if (!current.rowCount) {
           await client.query("ROLLBACK");
@@ -259,7 +259,7 @@ export async function PATCH(request: Request) {
           const updated = await client.query(`UPDATE calendar_events SET title=$3, description=$4, category=$5, starts_at=$6::timestamptz, ends_at=$7::timestamptz,
             all_day=$8, location=$9, url=$10, recurrence=$11::jsonb, reminders=$12::jsonb, time_zone=$13::text,
             visibility=CASE WHEN couple_id IS NOT NULL THEN 'partner' ELSE $14 END, updated_at=NOW()
-            WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) RETURNING id`,
+            WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) RETURNING id`,
           [id, user.id, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.visibility === "partner" ? "partner" : "private"]);
           if (!updated.rowCount) throw new Error("calendar_event_update_missing");
         } else {
@@ -290,7 +290,7 @@ export async function PATCH(request: Request) {
     const result = await db.query(`UPDATE calendar_events SET title=$3, description=$4, category=$5, starts_at=$6::timestamptz, ends_at=$7::timestamptz,
       all_day=$8, location=$9, url=$10, recurrence=$11::jsonb, reminders=$12::jsonb, time_zone=$13::text,
       visibility=CASE WHEN couple_id IS NOT NULL THEN 'partner' ELSE $14 END, updated_at=NOW()
-      WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1))
+      WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL) OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1))
       RETURNING id`, [id, user.id, event.title, event.description, event.category, event.startsAt, event.endsAt, event.allDay, event.location, event.url, JSON.stringify(event.recurrence), JSON.stringify(event.reminders), event.timeZone, input.visibility === "partner" ? "partner" : "private"]);
     if (!result.rowCount) return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
     return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
@@ -322,7 +322,7 @@ export async function DELETE(request: Request) {
       try {
         await client.query("BEGIN");
         const current = await client.query(`SELECT id, starts_at, recurrence FROM calendar_events
-          WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+          WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL)
             OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1)) FOR UPDATE`, [id, user.id]);
         if (!current.rowCount) {
           await client.query("ROLLBACK");
@@ -356,7 +356,7 @@ export async function DELETE(request: Request) {
       if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== occurrenceStart) return NextResponse.json({ error: "Выберите корректное повторение." }, { status: 400 });
       const exception = await db.query(`WITH target AS MATERIALIZED (
           SELECT e.id FROM calendar_events e
-          WHERE e.id=$1 AND e.recurrence->>'frequency' <> 'none'
+          WHERE e.id=$1 AND NOT (e.recurrence ? 'financeId') AND e.recurrence->>'frequency' <> 'none'
             AND ((e.owner_user_id=$3 AND e.couple_id IS NULL) OR e.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$3 LIMIT 1))
         ), inserted AS (
           INSERT INTO calendar_event_exceptions (event_id, occurrence_start, created_by)
@@ -369,7 +369,7 @@ export async function DELETE(request: Request) {
       if (!exception.rowCount) return NextResponse.json({ error: "Повторение не найдено." }, { status: 404 });
       return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
     }
-    const result = await db.query(`DELETE FROM calendar_events WHERE id=$1 AND ((owner_user_id=$2 AND couple_id IS NULL)
+    const result = await db.query(`DELETE FROM calendar_events WHERE id=$1 AND NOT (recurrence ? 'financeId') AND ((owner_user_id=$2 AND couple_id IS NULL)
       OR couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$2 LIMIT 1))`, [id, user.id]);
     if (!result.rowCount) return NextResponse.json({ error: "Событие не найдено." }, { status: 404 });
     return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
