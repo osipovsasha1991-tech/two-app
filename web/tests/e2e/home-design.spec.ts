@@ -1,32 +1,43 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("Оформление главной сохраняется отдельно для каждого аккаунта", async ({ page }) => {
-  test.setTimeout(120_000);
-  let id = "person-a";
+async function mockSpace(page: Page, account: () => string) {
   const couple = { id: "pair", name: "Наш мир", created_at: "2025-01-01", role: "owner" };
-  const members = [{ user_id: id, display_name: "Саша" }, { user_id: "person-b", display_name: "Алина" }];
+  const members = [{ user_id: "person-a", display_name: "Саша" }, { user_id: "person-b", display_name: "Алина" }];
   await page.route("**/api/**", route => {
+    const id = account();
     const responses: Record<string, unknown> = {
-      "/api/auth/me": { user: { id } },
+      "/api/auth/me": { user: { id }, messagingEnabled: true },
       "/api/couples/mine": { couple, members },
       "/api/profile": { profile: { id, displayName: "Саша" } },
       "/api/couples/entries": { entries: [] },
+      "/api/notifications": { notifications: [], unreadCount: 2, settings: {} },
+      "/api/calendar/events": { events: [] },
+      "/api/couples/photos": { photos: [] },
+      "/api/couples/albums": { albums: [] },
+      "/api/couples/shopping-lists": { lists: [{ id: "list", name: "Для дома", itemCount: 3, purchasedCount: 1 }] },
       "/api/home/summary": {
+        nextTrip: { title: "Новый год", daysUntil: 10, calendarEventId: "trip" },
+        recentMemories: [{ id: "lake", caption: "Озеро", url: "/home/lake.webp" }],
         couple, daysTogether: 365, daysFromRelationshipStart: true,
         nextEvents: [{ id: "date", title: "Ужин вдвоём", startsAt: "2027-01-10T16:00:00Z", allDay: false }],
       },
     };
-    return route.fulfill({ json: responses[new URL(route.request().url()).pathname] ?? {} });
+    return route.fulfill({ json: responses[new URL(route.request().url()).pathname] ?? { data: { items: [], unread: 0 } } });
   });
+}
 
+test("Оформление сохраняется отдельно для каждого аккаунта", async ({ page }) => {
+  test.setTimeout(120_000);
+  let id = "person-a";
+  await mockSpace(page, () => id);
   await page.goto("/space");
   const classic = page.locator(".home-overview");
-  await expect(classic).toBeVisible();
+  await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
   for (const design of ["night", "editorial", "today", "classic"]) {
-    await page.locator(".bottom-nav").getByText("Профиль").click();
+    await page.locator(".bottom-nav").getByRole("button", { name: "Профиль" }).click();
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await page.locator(`input[name="home-design"][value="${design}"]`).check();
-    await page.locator(".bottom-nav").getByText("Главная").click();
+    await page.locator(".bottom-nav").getByRole("button", { name: "Главная" }).click();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
     await page.reload();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
@@ -38,13 +49,101 @@ test("Оформление главной сохраняется отдельн�
     await expect(home.getByText("365 дней вместе", { exact: true })).toBeVisible();
     await expect(home.getByText("Ужин вдвоём")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    if (design === "night") {
+    if (design === "editorial") {
       id = "person-b";
       await page.reload();
-      await expect(classic).toBeVisible();
+      await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
       id = "person-a";
       await page.reload();
-      await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
+      await expect(page.locator("main")).toHaveAttribute("data-home-design", "editorial");
+    }
+  }
+});
+
+for (const design of ["night", "editorial", "today"]) {
+  test(`Тема ${design} охватывает все вкладки и сохраняет контраст`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await mockSpace(page, () => "person-a");
+    await page.addInitScript(value => localStorage.setItem("two:home-design:person-a", value), design);
+    await page.goto("/space");
+    const shell = page.locator("main.app-shell");
+    await expect(shell).toHaveAttribute("data-home-design", design);
+    await expect(page.locator(".topbar > button > span")).toHaveText("2");
+    await expect(page.locator(".home-content-grid")).toContainText("Для дома");
+    await expect(page.locator("[data-home-trip]")).toHaveCSS("background-image", /webp/);
+    const contrast = await page.locator(".topbar > button, .topbar > button > span, .nav-item.active > span").evaluateAll(elements => {
+      function luminance(color: string) {
+        const [r, g, b] = (color.match(/[\d.]+/g) ?? []).map(n => Number(n) / 255)
+          .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      return elements.map(el => {
+        const style = getComputedStyle(el);
+        const bg = style.backgroundColor === "rgba(0, 0, 0, 0)" ? getComputedStyle(el.parentElement!).backgroundColor : style.backgroundColor;
+        const a = luminance(style.color);
+        const b = luminance(bg);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      });
+    });
+    expect(contrast).toHaveLength(5);
+    expect(Math.min(...contrast)).toBeGreaterThanOrEqual(4.5);
+    const background = await shell.evaluate(el => getComputedStyle(el).backgroundColor);
+    const themeColor = await page.locator("html").evaluate(el => getComputedStyle(el).getPropertyValue("--color-background").trim());
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", themeColor);
+    expect(await page.locator("html").evaluate(el => getComputedStyle(el).backgroundColor)).toBe(background);
+    if (design === "night") {
+      const colors = await page.locator(".home-content-grid > section:not([data-home-trip])")
+        .evaluateAll(cards => cards.map(el => getComputedStyle(el).backgroundColor));
+      expect(colors.length).toBeGreaterThanOrEqual(3);
+      expect(colors.every(color => color === "rgb(25, 47, 37)")).toBe(true);
+    }
+    const panels = ["calendar", "memories", "collection", "chats", "profile"];
+    for (const [index, tab] of panels.entries()) {
+      await page.locator(".bottom-nav button").nth(index + 1).click();
+      await expect(page.locator(`[data-space-tab="${tab}"]`)).toBeVisible();
+      await expect(shell).toHaveAttribute("data-home-design", design);
+      await expect(shell).toHaveCSS("background-color", background);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+    await page.getByRole("button", { name: "Настройки аккаунта" }).click();
+    await expect(page.getByRole("group", { name: "Оформление приложения" })).toBeVisible();
+    await expect(page.locator('input[name="home-design"]:checked')).toHaveValue(design);
+  });
+}
+
+test("Вечер по умолчанию — доступные вкладки, вибрация и уменьшение движения", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await mockSpace(page, () => "person-a");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "vibrate", { configurable: true, value: (ms: number) => {
+      document.body.dataset.pulses = (document.body.dataset.pulses ?? "") + ms + ",";
+      return true;
+    } });
+  });
+  await page.goto("/space");
+  const menu = page.getByRole("navigation", { name: "Основная навигация" });
+  await expect(menu.locator("button svg")).toHaveCount(6);
+  await menu.getByRole("button", { name: "Коллекция" }).click();
+  await expect(menu.locator(".active")).toContainText("Коллекция");
+  await expect(menu.locator(".active > span:last-child")).toHaveCSS("opacity", "1");
+  await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
+  await menu.getByRole("button", { name: "Коллекция" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => Object.defineProperty(navigator, "vibrate", { value: undefined }));
+  for (const width of [320, 375, 430]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const name of ["Главная", "Календарь", "Истории", "Коллекция", "Чаты", "Профиль"]) {
+      const button = menu.getByRole("button", { name });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+      await expect(button.locator("span").last()).toHaveCSS("opacity", "1");
+      expect(await menu.evaluate(nav => [...nav.querySelectorAll("button")].every(el => {
+        const label = el.lastElementChild!;
+        return el.clientWidth >= 44 && el.clientHeight >= 44 && el.getBoundingClientRect().right <= innerWidth &&
+          (el.hasAttribute("aria-current") ? label.clientWidth >= label.scrollWidth - 1 : label.clientWidth === 0);
+      }))).toBe(true);
     }
   }
 });

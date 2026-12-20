@@ -1,8 +1,8 @@
 "use client";
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
-import { HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
-import homeStyles from "./home-design.module.css";
+import { DEFAULT_DESIGN, HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
+import "./space-themes.css";
 import { useUpdateBlocker } from "../pwa-activity";
 import { APP_VERSION } from "../pwa-version";
 import {ShareProvider} from "./smart-cards";
@@ -35,6 +35,15 @@ const tabs = [
   { id: "chats", icon: <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 11a9 8 0 0 1-9 8l-4-.7L3 21l1.5-5A9 8 0 1 1 21 11Z"/><path d="M8 10h8m-8 4h5"/></svg>, label: "Чаты" },
   { id: "profile", icon: "∞", label: "Профиль" },
 ];
+
+const eveningIcons: Record<string, string> = {
+  home: "M3.5 10 12 3l8.5 7v9a2 2 0 0 1-2 2H15v-7H9v7H5.5a2 2 0 0 1-2-2Z",
+  calendar: "M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM8 3v4m8-4v4M3 10h18M8 14h.2m3.8 0h.2m3.8 0h.2M8 17.5h.2m3.8 0h.2",
+  memories: "M12 21C9 18.5 2.5 14 2.5 8.7 2.5 3.2 9 1.4 12 6.2 15 1.4 21.5 3.2 21.5 8.7 21.5 14 15 18.5 12 21Z",
+  collection: "M2 9l5-6h10l5 6-10 12L2 9Zm0 0h20M12 21 8 9l4-6 4 6-4 12",
+  chats: "M21.5 11.6a9.3 8.8 0 0 1-9.5 8.8 11 11 0 0 1-4.4-.9L3 21l1.2-4.6a8.6 8.6 0 0 1-1.7-4.8 9.5 8.8 0 0 1 19 0ZM8 10h8m-8 4h5",
+  profile: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 0 1 16 0",
+};
 
 export type CoupleMember = {
   user_id: string;
@@ -98,7 +107,15 @@ export default function Home() {
   const [leavingCouple, setLeavingCouple] = useState(false);
   const [leaveMessage, setLeaveMessage] = useState("");
   const [profileId, setProfileId] = useState("");
-  const [homeDesign, setHomeDesign] = useState<HomeDesign>("classic");
+  const [homeDesign, setHomeDesign] = useState<HomeDesign>(DEFAULT_DESIGN);
+  useEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (checkingAuth || !meta || homeDesign === "classic") return;
+    const original = meta.content;
+    meta.content = getComputedStyle(document.documentElement).getPropertyValue("--color-background").trim();
+    return () => { meta.content = original; };
+  }, [homeDesign, checkingAuth]);
+
   const [profileName, setProfileName] = useState("");
   const [profileBirthday, setProfileBirthday] = useState("");
   const [profileBirthdayVisibility, setProfileBirthdayVisibility] = useState<"private" | "partner">("partner");
@@ -643,7 +660,7 @@ export default function Home() {
   const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
   const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
-    <main className={`app-shell ${homeStyles.shell}`} data-home-design={activeTab === "home" ? homeDesign : undefined}>
+    <main className="app-shell" data-home-design={homeDesign}>
 
       <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
         activateTab("profile", false);
@@ -717,7 +734,7 @@ export default function Home() {
             <div className="home-content-grid">
                 {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : homeSummary?.nextTrip && <section className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+                : homeSummary?.nextTrip && <section data-home-trip className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
               {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.nextTasks?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
               {homeSummary?.errors?.includes("partnerWishlist") ? <section role="status" className="home-section-error"><p>Не удалось загрузить желания партнёра.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
@@ -849,9 +866,20 @@ export default function Home() {
             className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
             data-button-variant={activeTab === tab.id ? "primary" : "secondary"}
             aria-current={activeTab === tab.id ? "page" : undefined}
-            onClick={() => activateTab(tab.id)}
+            onClick={() => {
+              activateTab(tab.id);
+              if (homeDesign === "night" && activeTab !== tab.id) navigator.vibrate?.(8);
+            }}
           >
-            <span className="nav-icon"><span aria-hidden="true">{tab.icon}</span>{tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}</span>
+            <span className="nav-icon">
+              {homeDesign === "night" ? (
+                <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={eveningIcons[tab.id]} />
+                </svg>
+              ) : <span aria-hidden="true">{tab.icon}</span>}
+              {tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}
+            </span>
             {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
               : <span>{tab.label}</span>}
           </button>
