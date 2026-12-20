@@ -24,7 +24,7 @@ const modules: Module[] = [
   { id: "shopping", title: "Покупки", description: "Общие списки для повседневных дел", kind: "collection", category: "shopping", icon: "M3 7h18l-2 14H5z M8 10V6a4 4 0 0 1 8 0v4" },
   { id: "task", title: "Планы и задачи", description: "Договорённости, сроки и маленькие шаги", kind: "collection", category: "task", icon: "M5 3h14v18H5z M8 8l2 2 5-4 M8 15h8" },
   { id: "trips", title: "Путешествия", description: "Маршруты, брони, общий бюджет и воспоминания", kind: "trips", icon: "M4 7h16v13H4z M9 7V4h6v3 M8 7v13 M16 7v13" },
-  { id: "finance", title: "Финансы", description: "Расходы, справедливые доли и бюджеты пары", kind: "finance", icon: "M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7 M21 13h-6v3h6" },
+  { id: "finance", title: "Финансы", description: "Зарплата, долги, платежи и общий бюджет", kind: "finance", icon: "M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7 M21 13h-6v3h6" },
   { id: "place", title: "Места", description: "Адреса, куда хочется прийти вдвоём", kind: "collection", category: "place", icon: "M20 10q0 5-8 12Q4 15 4 10a8 8 0 0 1 16 0 M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0" },
   { id: "note", title: "Заметки", description: "Мысли и важные мелочи рядом", kind: "note", icon: "M5 3h14v13l-5 5H5z M14 21v-5h5 M8 8h8 M8 12h5" },
   { id: "link", title: "Ссылки", description: "Полезное и вдохновляющее в одном месте", kind: "collection", category: "link", icon: "M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2 M14 10a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" },
