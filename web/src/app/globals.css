@@ -1899,7 +1899,8 @@ a:focus-visible:not([data-button-variant="primary"]) {
   }
 }
 
-/* Retain the former palette as an explicit opt-in hook; no UI currently sets it. */
+/* Shared dark palette for the evening design and the legacy opt-in. */
+html:has(.app-shell[data-home-design="night"]),
 html[data-theme="dark"] {
   color-scheme: dark;
   --color-background: #191d19;

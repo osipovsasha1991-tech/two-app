@@ -40,7 +40,7 @@ export function HomeDesignPicker({ account, value, onChange }: {
   }
 
   return <fieldset className={s.picker}>
-    <legend>Оформление главной</legend>
+    <legend>Оформление приложения</legend>
     {designs.map(([id, title, caption, image]) => (
       <label key={id}>
         <span className={s.sample} style={image ? { backgroundImage: `url(/home/${image}.webp)` } : undefined}>

@@ -2,7 +2,7 @@
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
 import { HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
-import homeStyles from "./home-design.module.css";
+import "./space-themes.css";
 import { useUpdateBlocker } from "../pwa-activity";
 import { APP_VERSION } from "../pwa-version";
 import {ShareProvider} from "./smart-cards";
@@ -99,6 +99,14 @@ export default function Home() {
   const [leaveMessage, setLeaveMessage] = useState("");
   const [profileId, setProfileId] = useState("");
   const [homeDesign, setHomeDesign] = useState<HomeDesign>("classic");
+  useEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (checkingAuth || !meta || homeDesign === "classic") return;
+    const original = meta.content;
+    meta.content = getComputedStyle(document.documentElement).getPropertyValue("--color-background").trim();
+    return () => { meta.content = original; };
+  }, [homeDesign, checkingAuth]);
+
   const [profileName, setProfileName] = useState("");
   const [profileBirthday, setProfileBirthday] = useState("");
   const [profileBirthdayVisibility, setProfileBirthdayVisibility] = useState<"private" | "partner">("partner");
@@ -643,7 +651,7 @@ export default function Home() {
   const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
   const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
-    <main className={`app-shell ${homeStyles.shell}`} data-home-design={activeTab === "home" ? homeDesign : undefined}>
+    <main className="app-shell" data-home-design={homeDesign}>
 
       <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
         activateTab("profile", false);
@@ -717,7 +725,7 @@ export default function Home() {
             <div className="home-content-grid">
                 {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : homeSummary?.nextTrip && <section className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+                : homeSummary?.nextTrip && <section data-home-trip className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
               {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.nextTasks?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
               {homeSummary?.errors?.includes("partnerWishlist") ? <section role="status" className="home-section-error"><p>Не удалось загрузить желания партнёра.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
