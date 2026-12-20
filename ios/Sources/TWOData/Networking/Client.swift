@@ -510,6 +510,7 @@ actor Client {
                 case "resync_required": throw ChatFault.resync
                 case "archived": throw ChatFault.archived
                 case "quota": throw Failure.input("Недостаточно места для вложений.")
+                case "unsafe_content": throw Failure.input("Уберите угрозы или оскорбления из сообщения.")
                 case "pin_limit": throw Failure.input("Открепите одно из десяти сообщений.")
                 case "upload_incomplete": throw Failure.input("Не все файлы загружены. Добавьте их заново.")
                 default: break

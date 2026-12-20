@@ -109,12 +109,12 @@ class StagingArchive(unittest.TestCase):
     def test_reject_matching_but_stale_build(self):
         for bundle in (self.app, self.widget):
             write_info(bundle, CFBundleVersion="1")
-        self.check_cli("expected CFBundleVersion 10")
+        self.check_cli("expected CFBundleVersion 11")
 
     def test_reject_mismatched_archive_metadata(self):
         write_info(self.archive, ApplicationProperties={"ApplicationPath": "Applications/TWO.app",
                                                         "CFBundleVersion": "1"})
-        self.check_cli("expected CFBundleVersion 10")
+        self.check_cli("expected CFBundleVersion 11")
 
     def test_resources(self):
         for name in ("Assets.car", "PrivacyInfo.xcprivacy"):
