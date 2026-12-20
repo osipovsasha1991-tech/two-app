@@ -147,3 +147,29 @@ test("Вечер по умолчанию — доступные вкладки, 
     }
   }
 });
+
+test("Вечер — календарь не виден под нижним меню при прокрутке", async ({ page }) => {
+  await mockSpace(page, () => "person-a");
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.goto("/space?tab=calendar");
+  const dock = page.locator(".bottom-nav");
+  await expect(page.locator(".calendar-workspace")).toBeVisible();
+  await expect(dock).toHaveCSS("background-color", "rgb(16, 31, 23)");
+  // Emulate the space reserved for the home indicator on a phone.
+  await page.addStyleTag({ content: ".app-shell { padding-bottom: calc(76px + 34px) } .app-shell[data-home-design=night] .bottom-nav.bottom-nav { padding-bottom: 34px }" });
+  for (const y of [0, 100, 10000]) {
+    await page.evaluate(top => window.scrollTo({ top, behavior: "instant" }), y);
+    const layout = await dock.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const rail = el.querySelector(".nav-rail")!.getBoundingClientRect();
+      return {
+        flush: box.bottom === innerHeight && box.left === 0 && box.right === innerWidth,
+        reserved: Math.abs(rail.bottom + 34 - innerHeight) < 1,
+        covered: [1, innerWidth / 2, innerWidth - 1].every(x => document.elementFromPoint(x, innerHeight - 2) === el),
+      };
+    });
+    expect(layout).toEqual({ flush: true, reserved: true, covered: true });
+  }
+  expect(await page.evaluate(() => document.querySelector(".calendar-workspace")!.getBoundingClientRect().bottom <=
+    document.querySelector(".bottom-nav")!.getBoundingClientRect().top + 1)).toBe(true);
+});

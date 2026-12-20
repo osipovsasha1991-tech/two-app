@@ -859,31 +859,33 @@ export default function Home() {
       </div>
 
       <nav className="bottom-nav" aria-label="Основная навигация">
-        {tabs.filter(tab=>tab.id!=="chats" || chatAccount).map((tab) => (
-          <button
-            type="button"
-            key={tab.id}
-            className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
-            data-button-variant={activeTab === tab.id ? "primary" : "secondary"}
-            aria-current={activeTab === tab.id ? "page" : undefined}
-            onClick={() => {
-              activateTab(tab.id);
-              if (homeDesign === "night" && activeTab !== tab.id) navigator.vibrate?.(8);
-            }}
-          >
-            <span className="nav-icon">
-              {homeDesign === "night" ? (
-                <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                  strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
-                  <path d={eveningIcons[tab.id]} />
-                </svg>
-              ) : <span aria-hidden="true">{tab.icon}</span>}
-              {tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}
-            </span>
-            {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
-              : <span>{tab.label}</span>}
-          </button>
-        ))}
+        <div className="nav-rail">
+          {tabs.filter(tab=>tab.id!=="chats" || chatAccount).map((tab) => (
+            <button
+              type="button"
+              key={tab.id}
+              className={`nav-item ${activeTab === tab.id ? "active" : ""}`}
+              data-button-variant={activeTab === tab.id ? "primary" : "secondary"}
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              onClick={() => {
+                activateTab(tab.id);
+                if (homeDesign === "night" && activeTab !== tab.id) navigator.vibrate?.(8);
+              }}
+            >
+              <span className="nav-icon">
+                {homeDesign === "night" ? (
+                  <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={eveningIcons[tab.id]} />
+                  </svg>
+                ) : <span aria-hidden="true">{tab.icon}</span>}
+                {tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}
+              </span>
+              {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
+                : <span>{tab.label}</span>}
+            </button>
+          ))}
+        </div>
       </nav>
       {confirmLeave && couple && <AppDialog
         title={blockTarget ? "Заблокировать партнёра?" : "Выйти из пары?"}
