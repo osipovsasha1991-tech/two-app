@@ -1,4 +1,4 @@
-"""One reviewed TWO 1.0.0 (11) upload on a disposable GitHub-hosted Intel Mac.
+"""One reviewed TWO 1.0.0 (12) upload on a disposable GitHub-hosted Intel Mac.
 
 The TestFlight scheme connects to only-two.ru using the website email and password flow.
 
@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-SOURCE = "a57402147111baaaa8785f647f26b8f94374f8fd"
+SOURCE = "6128accf9c9947c0859f81b3e8f5717fdf59b464"
 OWNER = Path(__file__).resolve().parents[1] / "OwnerTools"
 APP = "ru.only-two.app.staging"
 WIDGET = APP + ".widgets"
@@ -87,7 +87,7 @@ def check_profile(identifier, signed, profile, team, leaf, now):
 
 def check_info(identifier, info):
     """Apply the same product policy to the archive and each freshly extracted signed bundle."""
-    check(info.get("CFBundleIdentifier") == identifier and info.get("CFBundleVersion") == "11"
+    check(info.get("CFBundleIdentifier") == identifier and info.get("CFBundleVersion") == "12"
           and info.get("CFBundleShortVersionString") == "1.0.0")
     if identifier == APP:
         check(info.get("TWOServiceHost") == "only-two.ru" and info.get("CFBundleDisplayName") == "TWO")
