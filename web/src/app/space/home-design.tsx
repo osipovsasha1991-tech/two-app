@@ -5,21 +5,23 @@ import type { CoupleMember, HomeSummary } from "./page";
 import s from "./home-design.module.css";
 
 const designs = [
-  ["classic", "Классика", "По умолчанию", null],
-  ["night", "Вечер", "Тёмная фотосетка", "villa"],
+  ["night", "Вечер", "По умолчанию", "villa"],
+  ["classic", "Классика", "Светлые карточки", null],
   ["editorial", "Журнал", "Обложка и список", "lake"],
   ["today", "Сегодня", "Ближайшее событие", "dinner"],
 ] as const;
 export type HomeDesign = typeof designs[number][0];
+
+export const DEFAULT_DESIGN = designs[0][0];
 
 const storageKey = (account: string) => "two:home-design:" + account;
 
 export function readHomeDesign(account: string): HomeDesign {
   try {
     const saved = localStorage.getItem(storageKey(account));
-    return designs.find(([id]) => id === saved)?.[0] ?? "classic";
+    return designs.find(([id]) => id === saved)?.[0] ?? DEFAULT_DESIGN;
   } catch {
-    return "classic";
+    return DEFAULT_DESIGN;
   }
 }
 

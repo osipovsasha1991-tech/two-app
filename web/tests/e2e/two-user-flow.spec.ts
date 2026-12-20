@@ -15,6 +15,12 @@ if (!appOrigin || !mailpitOrigin || !workerSecret) {
 
 type JsonRecord = Record<string, unknown>;
 
+// These scenarios explicitly exercise the classic counter and two-column layout.
+async function selectClassicLayout(page: Page) {
+  await page.goto(appOrigin + "/space?tab=profile&settings=1");
+  await page.locator('input[name="home-design"][value="classic"]').check();
+}
+
 async function activateBottomNav(page: Page, button: Locator, projectName: string) {
   await button.scrollIntoViewIfNeeded();
   if (projectName === "chromium-desktop") {
@@ -164,7 +170,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
   }
   await platform(page,device);
   await page.goto(home);
-  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
   await expect(hint).toHaveCount(0);
   await saveReminder(page);
   await expect(hint).toContainText(mobile?"На вашем iPhone не включены уведомления":"На вашем устройстве не включены уведомления");
@@ -178,19 +184,19 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
   await saveReminder(page);
   await expect(hint).toHaveCount(0);
   await page.goto(home);
-  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
   await expect(hint).toHaveCount(0);
   await page.evaluate(()=>localStorage.setItem("test:update","1"));
   await page.reload();
   await expect.poll(()=>page.evaluate(()=>localStorage.getItem("test:update"))).toBe("0");
   await expect(page.getByRole("button",{name:"Обновить",exact:true})).toHaveCount(0);
   await expect(page.getByText("Доступно обновление приложения.")).toHaveCount(0);
-  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
   await expect(hint).toHaveCount(0);
   await api(a,"POST","/api/auth/logout",{});
   await api(a,"POST","/api/auth/login",account);
   await page.goto(home);
-  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
   await expect(hint).toHaveCount(0);
   expect(await metrics()).toEqual([0,0]);
   const b=await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
@@ -252,7 +258,7 @@ test("notification recovery, permissions, device-only dismissal and PWA update",
     await panel.getByRole("button",{name:"Отключить",exact:true}).click();
     await expect(panel).toContainText("Уведомления отключены на этом устройстве.");
     await page.goto(home);
-    await expect(page.locator(".welcome")).toBeVisible();
+    await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
     await expect(hint).toHaveCount(0);
     await profile();
     await expect(panel).toContainText("Подключение не подтверждено");
@@ -365,6 +371,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     const start=new Date(today+"T00:00:00Z");
     start.setUTCDate(start.getUTCDate()-299);
     await api(a,"POST","/api/couples/milestones",{kind:"relationship_start",title:"Вместе",date:start.toISOString().slice(0,10),showInCalendar:true,showOnHome:true},201);
+    await selectClassicLayout(page);
     await page.goto(appOrigin+"/space");
     await expect(page.locator(".days-number")).toHaveText("300");
     await expect(page.locator(".days-card h2")).toHaveText("дней вместе");
@@ -618,6 +625,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await api(owner, "POST", "/api/auth/login", { email: first.email, password: newPassword }, 200);
     await api(owner, "GET", "/api/auth/me", undefined, 200);
 
+    await selectClassicLayout(page);
     await page.goto(`${appOrigin}/space`);
     await expect(page.locator("main.app-shell")).toBeVisible();
     const counterCaption = new Intl.PluralRules("ru").select(Number(summary.data.daysTogether));

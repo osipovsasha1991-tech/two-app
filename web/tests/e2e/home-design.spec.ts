@@ -32,12 +32,12 @@ test("Оформление сохраняется отдельно для каж
   await mockSpace(page, () => id);
   await page.goto("/space");
   const classic = page.locator(".home-overview");
-  await expect(classic).toBeVisible();
+  await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
   for (const design of ["night", "editorial", "today", "classic"]) {
-    await page.locator(".bottom-nav").getByText("Профиль").click();
+    await page.locator(".bottom-nav").getByRole("button", { name: "Профиль" }).click();
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await page.locator(`input[name="home-design"][value="${design}"]`).check();
-    await page.locator(".bottom-nav").getByText("Главная").click();
+    await page.locator(".bottom-nav").getByRole("button", { name: "Главная" }).click();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
     await page.reload();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
@@ -49,13 +49,13 @@ test("Оформление сохраняется отдельно для каж
     await expect(home.getByText("365 дней вместе", { exact: true })).toBeVisible();
     await expect(home.getByText("Ужин вдвоём")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    if (design === "night") {
+    if (design === "editorial") {
       id = "person-b";
       await page.reload();
-      await expect(classic).toBeVisible();
+      await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
       id = "person-a";
       await page.reload();
-      await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
+      await expect(page.locator("main")).toHaveAttribute("data-home-design", "editorial");
     }
   }
 });
@@ -110,3 +110,40 @@ for (const design of ["night", "editorial", "today"]) {
     await expect(page.locator('input[name="home-design"]:checked')).toHaveValue(design);
   });
 }
+
+test("Вечер по умолчанию — доступные вкладки, вибрация и уменьшение движения", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await mockSpace(page, () => "person-a");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "vibrate", { configurable: true, value: (ms: number) => {
+      document.body.dataset.pulses = (document.body.dataset.pulses ?? "") + ms + ",";
+      return true;
+    } });
+  });
+  await page.goto("/space");
+  const menu = page.getByRole("navigation", { name: "Основная навигация" });
+  await expect(menu.locator("button svg")).toHaveCount(6);
+  await menu.getByRole("button", { name: "Коллекция" }).click();
+  await expect(menu.locator(".active")).toContainText("Коллекция");
+  await expect(menu.locator(".active > span:last-child")).toHaveCSS("opacity", "1");
+  await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
+  await menu.getByRole("button", { name: "Коллекция" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => Object.defineProperty(navigator, "vibrate", { value: undefined }));
+  for (const width of [320, 375, 430]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const name of ["Главная", "Календарь", "Истории", "Коллекция", "Чаты", "Профиль"]) {
+      const button = menu.getByRole("button", { name });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+      await expect(button.locator("span").last()).toHaveCSS("opacity", "1");
+      expect(await menu.evaluate(nav => [...nav.querySelectorAll("button")].every(el => {
+        const label = el.lastElementChild!;
+        return el.clientWidth >= 44 && el.clientHeight >= 44 && el.getBoundingClientRect().right <= innerWidth &&
+          (el.hasAttribute("aria-current") ? label.clientWidth >= label.scrollWidth - 1 : label.clientWidth === 0);
+      }))).toBe(true);
+    }
+  }
+});

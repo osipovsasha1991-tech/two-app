@@ -319,6 +319,7 @@ test("compact home separates relationship dates, plans and remaining shopping", 
     {id:"1",name:"Куплено всё",itemCount:2,purchasedCount:2},
     {id:"2",name:"Нужно купить",itemCount:2,purchasedCount:1}
   ]}}));
+  await page.addInitScript(() => localStorage.setItem("two:home-design:11b9d260-8ccf-4128-8531-e1b862e75505", "classic"));
   await page.goto("/space?tab=home");
   const dates = page.locator(".days-card");
   await expect(dates).toContainText("100");
@@ -391,7 +392,7 @@ test("device hint follows a saved reminder and respects dismissal", async ({page
   await page.route("**/api/calendar/events",route=>route.fulfill({status:201,json:{}}));
   await page.goto("/space?tab=home");
   const hint = page.getByRole("complementary",{name:"Подсказка об уведомлениях"});
-  await expect(page.locator(".welcome")).toBeVisible();
+  await expect(page.locator('[data-space-tab="home"]')).toBeVisible();
   await expect(hint).toHaveCount(0);
   await page.locator(".nav-item").filter({hasText:"Календарь"}).click();
   async function save() {
