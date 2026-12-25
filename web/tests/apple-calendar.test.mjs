@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { calendarFile, exportKind, exportTimes, incoming, selectedGroups, defaults } from "../src/lib/apple-calendar.mjs";
+import { readCalendar } from "../src/lib/ical-import.mjs";
+import ICAL from "ical.js";
+
+const event={scope:"couple",visibility:"partner",category:"other"};
+test("Apple projection denies personal, hidden, unknown automatic and unselected finance items",()=>{
+  const sources=new Set();
+  assert.equal(exportKind(event,sources),"shared");
+  for(const patch of [{scope:"personal"},{visibility:"private"},{hidden:true},{automatic:true,id:"auto-date-x"}])
+    assert.equal(exportKind({...event,...patch},sources),null);
+  for(const kind of ["salary","debt","bills"]){
+    assert.equal(exportKind({...event,financeKind:kind},sources),kind);
+    assert.ok(!defaults.includes(kind));
+  }
+  assert.equal(selectedGroups(["shared","personal"]),null);
+  assert.equal(selectedGroups(["__proto__"]),null);
+});
+const date="2027-03-15T00:00:00.000Z";
+const item={key:"abc",title:"Встреча; с Анной, "+ "я".repeat(75)+"\r\nBEGIN:VEVENT",allDay:true,start:date,end:"2027-03-16T00:00:00.000Z"};
+test("UTF-8 line folding, escaping, stable UID, no return loops",()=>{
+  const file=calendarFile([item]);
+  assert.ok(file.split("\r\n").every(line=>Buffer.byteLength(line)<=75));
+  const events=new ICAL.Component(ICAL.parse(file)).getAllSubcomponents("vevent");
+  assert.equal(events.length,1);
+  assert.equal(events[0].getFirstPropertyValue("summary"),item.title.replace("\r\n","\n"));
+  assert.equal(events[0].getFirstPropertyValue("uid"),"two-abc@only-two.ru");
+  assert.equal(readCalendar(file,"2027","2028","UTC").items.length,0);
+});
+test("all-day inclusive and exclusive ends yield identical dates",()=>{
+  for(const occurrenceEnd of ["2027-03-15T23:59:59.999Z",item.end,null]){
+    assert.deepEqual(exportTimes({allDay:true,occurrenceStart:date,occurrenceEnd}),{start:date,end:item.end});
+  }
+  assert.equal(incoming({...item,uid:"x"},"couple").endsAt,"2027-03-15T23:59:59.999Z");
+});
+test("busy mode discards both location and title and rejects inverted dates",()=>{
+  const source={...item,uid:"external",location:"Hidden"};
+  const result=incoming(source,"busy");
+  assert.equal(result.title,"Занято");assert.equal(result.location,null);
+  assert.equal(incoming({...source,end:date},"private"),null);
+  assert.equal(incoming(source,"unknown"),null);
+});
+test("recurrence, DST, exception and cancellation in an Apple file",()=>{
+  const source=["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:x","SUMMARY:Прогулка",
+    "DTSTART;TZID=Europe/Berlin:20270320T100000","DTEND;TZID=Europe/Berlin:20270320T110000",
+    "RRULE:FREQ=WEEKLY;COUNT=4","EXDATE;TZID=Europe/Berlin:20270327T100000","END:VEVENT",
+    "BEGIN:VEVENT","UID:x","RECURRENCE-ID;TZID=Europe/Berlin:20270410T100000",
+    "DTSTART;TZID=Europe/Berlin:20270410T100000","STATUS:CANCELLED","END:VEVENT","END:VCALENDAR"].join("\r\n");
+  const {items}=readCalendar(source,"2027","2028","UTC");
+  assert.deepEqual(items.map(i=>i.start),["2027-03-20T09:00:00.000Z","2027-04-03T08:00:00.000Z"]);
+});

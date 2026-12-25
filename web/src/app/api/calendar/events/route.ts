@@ -1,3 +1,7 @@
+import type { PoolClient } from "pg";
+import { calendarTransaction } from "@/lib/calendar-transaction";
+import { digest, openFeed } from "@/lib/calendar-feed";
+import { calendarFile, exportKind, exportTimes, selectedGroups } from "@/lib/apple-calendar.mjs";
 import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { birthdaySources } from "@/lib/birthday-sources";
 import { isSharedCategory } from "@/lib/calendar-reminder";
@@ -29,16 +33,27 @@ export async function GET(request: Request) {
   const requestId = randomUUID();
   let failureStage = "authenticate";
   try {
+    const url = new URL(request.url);
+    const ticket=url.searchParams.get("feed");
+    if (ticket!==null) {
+      return await calendarTransaction(async client=>{
+        const viewer=await openFeed(client,ticket);
+        if (!viewer) return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
+        const day=Math.floor(Date.now()/86400000);
+        return load(client,viewer,new Date((day-30)*86400000).toISOString(),
+          new Date((day+366)*86400000).toISOString(),viewer.groups);
+      });
+    }
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    const url = new URL(request.url);
-    const from = url.searchParams.get("from");
-    const to = url.searchParams.get("to");
+    return await load(db,user,url.searchParams.get("from"),url.searchParams.get("to"),null);
+
+    async function load(db:Pick<PoolClient,"query">,user:{id:string},from:string|null,to:string|null,feed:string[]|null) {
     if (!from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(to) <= Date.parse(from) || Date.parse(to) - Date.parse(from) > 400 * 86400000) {
       return NextResponse.json({ error: "Выберите период календаря не длиннее 13 месяцев." }, { status: 400 });
     }
     failureStage = "load_events";
-    const result = await db.query(`SELECT event.id, event.trip_id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
+    const result = await db.query(`SELECT event.id, (extract(epoch from event.updated_at)*1000000)::bigint::text AS revision, event.trip_id, event.owner_user_id, event.couple_id, event.title, event.description, event.category, event.starts_at, event.ends_at, event.all_day, event.location, event.url, event.recurrence, event.reminders, event.time_zone, event.visibility, event.created_by, event.created_at, event.updated_at,
         source_entry.id AS linked_entry_id, source_entry.title AS linked_entry_title,
         event_photos.photo_links AS linked_photo_links
       FROM calendar_events event
@@ -66,7 +81,7 @@ export async function GET(request: Request) {
             AND COALESCE((override_row.override->>'endsAt')::timestamptz, (override_row.override->>'startsAt')::timestamptz) >= $1::timestamptz
         )
       )
-      ORDER BY event.starts_at LIMIT 500`, [from, to]);
+      ORDER BY event.starts_at LIMIT 501`, [from, to]);
     failureStage = "load_event_exceptions";
     const exceptions = result.rows.length
       ? await db.query("SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id = ANY($1::uuid[])", [result.rows.map((row) => row.id)])
@@ -91,7 +106,7 @@ export async function GET(request: Request) {
     const relationshipDates = await db.query("SELECT id, kind, title, event_date, show_in_calendar, sensitive FROM relationship_dates WHERE show_in_calendar=TRUE", []);
     failureStage = "load_children";
     const children = await db.query(birthdaySources(false), []);
-    const pair = await db.query(`SELECT membership_id FROM couple_members WHERE couple_id=
+    const pair = await db.query(`SELECT membership_id,user_id,couple_id FROM couple_members WHERE couple_id=
       (SELECT couple_id FROM couple_members WHERE user_id=$1) ORDER BY membership_id`,[user.id]);
     const shared = new Set([
       ...children.rows.filter(r=>r.visibility==="partner").map(r=>"auto-birthday-"+r.id),
@@ -107,7 +122,12 @@ export async function GET(request: Request) {
       children: children.rows,
     }, from, to);
     const vehicleEvents = buildVehicleEvents(vehicles.rows, from, to);
+    const plans = new Map(result.rows.filter(row=>row.recurrence?.financePlan)
+      .map(row=>[row.recurrence.financeId,row.recurrence.financePlan.kind]));
     const userEvents = result.rows.map((row) => ({
+      revision:row.revision,
+      financeKind:row.recurrence?.financeId ? row.recurrence.financeKind ?? plans.get(row.recurrence.financeId)
+        ?? (row.title.startsWith("Зарплата")?"salary":"bills") : null,
       id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
       startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
       timeZone: row.time_zone, recurrence: row.recurrence?.financeId ? { frequency: "monthly", interval: 1, until: row.recurrence.until } : row.recurrence, reminders: row.reminders, scope: row.couple_id ? "couple" : "personal",
@@ -127,9 +147,26 @@ export async function GET(request: Request) {
       const source = /^auto-(?:date|birthday)-[0-9a-f-]{36}/u.exec(String(event.id))?.[0];
       const canRemind = pair.rowCount===2 && (event.automatic ? shared.has(source??"") :
         event.scope==="couple" && event.visibility==="partner" && isSharedCategory(event.category));
-      return { ...event, canRemind, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
+      const appleKind=isSharedCategory(event.category) ? exportKind(event,shared) : null;
+      return { ...event, appleKind, canRemind, linkedPhotoId: relevant[0]?.photoId ?? null, linkedPhotoCount: new Set(relevant.map((link) => link.photoId).filter(Boolean)).size };
     });
+    if (feed || url.searchParams.has("apple")) {
+      const groups=feed ?? selectedGroups(url.searchParams.get("apple")?.split(","));
+      if (!groups) return NextResponse.json({error:"Выберите виды событий."},{status:400});
+      if (result.rows.length>500) return NextResponse.json({error:"Слишком много событий. Сократите период."},{status:422});
+      const items=expanded.filter(e=>e.appleKind && groups.includes(e.appleKind)).map(e=>{
+        const editable=Boolean(e.canEdit && !e.tripId && e.recurrence?.frequency==="none" && !e.linkedPhotoCount && !e.linkedEntryId);
+        return {key:digest(e.occurrenceId),id:e.id,kind:e.appleKind,title:e.title,
+          location:e.location||null,allDay:e.allDay,...exportTimes(e),timeZone:e.timeZone||"UTC",
+          version:editable ? e.revision : null};
+      });
+      const headers={"Cache-Control":"no-store, private","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex"};
+      if (!feed) return NextResponse.json({items,userId:user.id,pairId:pair.rows[0]?.couple_id??null,
+        participants:pair.rows.map(r=>r.user_id).sort()},{headers});
+      return new NextResponse(calendarFile(items),{headers:{...headers,"Content-Type":"text/calendar; charset=utf-8"}});
+    }
     return NextResponse.json({ events: expanded.sort((left, right) => String(left.startsAt).localeCompare(String(right.startsAt))) }, { headers: { "Cache-Control": "no-store, private", Vary: "Cookie" } });
+    }
   } catch (error) {
     console.error("Calendar events could not be loaded.", safeDatabaseDiagnostic(error, failureStage, requestId));
     return NextResponse.json({ error: "Не удалось загрузить календарь." }, { status: 500, headers: { "Cache-Control": "no-store" } });
