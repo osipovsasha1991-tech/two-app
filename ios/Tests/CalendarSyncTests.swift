@@ -1,0 +1,88 @@
+import XCTest
+@testable import TWOData
+
+final class CalendarSyncTests: XCTestCase {
+    let scope = Scope(user:"one",pair:"ours",participants:["one","two"])
+    func testNoWriteWithoutExplicitDestinationAndConfirmation() {
+        var config = CalendarConnection()
+        config.sources = ["home"]
+        XCTAssertFalse(config.canStart)
+        config.destination = "family"
+        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:true))
+        config.confirmed = true
+        XCTAssertTrue(config.accepts("shared",calendar:"family",writable:true))
+        XCTAssertFalse(config.accepts("shared",calendar:"personal",writable:true))
+        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:false))
+        XCTAssertFalse(config.accepts("salary",calendar:"family",writable:true))
+        config.direction = .fromApple
+        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:true))
+    }
+
+    func testBusyMasksBeforeNetworking() throws {
+        let item = AppleInput(uid:"unique",title:"Sensitive",start:"start",end:"end",timeZone:"UTC",allDay:true,location:"Office")
+        for request in [CalendarMutation(scope,mode:.busy,items:[item]),
+                        CalendarMutation(scope,mode:.busy,id:"event",version:"1",edit:item)] {
+            let json = String(decoding:try JSONEncoder().encode(request),as:UTF8.self)
+            XCTAssertFalse(json.contains("Sensitive"))
+            XCTAssertFalse(json.contains("Office"))
+            XCTAssertTrue(json.contains("Занято"))
+        }
+    }
+
+    func testDifferentPairAndChangedPartnerCannotSync() {
+        let snapshot = CalendarSnapshot(items:[],userId:"one",pairId:"ours",participants:["two","one"])
+        XCTAssertTrue(snapshot.belongs(to:scope))
+        XCTAssertFalse(snapshot.belongs(to:Scope(user:"one",pair:"ours",participants:["one","three"])))
+        XCTAssertFalse(snapshot.belongs(to:Scope(user:"one",pair:"other",participants:["one","two"])))
+    }
+
+    func testConflictAndDeleteNeedReview() {
+        XCTAssertEqual(MirrorAction.plan(known:true,appleExists:true,appleChanged:true,twoChanged:true,reversible:true,matches:false),.conflict)
+        XCTAssertEqual(MirrorAction.plan(known:true,appleExists:false,appleChanged:false,twoChanged:false,reversible:true,matches:false),.reviewDeletion)
+        XCTAssertEqual(MirrorAction.plan(known:true,appleExists:true,appleChanged:true,twoChanged:false,reversible:true,matches:false),.updateTWO)
+        XCTAssertEqual(MirrorAction.plan(known:true,appleExists:true,appleChanged:true,twoChanged:false,reversible:false,matches:false),.updateApple)
+        XCTAssertEqual(MirrorAction.plan(known:true,appleExists:true,appleChanged:true,twoChanged:false,reversible:true,matches:true),.none)
+    }
+}
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+private actor CalendarEndpoint: Transport {
+    func cancel() {}
+    func execute(_ request: URLRequest) async throws -> Reply {
+        guard let url=request.url, url.host==ServiceEnvironment.mock.host else { throw Failure.blocked }
+        if url.path == "/api/calendar/events" {
+            let query=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
+            guard query?.first(where:{$0.name=="apple"})?.value == "shared,trip" else { throw Failure.invalid }
+            let json = #"{"userId":"one","pairId":"ours","participants":["two","one"],"items":[{"key":"copy","id":"id","kind":"shared","title":"Планы","start":"2027-01-01T00:00:00.000Z","end":"2027-01-03T00:00:00.000Z","timeZone":"UTC","allDay":true,"version":"42"}]}"#
+            return Reply(status:200,data:Data(json.utf8))
+        }
+        guard url.path=="/api/calendar/sync",request.httpMethod=="POST",
+              let data=request.httpBody,let body=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              body["userId"] as? String == "one",body["pairId"] as? String == "ours",
+              body["mode"] as? String == "busy" else { throw Failure.invalid }
+        if body["action"] as? String == "edit" { return Reply(status:409,data:Data()) }
+        return Reply(status:200,data:Data(#"{"added":1,"links":[{"id":"id","version":"42"}]}"#.utf8))
+    }
+}
+
+extension CalendarSyncTests {
+    func testSnapshotAndMutationsUseSessionAndHandleStaleWrites() async throws {
+        let vault=MemoryVault()
+        await vault.write(Credentials(value:String(repeating:"d",count:64),expires:Date().addingTimeInterval(3600)))
+        let client=Client(environment:.mock,transport:CalendarEndpoint(),vault:vault)
+        let repo=Repository(client:client,cache:OfflineCache())
+        let snapshot=try await repo.appleSnapshot(scope:scope,start:Date(),end:Date().addingTimeInterval(86400),groups:["trip","shared"])
+        let slot=try XCTUnwrap(snapshot.items.first)
+        XCTAssertEqual(Dates.day(try XCTUnwrap(slot.first)),"2027-01-01")
+        XCTAssertEqual(Dates.day(try XCTUnwrap(slot.last)),"2027-01-03")
+        let input=AppleInput(uid:"uid",title:"Встреча",start:slot.start,end:slot.end,timeZone:"UTC",allDay:true,location:nil)
+        let response=try await repo.syncApple(CalendarMutation(scope,mode:.busy,items:[input]))
+        XCTAssertEqual(response.links?.first?.version,"42")
+        do {
+            _ = try await repo.syncApple(CalendarMutation(scope,mode:.busy,id:slot.id,version:"41",edit:input))
+            XCTFail("Stale revision accepted")
+        } catch Failure.conflict {}
+    }
+}

@@ -1,6 +1,4 @@
 import SwiftUI
-import EventKit
-import EventKitUI
 import MapKit
 import UniformTypeIdentifiers
 import ImageIO
@@ -35,46 +33,6 @@ struct MapButton: View {
         }.disabled(searching)
         if missing { Text("Не удалось открыть адрес. Проверьте подключение и название места.").font(.caption) }
     }
-}
-
-struct EventSheet: UIViewControllerRepresentable {
-    let event: Event
-    @Environment(\.dismiss) private var dismiss
-    final class Coordinator: NSObject, EKEventEditViewDelegate {
-        let calendar = EKEventStore()
-        let close: DismissAction
-        init(close: DismissAction) { self.close = close }
-        func eventEditViewController(_ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) {
-            close()
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator(close:dismiss) }
-    func makeUIViewController(context: Context) -> EKEventEditViewController {
-        // The system editor chooses a calendar and confirms a single occurrence.
-        let source = context.coordinator.calendar
-        let draft = EKEvent(eventStore: source)
-        draft.title = event.title
-        draft.notes = event.description
-        draft.location = event.location
-        draft.url = safeURL(event.url)
-        draft.isAllDay = event.allDay == true
-        let start = event.start ?? Date()
-        let end = event.end ?? start
-        draft.startDate = start
-        if draft.isAllDay {
-            draft.endDate = Dates.calendar().date(byAdding: .day, value: 1, to: end)
-        } else {
-            draft.timeZone = event.zone
-            draft.endDate = end > start ? end : start.addingTimeInterval(3600)
-        }
-        let controller = EKEventEditViewController()
-        controller.overrideUserInterfaceStyle = .dark
-        controller.eventStore = source
-        controller.event = draft
-        controller.editViewDelegate = context.coordinator
-        return controller
-    }
-    func updateUIViewController(_ controller: EKEventEditViewController, context: Context) {}
 }
 
 extension MediaFile {

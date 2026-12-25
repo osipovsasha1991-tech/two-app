@@ -46,7 +46,7 @@ class StagingArchive(unittest.TestCase):
         (self.app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps({"NSPrivacyTracking": False}))
         for bundle in (self.app, self.widget):
             write_info(bundle, CFBundleDisplayName="TWO Stage", MinimumOSVersion="17.0",
-                       CFBundleShortVersionString="1.0.0", CFBundleVersion="12")
+                       CFBundleShortVersionString="1.0.0", CFBundleVersion="13")
             (bundle / bundle.stem).write_bytes(executable())
 
     def check_cli(self, error=None):
@@ -109,12 +109,12 @@ class StagingArchive(unittest.TestCase):
     def test_reject_matching_but_stale_build(self):
         for bundle in (self.app, self.widget):
             write_info(bundle, CFBundleVersion="1")
-        self.check_cli("expected CFBundleVersion 12")
+        self.check_cli("expected CFBundleVersion 13")
 
     def test_reject_mismatched_archive_metadata(self):
         write_info(self.archive, ApplicationProperties={"ApplicationPath": "Applications/TWO.app",
                                                         "CFBundleVersion": "1"})
-        self.check_cli("expected CFBundleVersion 12")
+        self.check_cli("expected CFBundleVersion 13")
 
     def test_resources(self):
         for name in ("Assets.car", "PrivacyInfo.xcprivacy"):

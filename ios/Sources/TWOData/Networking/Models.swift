@@ -128,6 +128,7 @@ struct Recurrence: Codable {
     }
 }
 struct Event: Codable, Identifiable {
+    var appleKind: String? = nil
     var vehicleId: String? = nil
     let id, title, occurrenceStart: String
     let occurrenceId, occurrenceEnd, seriesOccurrenceStart, startsAt, endsAt, description, category: String?

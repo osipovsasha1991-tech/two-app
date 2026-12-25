@@ -28,6 +28,9 @@ struct TWOApp: App {
                 }
             }
         }
+        .backgroundTask(.appRefresh(AppleCalendar.taskID)) {
+            await AppleCalendar.shared.background(store)
+        }
     }
 
     private var content: some View {
@@ -53,6 +56,15 @@ struct TWOApp: App {
                 Platform.connect(store)
                 if store.access == .starting { await store.restore() }
                 connection.start(store)
+            }
+            .task(id:"\(scenePhase)-\(store.sessionID)-\(store.revision)-\(store.access == .ready)-\(AppleCalendar.shared.config.enabled)") {
+                guard scenePhase == .active, store.access == .ready, store.environment != .mock else { return }
+                try? await Task.sleep(for:.seconds(2))
+                while !Task.isCancelled && scenePhase == .active {
+                    await AppleCalendar.shared.sync(store)
+                    if !AppleCalendar.shared.config.enabled { return }
+                    try? await Task.sleep(for:.seconds(300))
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
                 if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {

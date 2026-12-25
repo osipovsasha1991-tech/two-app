@@ -165,6 +165,7 @@ enum Platform {
         PushDelegate.deliver(to: store)
         guard store.environment != .mock else { return }
         store.clearDevice = { [weak store] in
+            AppleCalendar.shared.forgetAccount()
             if let store { disableWidgets(store) }
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             UNUserNotificationCenter.current().removeAllPendingNotificationRequests()

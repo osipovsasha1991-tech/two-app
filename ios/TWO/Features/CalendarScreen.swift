@@ -11,7 +11,7 @@ struct CalendarScreen: View {
     @Environment(Navigator.self) var nav
     @State private var editing: Event?
     @State private var addingPhoto: Event?
-    @State private var exporting: Event?
+    @State private var showApple = false
     @State private var clearing: Event?
     @State private var showEditor = false
 
@@ -35,6 +35,8 @@ struct CalendarScreen: View {
         }
         .navigationTitle("Календарь").navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            Button("Синхронизация с Apple",systemImage:"calendar.badge.clock") { showApple = true }
+                .disabled(store.offline || store.environment == .mock)
             Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
                 .accessibilityIdentifier("event.new").disabled(store.offline)
         }
@@ -44,7 +46,7 @@ struct CalendarScreen: View {
         .sheet(isPresented: $showEditor) { EventEditor(event: nil, day: nav.date) }
         .sheet(item: $editing) { EventEditor(event: $0, day: $0.start ?? nav.date) }
         .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
-        .sheet(item: $exporting) { EventSheet(event: $0) }
+        .sheet(isPresented: $showApple) { AppleCalendarSettings() }
         .sheet(item: $clearing) { event in
             deletionSheet(event)
                 .presentationDetents([.medium, .large])
@@ -172,7 +174,11 @@ struct CalendarScreen: View {
                 Button("Открыть фото") { nav.go(SpaceRoute(tab: .memories, photoID: photo)) }
             }
             HStack {
-                Button("В календарь iPhone", systemImage: "calendar.badge.plus") { exporting = event }
+                if event.scope == "couple", event.visibility == "partner", event.appleKind != nil {
+                    Button("В общий календарь Apple",systemImage:"calendar.badge.plus") {
+                        Task { await AppleCalendar.shared.single(store, event:event) }
+                    }.disabled(store.offline || AppleCalendar.shared.running)
+                }
                 Spacer()
                 if event.editable {
                     Menu {

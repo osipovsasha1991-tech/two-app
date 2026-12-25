@@ -24,7 +24,9 @@
     <key>NSMicrophoneUsageDescription</key><string>Запишите голосовое сообщение для чата пары.</string>
 	<key>NSCameraUsageDescription</key><string>Снимите фотографию для ваших воспоминаний.</string>
     <key>NSPhotoLibraryUsageDescription</key><string>Выберите фото или видео для чата, профиля или альбома TWO.</string>
-    <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>Добавьте выбранное событие в календарь iPhone.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Для переноса выбранных событий в TWO и обновления совместных планов в общем календаре Apple.</string>
+    <key>UIBackgroundModes</key><array><string>fetch</string></array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).calendar</string></array>
     <key>UIApplicationSceneManifest</key>
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UILaunchScreen</key><dict><key>UIColorName</key><string>Paper</string></dict>
