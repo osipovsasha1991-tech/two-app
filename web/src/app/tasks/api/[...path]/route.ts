@@ -1,6 +1,7 @@
+import { delivery, settings } from "../../delivery";
 import { db } from "@/lib/db";
-import { createHash } from "node:crypto";
-import { initialize, change, Invalid, type Board } from "../../board";
+
+import { change, Invalid, type Board } from "../../board";
 
 const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
 function json(value: unknown, status = 200) {
@@ -10,43 +11,36 @@ type Context = { params: Promise<{ path: string[] }> };
 async function handle(req: Request, ctx: Context) {
   const path = (await ctx.params).path.join("/");
   const method = req.method;
+  if (
+    (method === "GET" &&
+      ["report/daily", "report/end-of-day"].includes(path)) ||
+    (method === "POST" && ["email/test", "email/daily"].includes(path))
+  )
+    return delivery(req, path);
   if (path === "next-working-day" && method === "GET") {
     const date = new Date(Date.now() + 10800000);
+    date.setUTCDate(date.getUTCDate() + 1);
+    const start = date.toISOString().slice(0, 10).replaceAll("-", "");
+    const end = new Date(date.getTime() + 13 * 86400000)
+      .toISOString()
+      .slice(0, 10)
+      .replaceAll("-", "");
     try {
-      for (let i = 0; i < 14; i++) {
-        date.setUTCDate(date.getUTCDate() + 1);
-        const iso = date.toISOString().slice(0, 10);
-        const res = await fetch(
-          "https://isdayoff.ru/api/getdata?cc=ru&date1=" +
-            iso.replaceAll("-", ""),
-          { signal: AbortSignal.timeout(6000) },
-        );
-        const status = (await res.text()).trim();
-        if (res.ok && ["0", "2"].includes(status)) return json({ date: iso });
-        if (status !== "1") break;
+      const r = await fetch(
+        "https://isdayoff.ru/api/getdata?cc=ru&date1=" +
+          start +
+          "&date2=" +
+          end,
+        { signal: AbortSignal.timeout(6000), next: { revalidate: 3600 } },
+      );
+      const days = (await r.text()).trim();
+      const offset = days.search(/[02]/);
+      if (r.ok && /^[012]{14}$/.test(days) && offset >= 0) {
+        date.setUTCDate(date.getUTCDate() + offset);
+        return json({ date: date.toISOString().slice(0, 10) });
       }
     } catch {}
-    return json({ error: "Календарь недоступен" }, 503);
-  }
-  if (method === "POST" && path === "seed") {
-    const raw = await req.text();
-    if (
-      createHash("sha256").update(raw).digest("hex") !==
-      "fad028ef0f3bd72ae0d91b5a61c5a789be71eff823670e6e667083d8440f5f8d"
-    )
-      return json({}, 403);
-    try {
-      await db.query(
-        "CREATE TABLE IF NOT EXISTS public.team_tracker_board (id integer PRIMARY KEY CHECK(id=1), data jsonb NOT NULL)",
-      );
-      const result = await db.query(
-        "INSERT INTO public.team_tracker_board(id,data) VALUES(1,$1::jsonb) ON CONFLICT DO NOTHING",
-        [JSON.stringify(initialize(JSON.parse(raw)))],
-      );
-      return json({ inserted: result.rowCount });
-    } catch (e) {
-      return json({ code: (e as { code?: string }).code ?? "error" }, 503);
-    }
+    return json({ error: "��������� ����������" }, 503);
   }
   if (method === "GET" && path === "tasks") {
     const { rows } = await db.query(
@@ -94,8 +88,9 @@ async function handle(req: Request, ctx: Context) {
   } finally {
     client.release();
   }
-  const token = process.env.TRACKER_TELEGRAM_BOT_TOKEN;
-  const chat = process.env.TRACKER_TELEGRAM_PRIVATE_CHAT_ID;
+  const config = output.message ? await settings().catch(() => null) : null;
+  const token = config?.bot;
+  const chat = config?.chat;
   if (output.message && token && chat) {
     try {
       await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Task Tracker</title>
+<style>
+:root{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:#20242c;background:#f5f6fa}*{box-sizing:border-box}body{margin:0}.wrap{max-width:1120px;margin:36px auto;padding:0 20px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}h1{font-size:28px;margin:0 0 6px}.muted{color:#737b8c;font-size:14px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:22px}.stat,.panel,.task{background:white;border:1px solid #e8eaf0;border-radius:16px}.stat{padding:18px}.stat strong{display:block;font-size:26px;margin-top:5px}.panel{padding:18px;margin-bottom:18px}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.toolbar input,.toolbar select,.field input{border:1px solid #dfe3eb;border-radius:9px;padding:11px 12px;font:inherit;background:white}.toolbar input{flex:1;min-width:180px}button{border:0;border-radius:9px;padding:11px 15px;background:#a10070;color:white;font:inherit;font-weight:600;cursor:pointer}button.secondary{background:#f0f1f5;color:#333a46}button.danger{background:#fff0f2;color:#b4233b}.task{padding:17px;margin:12px 0}.status-label{display:inline-block;margin-top:7px;padding:4px 9px;border-radius:20px;background:#f0f1f5;color:#555d6b;font-size:12px;font-weight:600}.assignee-block{background:#fff;border:1px solid #e8eaf0;border-radius:16px;padding:16px 18px;margin:16px 0}.assignee-heading{display:flex;justify-content:space-between;align-items:center;font-size:18px;font-weight:700;margin-bottom:8px}.assignee-count{font-size:12px;font-weight:600;color:#737b8c;background:#f0f1f5;border-radius:20px;padding:4px 9px}.assignee-empty{font-size:13px;color:#a0a6b1;padding:12px 2px}.taskhead{display:flex;align-items:flex-start;gap:12px}.taskhead input{margin-top:5px;width:18px;height:18px}.taskmain{flex:1;min-width:0}.tasktitle{font-weight:650;font-size:16px}.done .tasktitle{text-decoration:line-through;color:#89909c}.meta{font-size:13px;color:#737b8c;margin-top:6px}.history{margin:9px 0 0 30px;font-size:12px;color:#737b8c}.history summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:5px;user-select:none}.history summary::-webkit-details-marker{display:none}.history summary:before{content:'▾';font-size:13px;color:#737b8c;transition:transform .15s}.history[open] summary:before{transform:rotate(180deg)}.history-list{margin-top:8px;padding:8px 11px;background:#f7f8fb;border-radius:9px}.history-item{padding:7px 0;border-bottom:1px solid #e8eaf0}.history-item:last-child{border-bottom:0}.history-date{font-weight:600;color:#555d6b}.history-change{margin-top:3px;color:#737b8c;line-height:1.5}.actions{display:flex;gap:7px;flex-wrap:wrap}.subtasks{margin:14px 0 0 30px;border-left:2px solid #eceef3;padding-left:13px}.sub{display:flex;align-items:center;gap:9px;margin:8px 0;font-size:14px}.sub span{flex:1;min-width:0}.sub.done span{text-decoration:line-through;color:#9299a5}.submeta{display:block;color:#737b8c;font-size:12px;margin-top:4px;text-decoration:none}.inline{display:flex;gap:8px;margin:12px 0 0 30px;flex-wrap:wrap}.inline input,.inline select,.subedit input,.subedit select{min-width:0;border:1px solid #dfe3eb;border-radius:8px;padding:9px;font:inherit;background:white}.inline input:first-child{flex:1}.sub-create input[type=date]{max-width:155px}.inline select,.subedit select{max-width:155px}.subedit{display:flex;gap:8px;flex-wrap:wrap;margin:7px 0 10px 28px}.subedit.hidden{display:none!important}.empty{text-align:center;padding:35px;color:#7a8290}.hidden{display:none!important}@media(max-width:650px){.wrap{margin:20px auto}.stats{gap:8px}.stat{padding:12px}.stat strong{font-size:21px}.top{align-items:flex-start;flex-direction:column}}
+
+/* Compact informative task header */
+.task{padding:10px 12px;margin:7px 0}
+.taskhead{align-items:center;gap:9px}
+.taskhead>input{flex:0 0 16px;margin:0}
+.taskmain{display:flex;flex-direction:column;gap:4px}
+.task-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.tasktitle{font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.status-label{display:inline-flex;align-items:center;white-space:nowrap;margin:0;padding:2px 7px;font-size:10px;line-height:1.4;border-radius:6px}
+.meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;font-size:11px;line-height:1.3}
+.meta-separator{color:#b0b5bf}
+.actions{flex:0 0 auto;gap:4px}
+.actions button{padding:6px 8px;font-size:11px}
+@media(max-width:650px){.taskhead{align-items:flex-start}.task-title-row{gap:6px}.actions{flex-direction:column}.actions button{padding:5px 7px}}
+
+/* Compact task layout */
+.assignee-block{padding:11px 14px;margin:10px 0;border-radius:12px}
+.assignee-heading{font-size:16px;margin-bottom:5px}
+.task{padding:11px 13px;margin:8px 0;border-radius:12px}
+.taskhead{gap:9px}
+.taskhead input{margin-top:3px;width:16px;height:16px}
+.tasktitle{font-size:14px;line-height:1.35}
+.meta{font-size:12px;margin-top:3px;line-height:1.35}
+.status-label{margin-top:4px;padding:3px 7px;font-size:11px}
+.actions{gap:5px}
+.actions button{padding:7px 10px;font-size:12px}
+.history{margin:5px 0 0 25px;font-size:11px}
+.history-list{margin-top:5px;padding:6px 9px}
+.history-item{padding:5px 0}
+.subtasks{margin:8px 0 0 25px;padding-left:9px}
+.sub{gap:7px;margin:5px 0;font-size:12px}
+.submeta{font-size:11px;margin-top:2px}
+.sub button{font-size:11px}
+.inline{gap:6px;margin:8px 0 0 25px}
+.inline input,.inline select{padding:7px;font-size:12px}
+.inline button{padding:7px 10px;font-size:12px}
+
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:1px solid #e5e7ed;border-radius:8px;background:#f7f8fa;color:#596273;flex:0 0 auto}
+.icon-btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon-btn:hover{background:#eceef3}
+.icon-btn.danger-icon{color:#b4233b;background:#fff5f6;border-color:#f5dce1}
+.icon-btn.danger-icon:hover{background:#ffe9ed}
+.sub-icon-btn{width:26px;height:26px;border-radius:7px}
+.sub-icon-btn svg{width:13px;height:13px}
+
+ .completed-filter{display:inline-flex;align-items:center;gap:6px;color:#596273;font-size:12px;line-height:1.2;white-space:nowrap;cursor:pointer;margin-left:4px}.completed-filter input{flex:0 0 14px;width:14px;min-width:14px;height:14px;accent-color:#a10070;margin:0;padding:0} .completion-modal{position:fixed;inset:0;z-index:1000;background:rgba(20,24,32,.42);display:flex;align-items:center;justify-content:center;padding:18px}.completion-dialog{width:min(440px,100%);background:#fff;border-radius:16px;padding:22px;box-shadow:0 18px 55px rgba(0,0,0,.2)}.completion-dialog h3{margin:0 0 8px;font-size:19px}.completion-dialog p{margin:0 0 14px;color:#737b8c;font-size:13px}.completion-dialog textarea{display:block;width:100%;min-height:105px;resize:vertical;border:1px solid #dfe3eb;border-radius:9px;padding:11px 12px;font:inherit}.completion-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.completion-comment{font-size:11px;color:#596273;margin-top:5px;line-height:1.4;white-space:pre-wrap}</style></head>
+<body><main class="wrap">
+<header class="top"><div><h1>Трекер задач</h1><div class="muted">Личный кабинет руководителя · задачи команды</div></div><button id="newBtn">＋ Новая задача</button></header>
+<section class="stats"><div class="stat"><span class="muted">Всего задач</span><strong id="total">0</strong></div><div class="stat"><span class="muted">Выполнено</span><strong id="completed">0</strong></div><div class="stat"><span class="muted">Открыто</span><strong id="open">0</strong></div></section>
+<section class="panel hidden" id="formPanel"><h3 id="formTitle">Новая задача</h3><div class="toolbar"><input id="title" placeholder="Название задачи" required><select id="assignee" required><option value="">Выберите исполнителя</option><option value="Бодров">Бодров</option><option value="Гуков">Гуков</option><option value="Осипов">Осипов</option><option value="Чулисов">Чулисов</option></select><select id="status"><option value="В работе">В работе</option><option value="В ожидании информации">В ожидании информации</option><option value="Отложена">Отложена</option></select><input id="due" type="date"><button id="saveBtn">Сохранить</button><button class="secondary" id="cancelBtn">Отмена</button></div></section>
+
+
+<section class="panel"><div class="toolbar"><select id="assigneeFilter"><option value="">Все исполнители</option><option value="Бодров">Бодров</option><option value="Гуков">Гуков</option><option value="Осипов">Осипов</option><option value="Чулисов">Чулисов</option></select><label class="completed-filter"><input type="checkbox" id="showCompleted"> Отображать выполненные задачи</label></div></section>
+<div class="completion-modal hidden" id="completionModal" role="dialog" aria-modal="true" aria-labelledby="completionTitle"><div class="completion-dialog"><h3 id="completionTitle">Задача выполнена</h3><p>Добавить комментарий? Поле необязательное.</p><textarea id="completionComment" placeholder="Напишите комментарий (необязательно)"></textarea><div class="completion-dialog-actions"><button class="secondary" id="cancelCompletion" type="button">Отмена</button><button id="confirmCompletion" type="button">Подтвердить</button></div></div></div>
+<section id="tasks"></section>
+<div class="muted" style="text-align:center;margin:25px 0">Данные сохраняются в базе приложения.</div>
+</main>
+<script>
+let tasks=[],editing=null,pendingCompletionTaskId=null;
+const $=id=>document.getElementById(id);
+async function api(url,options={}){const r=await fetch('/tasks'+url,{headers:{'Content-Type':'application/json'},...options});if(!r.ok)throw new Error(await r.text());return r.status===204?null:r.json()}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function fmt(d){return d?new Date(d+'T00:00:00').toLocaleDateString('ru-RU'):'Срок не задан'}
+const assignees=['Бодров','Гуков','Осипов','Чулисов'];
+function render(){
+ const done=tasks.filter(t=>t.completed).length;
+ $('total').textContent=tasks.length;$('completed').textContent=done;$('open').textContent=tasks.length-done;
+ const shown=tasks.filter(t=>$('showCompleted').checked||!t.completed);
+ const sorted=shown.slice().sort((a,b)=>{
+   if(!a.due_date&&!b.due_date)return a.id-b.id;
+   if(!a.due_date)return 1;if(!b.due_date)return -1;
+   return a.due_date.localeCompare(b.due_date)||a.id-b.id;
+ });
+ const selectedAssignee=$('assigneeFilter').value;
+ const taskCard=t=>{
+ const visibleSubtasks=(selectedAssignee?t.subtasks.filter(s=>(s.assignee||t.assignee)===selectedAssignee):t.subtasks).slice().sort((a,b)=>Number(!!a.completed)-Number(!!b.completed));
+ return `<article class="task ${t.completed?'done':''}"><div class="taskhead"><input type="checkbox" ${t.completed?'checked':''} onchange="toggleTask(${t.id},this.checked)"><div class="taskmain"><div class="task-title-row"><div class="tasktitle">${esc(t.title)}</div><span class="status-label">${esc(t.status||'В работе')}</span></div><div class="meta"><span>Срок: ${fmt(t.due_date)}</span><span class="meta-separator">·</span><span>${esc(t.assignee||'Не назначен')}</span></div>${t.completion_comment?`<div class="completion-comment">Комментарий: ${esc(t.completion_comment)}</div>`:''} </div><div class="actions"><button class="icon-btn" aria-label="Изменить задачу" title="Изменить" onclick="editTask(${t.id})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button><button class="icon-btn danger-icon" aria-label="Удалить задачу" title="Удалить" onclick="removeTask(${t.id})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button></div></div><details class="history"><summary>История изменений</summary><div class="history-list">${t.history&&t.history.length?t.history.map(h=>{const when=new Date(h.changed_at);const stamp=when.toLocaleDateString('ru-RU')+' '+when.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});const val=v=>h.field==='Срок исполнения'?(v?fmt(v):'Не задан'):((v===null||v==='')?'Не указано':v);return `<div class="history-item"><div class="history-date">${stamp}</div><div class="history-change"><b>${esc(h.field)}:</b> было «${esc(val(h.old_value))}», стало «${esc(val(h.new_value))}»</div></div>`}).join(''):'Изменений пока нет.'}</div></details><div class="subtasks">${visibleSubtasks.map(s=>`<div class="subitem"><div class="sub ${s.completed?'done':''}"><input type="checkbox" ${s.completed?'checked':''} onchange="toggleSub(${s.id},this.checked)"><span>${esc(s.title)}<small class="submeta">Срок: ${fmt(s.due_date)} · Ответственный: ${esc(s.assignee||t.assignee||'Не назначен')}</small></span><button class="icon-btn sub-icon-btn" aria-label="Изменить подзадачу" title="Изменить" onclick="editSub(${s.id})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button><button class="icon-btn danger-icon sub-icon-btn" aria-label="Удалить подзадачу" title="Удалить" onclick="removeSub(${s.id})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button></div><div class="subedit hidden" id="sub-edit-${s.id}"><input type="date" id="sub-edit-due-${s.id}" value="${s.due_date||''}"><select id="sub-edit-assignee-${s.id}">${assignees.map(name=>`<option value="${name}" ${(s.assignee||t.assignee)===name?'selected':''}>${name}</option>`).join('')}</select><button onclick="saveSub(${s.id})">Сохранить</button><button class="secondary" onclick="cancelSub(${s.id})">Отмена</button></div></div>`).join('')}</div><div class="inline sub-create"><input id="sub-${t.id}" placeholder="Добавить подзадачу"><input type="date" id="sub-due-${t.id}" aria-label="Срок подзадачи"><select id="sub-assignee-${t.id}">${assignees.map(name=>`<option value="${name}" ${t.assignee===name?'selected':''}>${name}</option>`).join('')}</select><button class="secondary" onclick="addSub(${t.id})">＋</button></div></article>`;
+ };
+ const blocks=(selectedAssignee?[selectedAssignee]:assignees).map(name=>{
+   const items=sorted.filter(t=>selectedAssignee
+     ? (t.assignee===name || t.subtasks.some(sub=>(sub.assignee||t.assignee)===name))
+     : t.assignee===name);
+   return `<section class="assignee-block"><div class="assignee-heading"><span>${name}</span><span class="assignee-count">${items.length} ${items.length===1?'задача':items.length>1&&items.length<5?'задачи':'задач'}</span></div>${items.length?items.map(taskCard).join(''):'<div class="assignee-empty">Нет задач</div>'}</section>`;
+ }).join('');
+ const unassigned=selectedAssignee?[]:sorted.filter(t=>!assignees.includes(t.assignee));
+ const legacy=unassigned.length?`<section class="assignee-block"><div class="assignee-heading"><span>Не назначен</span><span class="assignee-count">${unassigned.length}</span></div>${unassigned.map(taskCard).join('')}</section>`:'';
+ $('tasks').innerHTML=blocks+legacy;
+}
+async function load(){tasks=await api('/api/tasks');render()}
+async function openForm(t){editing=t?.id??null;$('formTitle').textContent=editing?'Изменить задачу':'Новая задача';$('title').value=t?.title??'';$('assignee').value=t?.assignee??'';$('due').value=t?.due_date??'';$('status').value=t?.status??'В работе';$('formPanel').classList.remove('hidden');$('title').focus();if(!editing){try{const next=await api('/api/next-working-day');if(!$('due').value)$('due').value=next.date}catch(e){console.error('Не удалось получить следующий рабочий день',e)}}}
+$('newBtn').onclick=()=>openForm();$('cancelBtn').onclick=()=>$('formPanel').classList.add('hidden');
+$('assigneeFilter').onchange=render;
+$('showCompleted').onchange=render;
+$('saveBtn').onclick=async()=>{const title=$('title').value.trim();if(!title)return alert('Введите название задачи');const assignee=$('assignee').value;if(!assignee)return alert('Выберите фамилию исполнителя из списка');const body={title,assignee,status:$('status').value,due_date:$('due').value||null};if(editing)await api('/api/tasks/'+editing,{method:'PATCH',body:JSON.stringify(body)});else await api('/api/tasks',{method:'POST',body:JSON.stringify(body)});$('formPanel').classList.add('hidden');await load()};
+window.toggleTask=async(id,completed)=>{if(completed){pendingCompletionTaskId=id;$('completionComment').value='';$('completionModal').classList.remove('hidden');$('completionComment').focus();return}await api('/api/tasks/'+id,{method:'PATCH',body:JSON.stringify({completed:false})});await load()};
+$('cancelCompletion').onclick=()=>{$('completionModal').classList.add('hidden');pendingCompletionTaskId=null;render()};
+$('confirmCompletion').onclick=async()=>{if(pendingCompletionTaskId===null)return;const id=pendingCompletionTaskId;const comment=$('completionComment').value.trim();$('confirmCompletion').disabled=true;try{await api('/api/tasks/'+id,{method:'PATCH',body:JSON.stringify({completed:true,completion_comment:comment||null})});$('completionModal').classList.add('hidden');pendingCompletionTaskId=null;await load()}catch(e){alert('Не удалось закрыть задачу: '+(e.message||e))}finally{$('confirmCompletion').disabled=false}};
+$('completionModal').addEventListener('click',event=>{if(event.target===$('completionModal'))$('cancelCompletion').click()});
+window.editTask=id=>openForm(tasks.find(t=>t.id===id));
+window.removeTask=async id=>{if(confirm('Удалить задачу и её подзадачи?')){await api('/api/tasks/'+id,{method:'DELETE'});await load()}};
+window.addSub=async id=>{const el=$('sub-'+id),title=el.value.trim();if(!title)return;const body={title,assignee:$('sub-assignee-'+id).value,due_date:$('sub-due-'+id).value||null};await api('/api/tasks/'+id+'/subtasks',{method:'POST',body:JSON.stringify(body)});await load()};
+document.addEventListener('keydown',event=>{if(event.key!=='Enter'||!event.target.matches('input[id^="sub-"]'))return;event.preventDefault();const match=event.target.id.match(/^sub-(\d+)$/);if(match)window.addSub(Number(match[1]));});
+window.editSub=id=>$('sub-edit-'+id).classList.remove('hidden');
+window.cancelSub=id=>$('sub-edit-'+id).classList.add('hidden');
+window.saveSub=async id=>{const body={assignee:$('sub-edit-assignee-'+id).value,due_date:$('sub-edit-due-'+id).value||null};await api('/api/subtasks/'+id,{method:'PATCH',body:JSON.stringify(body)});await load()};
+window.toggleSub=async(id,completed)=>{await api('/api/subtasks/'+id,{method:'PATCH',body:JSON.stringify({completed})});await load()};
+window.removeSub=async id=>{await api('/api/subtasks/'+id,{method:'DELETE'});await load()};
+document.addEventListener('DOMContentLoaded',()=>{$('sendTestReport').onclick=async()=>{const btn=$('sendTestReport');btn.disabled=true;btn.textContent='Отправка…';try{const result=await api('/api/email/test',{method:'POST'});alert('Тестовый отчёт отправлен на '+result.to)}catch(e){alert('Не удалось отправить отчёт: '+(e.message||e))}finally{btn.disabled=false;btn.textContent='Отправить тестовый отчёт'}};});
+load().catch(e=>{console.error(e);$('tasks').innerHTML='<div class="empty">Не удалось загрузить задачи. Обновите страницу.</div>'});
+</script><footer class="quiet-footer"><button id="sendTestReport" type="button">Отправить тестовый отчёт</button></footer><style>.quiet-footer{max-width:1120px;margin:26px auto 18px;padding:0 20px;text-align:right}.quiet-footer button{background:transparent;color:#9aa0aa;font-size:10px;font-weight:400;padding:4px 6px;border-radius:5px}.quiet-footer button:hover{color:#626b78;background:#eceef3}.quiet-footer button:disabled{opacity:.5;cursor:wait}</style></body></html>
