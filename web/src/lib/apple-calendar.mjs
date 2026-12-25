@@ -61,6 +61,22 @@ export function calendarFile(items, now=new Date()) {
   return lines.map(fold).join("\r\n")+"\r\n";
 }
 
+// Foundation emits fixed offsets as GMT+0300. The dates already contain UTC
+// instants, so only normalize the zone metadata, never shift the dates again.
+function appleTimeZone(zone) {
+  if (typeof zone !== "string") return zone;
+  const offset = /^(?:GMT|UTC)?([+-])(\d{2}):?([0-5]\d)$/u.exec(zone);
+  if (!offset) return zone;
+  const [, sign, hours, minutes] = offset;
+  if (minutes === "00") {
+    if (hours === "00") return "UTC";
+    // IANA Etc/GMT names use the opposite sign to ISO 8601.
+    if (Number(hours) <= (sign === "+" ? 14 : 12)) return "Etc/GMT" + (sign === "+" ? "-" : "+") + Number(hours);
+  }
+  // Intl accepts compact offsets. The database constraint forbids colons.
+  return sign + hours + minutes;
+}
+
 export function incoming(item, mode) {
   if (!item || typeof item.uid!=="string" || !item.uid.trim() || item.uid.length>512 ||
       /[\r\n\0]/u.test(item.uid) || /@only-two\.ru$/iu.test(item.uid) ||
@@ -72,7 +88,7 @@ export function incoming(item, mode) {
   const {event}=normalizeCalendarEvent({
     title:mode==="busy"?"Занято":item.title,location:mode==="busy"?null:item.location,
     startsAt:start, endsAt:allDay ? new Date(Date.parse(end)-1).toISOString() : end,
-    timeZone:allDay?"UTC":item.timeZone||"UTC", allDay,category:"other"
+    timeZone:allDay?"UTC":appleTimeZone(item.timeZone||"UTC"), allDay,category:"other"
   });
   return event ?? null;
 }
