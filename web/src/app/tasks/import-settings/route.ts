@@ -1,53 +1,43 @@
-import { createHash } from "node:crypto";
+import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
-import { seal, settings, gmail } from "../delivery";
+import { seal, settings, gmail, type Settings } from "../delivery";
 
-// Temporary. Only accept the exact package attested by the existing service over TLS.
-export async function POST(req: Request) {
-  if (
-    process.env.APP_URL?.replace(/\/$/, "") !== "https://only-two.ru" ||
-    Number(req.headers.get("content-length") || 1e9) > 16384
-  )
-    return new Response(null, { status: 403 });
-  const raw = await req.text();
-  if (!raw) return new Response(null, { status: 400 });
-  try {
-    const proof = await fetch(
-      "https://task-tracker-ir2t.onrender.com/migration-proof",
-      {
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-    if (
-      !proof.ok ||
-      (await proof.text()) !== createHash("sha256").update(raw).digest("hex")
-    )
-      return new Response(null, { status: 403 });
-    const data = JSON.parse(raw);
-    if (
-      !data.authHash ||
-      !data.refreshToken ||
-      !data.recipient ||
-      /[\r\n]/.test(data.recipient)
-    )
-      return new Response(null, { status: 422 });
-    await db.query(
-      "CREATE TABLE IF NOT EXISTS public.team_tracker_settings (id integer PRIMARY KEY CHECK(id=1),sealed bytea NOT NULL)",
-    );
+const origin = "https://task-tracker-ir2t.onrender.com";
+async function requestKey() {
+  await db.query(
+    "CREATE TABLE IF NOT EXISTS public.team_tracker_settings (id integer PRIMARY KEY CHECK(id=1),sealed bytea NOT NULL)",
+  );
+  const { rows } = await db.query(
+    "SELECT sealed FROM public.team_tracker_settings WHERE id=1",
+  );
+  if (!rows.length) {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const temporary = {
+      privateKey: privateKey
+        .export({ format: "pem", type: "pkcs8" })
+        .toString(),
+      publicKey: publicKey
+        .export({ format: "der", type: "spki" })
+        .toString("base64"),
+    };
     await db.query(
       "INSERT INTO public.team_tracker_settings(id,sealed) VALUES(1,$1) ON CONFLICT DO NOTHING",
-      [seal(data)],
+      [seal(temporary as unknown as Settings)],
     );
-    return new Response(null, { status: 204 });
-  } catch {
-    return new Response(null, { status: 503 });
   }
+  return (await settings()) as Settings & {
+    privateKey?: string;
+    publicKey?: string;
+  };
 }
 export async function GET() {
   try {
-    const s = await settings();
+    const s = await requestKey();
+    if (s.publicKey)
+      return Response.json(
+        { publicKey: s.publicKey },
+        { headers: { "Cache-Control": "no-store" } },
+      );
     const google = await gmail(s).then(
       () => true,
       () => false,
@@ -69,5 +59,44 @@ export async function GET() {
     );
   } catch {
     return Response.json({ configured: false });
+  }
+}
+export async function POST() {
+  try {
+    const s = await requestKey();
+    if (!s.privateKey) return new Response(null, { status: 409 });
+    const challenge =
+      "only-two.ru/tasks " +
+      Math.floor(Date.now() / 1000) +
+      " " +
+      randomBytes(24).toString("hex");
+    const signature = sign(null, Buffer.from(challenge), s.privateKey).toString(
+      "base64",
+    );
+    const res = await fetch(origin + "/transfer-settings", {
+      method: "POST",
+      body: JSON.stringify({ challenge, signature }),
+      headers: { "Content-Type": "application/json" },
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok)
+      return Response.json({ upstream: res.status }, { status: 502 });
+    const data: Settings = await res.json();
+    if (
+      !data.authHash ||
+      !data.refreshToken ||
+      !data.recipient ||
+      /[\r\n]/.test(data.recipient)
+    )
+      return new Response(null, { status: 422 });
+    await db.query(
+      "UPDATE public.team_tracker_settings SET sealed=$1 WHERE id=1",
+      [seal(data)],
+    );
+    return new Response(null, { status: 204 });
+  } catch (e) {
+    return Response.json({ error: (e as Error).name }, { status: 503 });
   }
 }
