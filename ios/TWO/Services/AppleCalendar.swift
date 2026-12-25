@@ -114,20 +114,42 @@ final class AppleCalendar {
     struct Candidate: Identifiable {
         let id, title, source: String
         let date: Date
+        let linked: Bool
     }
 
-    func candidates(_ sources:Set<String>) -> [Candidate] {
+    struct Preview: Identifiable {
+        let id = UUID()
+        var choices = [Candidate]()
+        var excluded = 0
+        var linked: Int { choices.filter(\.linked).count }
+    }
+
+    private func selectedCalendars(_ sources:Set<String>) throws -> [EKCalendar] {
+        guard authorized else { throw Failure.input("Разрешите полный доступ к календарям в настройках iPhone.") }
         let selected=calendars.filter { sources.contains($0.calendarIdentifier) }
-        guard !selected.isEmpty else { return [] }
+        guard !selected.isEmpty, selected.count == sources.count else {
+            throw Failure.input("Выбранный календарь недоступен. Обновите выбор календарей и повторите попытку.")
+        }
+        return selected
+    }
+
+    func preview(_ sources:Set<String>) -> Preview? {
+        let selected: [EKCalendar]
+        do { selected = try selectedCalendars(sources) }
+        catch { status = CalendarSyncFeedback.message(error); return nil }
+        var result = Preview()
         let query=events.predicateForEvents(withStart:Date(timeIntervalSinceNow:-30*86400),
                                              end:Date(timeIntervalSinceNow:366*86400),calendars:selected)
         var seen=Set<String>()
-        return events.events(matching:query).compactMap { event -> Candidate? in
-            guard isSource(event) else { return nil }
+        for event in events.events(matching:query) {
+            guard isSource(event) else { result.excluded += 1; continue }
             let uid=localID(event)
-            guard seen.insert(uid).inserted, state.imported[uid] == nil else { return nil }
-            return Candidate(id:uid,title:event.title ?? "Событие",source:event.calendar.title,date:event.startDate)
-        }.sorted { $0.date < $1.date }
+            guard seen.insert(uid).inserted else { continue }
+            result.choices.append(Candidate(id:uid,title:event.title ?? "Событие",source:event.calendar.title,
+                                            date:event.startDate,linked:state.imported[uid] != nil))
+        }
+        result.choices.sort { $0.date < $1.date }
+        return result
     }
 
     func importOnce(_ store:Store, selection:Set<String>, value:CalendarConnection) async {
@@ -146,7 +168,7 @@ final class AppleCalendar {
             }
             if inputs { store.revision += 1 }
             status=inputs ? "Выбранные события добавлены." : "Новых событий нет."
-        } catch { status="Импорт прерван. Проверьте подключение и доступ." }
+        } catch { status=CalendarSyncFeedback.message(error) }
     }
 
     func apply(_ value: CalendarConnection, store: Store) async {
@@ -226,7 +248,7 @@ final class AppleCalendar {
         event.title=item.title
         event.location=item.location
         event.isAllDay=item.allDay
-        event.timeZone=item.allDay ? nil : TimeZone(identifier:item.timeZone)
+        event.timeZone=item.allDay ? nil : CalendarSyncFeedback.timeZone(item.timeZone)
         event.startDate=first
         event.endDate=last
         try events.save(event,span:.thisEvent,commit:true)
@@ -290,10 +312,8 @@ final class AppleCalendar {
             try save()
             if changed { store.revision += 1 }
             status=issues.isEmpty ? "Календари обновлены." : "Проверьте изменения в настройках Apple · \(issues.count)"
-        } catch is CancellationError {
-            status="Синхронизация прервана."
         } catch {
-            status="Обновление приостановлено. Проверьте сеть, доступ и выбранные календари."
+            status=CalendarSyncFeedback.message(error)
         }
     }
 
@@ -308,8 +328,7 @@ final class AppleCalendar {
 
     private func readSources(_ store:Store,scope:Scope,from:Date,to:Date,once:Set<String>?=nil,settings:CalendarConnection?=nil,validate:() throws -> Void) async throws -> Bool {
         let config=settings ?? self.config
-        let sources=calendars.filter { config.sources.contains($0.calendarIdentifier) }
-        guard sources.count == config.sources.count else { throw Failure.unavailable }
+        let sources=try selectedCalendars(config.sources)
         let predicate=events.predicateForEvents(withStart:from,end:to,calendars:sources)
         let rows=events.events(matching:predicate)
         var seen=Set<String>()
@@ -501,9 +520,8 @@ struct AppleCalendarSettings: View {
     @State private var access=false
     @State private var calendars=[EKCalendar]()
     @State private var disconnect=false
-    @State private var options=[AppleCalendar.Candidate]()
+    @State private var preview: AppleCalendar.Preview?
     @State private var picked=Set<String>()
-    @State private var picking=false
     private let kinds=["shared","trip","birthday","vehicle","salary","debt","bills"]
     private let labels=["Совместные события","Путешествия","Дни рождения","Автомобиль",
                         "Зарплата","Долги","Обязательные расходы"]
@@ -512,6 +530,13 @@ struct AppleCalendarSettings: View {
         access=service.authorized
         calendars=service.calendars
         if service.load(store) { draft=service.config }
+    }
+
+    private var available: Set<String> { Set(calendars.map { $0.calendarIdentifier }) }
+    private var setupIssue: String? {
+        draft.setupIssue(available:available,
+            writable:Set(calendars.filter { service.eligible($0) }.map { $0.calendarIdentifier }),
+            paired:store.membership.members.count == 2)
     }
 
     var body: some View {
@@ -547,10 +572,11 @@ struct AppleCalendarSettings: View {
                     if draft.imports { sources }
                     if draft.exports { destination }
                     Section {
+                        if let setupIssue { Text(setupIssue).font(.footnote) }
                         Button(service.config.enabled && draft == service.config ? "Обновить сейчас" : "Сохранить и синхронизировать") {
                             draft.enabled=true
                             Task { await service.apply(draft,store:store); refresh() }
-                        }.disabled(!draft.canStart || (draft.exports && store.membership.members.count != 2))
+                        }.disabled(!draft.canStart || setupIssue != nil)
                     }
                     if draft == service.config {
                         ForEach(service.issues) { issue in
@@ -577,7 +603,7 @@ struct AppleCalendarSettings: View {
             .navigationTitle("Календарь Apple")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Закрыть") { dismiss() } }
-            .sheet(isPresented:$picking) { importPicker }
+            .sheet(item:$preview) { result in importPicker(result) }
             .onAppear { refresh() }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
                 access=service.authorized; calendars=service.calendars
@@ -585,25 +611,34 @@ struct AppleCalendarSettings: View {
         }
     }
 
-    private var importPicker: some View {
+    private func importPicker(_ result: AppleCalendar.Preview) -> some View {
         NavigationStack {
             List {
-                if options.isEmpty { Text("Нет новых событий за выбранный период.") }
-                ForEach(options) { item in
+                if result.choices.isEmpty && result.excluded == 0 {
+                    Text("iPhone не вернул событий из выбранных календарей за последние 30 дней и год вперёд. Проверьте поле «Календарь» в карточке события на iPhone.")
+                }
+                if result.excluded > 0 {
+                    Text("Отменённые события и копии из TWO пропущены · " + String(result.excluded))
+                }
+                if result.linked > 0 {
+                    Text("Уже перенесено в TWO · " + String(result.linked) + ". Эти записи нельзя добавить повторно.")
+                }
+                ForEach(result.choices) { item in
                     Toggle(isOn:flag($picked,item.id)) {
                         Text(item.title)
                         Text(item.source+" · "+item.date.formatted(date:.abbreviated,time:.shortened))
                             .font(.caption).foregroundStyle(.secondary)
-                    }.disabled(!picked.contains(item.id) && picked.count>=200)
+                        if item.linked { Text("Уже перенесено").font(.caption) }
+                    }.disabled(item.linked || (!picked.contains(item.id) && picked.count>=200))
                 }
             }
             .navigationTitle("Разовый импорт")
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { picking=false } }
+                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { preview=nil } }
                 ToolbarItem(placement:.confirmationAction) {
                     Button("Добавить · "+String(picked.count)) {
                         let selection=picked, config=draft
-                        picking=false
+                        preview=nil
                         Task { await service.importOnce(store,selection:selection,value:config) }
                     }.disabled(picked.isEmpty)
                 }
@@ -613,6 +648,12 @@ struct AppleCalendarSettings: View {
 
     private var sources: some View {
         Section {
+            if !draft.sources.isSubset(of:available) {
+                Button("Обновить выбор календарей") {
+                    calendars=service.calendars
+                    draft.sources.formIntersection(available)
+                }
+            }
             ForEach(calendars,id:\.calendarIdentifier) { calendar in
                 Toggle(calendar.title+" · "+calendar.source.title,isOn:flag($draft.sources,calendar.calendarIdentifier))
             }
@@ -624,7 +665,9 @@ struct AppleCalendarSettings: View {
                 }
             }
             Button("Выбрать события для разового импорта") {
-                picked=[]; options=service.candidates(draft.sources); picking=true
+                picked=[]
+                calendars=service.calendars
+                preview=service.preview(draft.sources)
             }.disabled(draft.sources.isEmpty)
         } header: { Text("Из Apple в TWO") }
         footer: { Text("Новые события из выбранных календарей появятся в TWO. В режиме «Занято» название и место останутся на iPhone. Ранее перенесённые события сохранят свою видимость.") }

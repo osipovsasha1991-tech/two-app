@@ -3,7 +3,8 @@ import Foundation
 struct CalendarConnection: Codable, Equatable {
     enum Direction: String, Codable { case both, fromApple, toApple }
     enum Visibility: String, Codable { case `private`, couple, busy }
-    var direction: Direction = .both
+    // Export always requires an explicit choice of a shared calendar.
+    var direction: Direction = .fromApple
     var visibility: Visibility = .private
     var sources: Set<String> = []
     var destination = ""
@@ -19,6 +20,44 @@ struct CalendarConnection: Codable, Equatable {
     }
     func accepts(_ group: String, calendar: String, writable: Bool) -> Bool {
         exports && canStart && writable && destination == calendar && groups.contains(group)
+    }
+    func setupIssue(available: Set<String>, writable: Set<String>, paired: Bool) -> String? {
+        if imports {
+            if sources.isEmpty { return "Выберите хотя бы один календарь в разделе «Из Apple в TWO»." }
+            if !sources.isSubset(of: available) { return "Один из календарей больше не доступен. Обновите выбор календарей." }
+        }
+        guard exports else { return nil }
+        if !paired { return "Для записи в Apple нужен партнёр в TWO. Для импорта выберите «Из Apple в TWO»." }
+        if writable.isEmpty { return "Нет общего календаря с правом записи. Для импорта из локального календаря выберите «Из Apple в TWO»." }
+        if !writable.contains(destination) { return "Выберите общий календарь для записи в Apple или переключитесь на «Из Apple в TWO»." }
+        if !confirmed { return "Подтвердите, что календарь уже общий с партнёром." }
+        if groups.isEmpty { return "Выберите категории для записи в Apple." }
+        return nil
+    }
+}
+
+enum CalendarSyncFeedback {
+    static func message(_ error: Error) -> String {
+        if error is CancellationError { return "Синхронизация прервана." }
+        guard let failure = error as? Failure else { return "Не удалось сохранить изменения. Разблокируйте iPhone и повторите попытку." }
+        switch failure {
+        case .http(400), .http(422):
+            return "TWO не принял данные события. Проверьте даты и часовой пояс в календаре Apple."
+        case .http(413): return "Слишком много данных. Выберите меньше событий для разового импорта."
+        case .http(let code): return "Сервер TWO вернул ошибку \(code). Нажмите «Обновить сейчас» позже."
+        case .conflict: return "Состав пары или событие изменились. Обновите данные в TWO."
+        case .blocked: return "Сервер отклонил запрос. Проверьте доступ к пространству в TWO."
+        case .invalid: return "Не удалось прочитать ответ сервера TWO. Обновите календарь перед повтором."
+        case .unavailable: return "Проверьте выбранный календарь Apple и право записи в него."
+        default: return Failure.message(failure)
+        }
+    }
+
+    static func timeZone(_ identifier: String) -> TimeZone? {
+        if let zone = TimeZone(identifier: identifier) { return zone }
+        // The API uses compact offsets for zones without an Etc/GMT equivalent.
+        guard identifier.range(of: "^[+-][0-9]{4}$", options: .regularExpression) != nil else { return nil }
+        return TimeZone(identifier: "GMT" + identifier)
     }
 }
 

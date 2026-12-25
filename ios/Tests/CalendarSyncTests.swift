@@ -5,6 +5,7 @@ final class CalendarSyncTests: XCTestCase {
     let scope = Scope(user:"one",pair:"ours",participants:["one","two"])
     func testNoWriteWithoutExplicitDestinationAndConfirmation() {
         var config = CalendarConnection()
+        config.direction = .both
         config.sources = ["home"]
         XCTAssertFalse(config.canStart)
         config.destination = "family"
@@ -16,6 +17,37 @@ final class CalendarSyncTests: XCTestCase {
         XCTAssertFalse(config.accepts("salary",calendar:"family",writable:true))
         config.direction = .fromApple
         XCTAssertFalse(config.accepts("shared",calendar:"family",writable:true))
+    }
+
+    func testFreshInstallCanImportLocalCalendarWithoutExportOrPair() throws {
+        var config = CalendarConnection()
+        XCTAssertFalse(config.canStart)
+        config.sources = ["local"]
+        XCTAssertTrue(config.imports)
+        XCTAssertFalse(config.exports)
+        XCTAssertTrue(config.canStart)
+        XCTAssertNil(config.setupIssue(available:["local"],writable:[],paired:false))
+        XCTAssertNotNil(config.setupIssue(available:["new"],writable:[],paired:true))
+        config.direction = .both
+        let saved = try JSONDecoder().decode(CalendarConnection.self,from:JSONEncoder().encode(config))
+        XCTAssertTrue(saved.exports)
+        XCTAssertNotNil(saved.setupIssue(available:["local"],writable:[],paired:true))
+        config.destination = "family"
+        config.confirmed = true
+        XCTAssertNil(config.setupIssue(available:["local","family"],writable:["family"],paired:true))
+        XCTAssertNotNil(config.setupIssue(available:["local"],writable:[],paired:true))
+        XCTAssertNotNil(config.setupIssue(available:["local","family"],writable:["family"],paired:false))
+    }
+
+    func testCalendarFailureMessagesAndOffsets() {
+        let errors: [Failure] = [.offline,.unauthorized,.blocked,.invalid,.http(400),.http(502),.rateLimit,.conflict]
+        XCTAssertEqual(Set(errors.map { CalendarSyncFeedback.message($0) }).count, errors.count)
+        XCTAssertTrue(CalendarSyncFeedback.message(Failure.http(502)).contains("502"))
+        XCTAssertTrue(CalendarSyncFeedback.message(Failure.http(400)).contains("часовой пояс"))
+        XCTAssertEqual(CalendarSyncFeedback.timeZone("+0530")?.secondsFromGMT(),19800)
+        XCTAssertEqual(CalendarSyncFeedback.timeZone("-0330")?.secondsFromGMT(),-12600)
+        XCTAssertEqual(CalendarSyncFeedback.timeZone("Etc/GMT-3")?.secondsFromGMT(),10800)
+        XCTAssertNil(CalendarSyncFeedback.timeZone("unknown"))
     }
 
     func testBusyMasksBeforeNetworking() throws {
