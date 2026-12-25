@@ -34,6 +34,28 @@ test("all-day inclusive and exclusive ends yield identical dates",()=>{
   }
   assert.equal(incoming({...item,uid:"x"},"couple").endsAt,"2027-03-15T23:59:59.999Z");
 });
+test("iPhone all-day events with an inclusive end survive the loss of the time component",()=>{
+  const source={...item,uid:"a".repeat(64),timeZone:"UTC",end:date,location:"Кафе"};
+  for (const mode of ["couple","private","busy"]) {
+    const saved=incoming(source,mode);
+    assert.ok(saved);
+    assert.equal(saved.allDay,true);
+    assert.equal(saved.startsAt,date);
+    assert.equal(saved.endsAt,"2027-03-15T23:59:59.999Z");
+    assert.equal(saved.location,mode==="busy"?null:"Кафе");
+    assert.deepEqual(saved,incoming({...source,end:item.end},mode));
+    assert.deepEqual(exportTimes({...saved,occurrenceStart:saved.startsAt,occurrenceEnd:saved.endsAt}),
+      {start:date,end:item.end});
+  }
+  const leap="2028-02-29T00:00:00.000Z";
+  assert.equal(incoming({...source,start:leap,end:leap},"couple").endsAt,"2028-02-29T23:59:59.999Z");
+  assert.equal(incoming({...source,end:"2027-03-18T00:00:00.000Z"},"couple").endsAt,"2027-03-17T23:59:59.999Z");
+  for (const patch of [{allDay:false},{uid:"file"},{timeZone:"Europe/Moscow"},{start:item.end},
+    {start:"2027-02-30T00:00:00.000Z",end:"2027-02-30T00:00:00.000Z"},
+    {start:"2027-03-15T00:00:00.001Z",end:"2027-03-15T00:00:00.001Z"}]) {
+    assert.equal(incoming({...source,...patch},"couple"),null);
+  }
+});
 test("busy mode discards both location and title and rejects inverted dates",()=>{
   const source={...item,uid:"external",location:"Hidden"};
   const result=incoming(source,"busy");
