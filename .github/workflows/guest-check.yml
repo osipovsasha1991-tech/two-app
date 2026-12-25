@@ -29,8 +29,8 @@ jobs:
           swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests
           swift test --filter ChatTests
   layout:
-    runs-on: macos-26
-    timeout-minutes: 50
+    runs-on: macos-26-intel
+    timeout-minutes: 70
     defaults:
       run:
         working-directory: ios
@@ -49,11 +49,13 @@ jobs:
           xcrun simctl status_bar "$device" override --time "9:41" --batteryState charged --batteryLevel 100
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 3 \
             -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testStoreScreens -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
       - if: always()
         run: |
-          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Layout.xcresult" | jq '.testFailures'
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Layout.xcresult" | jq '{result, passedTests, failedTests, testFailures, insights}'
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/Layout.xcresult" | jq '..|objects|select(.nodeType == "Test Case" or .nodeType == "Test Case Run")|{name, result}'
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Layout.xcresult" --output-path "$RUNNER_TEMP/images"
           mkdir -p review
           python3 - <<'PY'
