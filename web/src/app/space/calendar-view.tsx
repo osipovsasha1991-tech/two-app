@@ -5,6 +5,7 @@ import {ShareButton} from "./smart-cards";
 import { russianCalendarDay } from "@/lib/ru-production-calendar.mjs";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import CalendarApple from "./calendar-apple";
 import AppDialog from "@/components/app-dialog";
 import { CALENDAR_MAX_YEAR, CALENDAR_MIN_YEAR, calendarCategoryLabel, expandCalendarEvents, getCalendarEventDayRange, getCalendarFieldsAtInstant, getCalendarGridDays, selectCalendarMonth, selectCalendarYear, shiftCalendarMonth, zonedLocalDateTimeToIso } from "@/lib/calendar-core.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT } from "@/lib/calendar-refresh.mjs";
@@ -390,6 +391,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
         })}
       </div>
       <button data-button-variant="primary" type="button" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }} className="mt-5 w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">Добавить событие</button>
+      <CalendarApple accountKey={accountKey} hasCouple={hasCouple}/>
       {message && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{message}</p>}
       {savedReminder && <NotificationHint purpose="Чтобы получить напоминание о событии в выбранное время, разрешите уведомления." />}
       {loading && <p className="mt-3 text-center text-sm text-[var(--muted)]">Обновляем календарь…</p>}

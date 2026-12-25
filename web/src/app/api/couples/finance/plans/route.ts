@@ -35,7 +35,7 @@ async function plans(request:Request) {
           const financeId = randomUUID();
           for (const [index,event] of prepared.events.entries()) {
             const recurrence = {frequency:"monthly",interval:1,until:prepared.plan.until||null,
-              financeId,financePlan:index===0 ? prepared.plan : undefined};
+              financeId,financeKind:prepared.plan.kind,financePlan:index===0 ? prepared.plan : undefined};
             await client.query(`INSERT INTO calendar_events
               (couple_id,title,description,category,starts_at,all_day,recurrence,reminders,time_zone,visibility,created_by)
               VALUES ($1,$2,'Изменить график можно в разделе «Коллекция → Финансы».','other',$3::timestamptz,true,$4::jsonb,'[]','UTC','partner',$5)`,
