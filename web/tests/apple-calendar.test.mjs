@@ -41,6 +41,25 @@ test("busy mode discards both location and title and rejects inverted dates",()=
   assert.equal(incoming({...source,end:date},"private"),null);
   assert.equal(incoming(source,"unknown"),null);
 });
+test("iPhone fixed offsets preserve the instant and fit the database time zone constraint",()=>{
+  const source={uid:"local",title:"Встреча",start:"2026-12-25T18:00:00.000Z",end:"2026-12-25T19:00:00.000Z",allDay:false};
+  for (const [timeZone,local] of [
+    ["GMT+0300","21:00"],["GMT-0800","10:00"],["GMT+05:30","23:30"],["GMT-0330","14:30"],
+    ["+03:00","21:00"],["GMT+0000","18:00"],["Europe/Moscow","21:00"],
+  ]) {
+    const saved=incoming({...source,timeZone},"couple");
+    assert.ok(saved,timeZone);
+    assert.equal(saved.startsAt,source.start);
+    assert.equal(saved.endsAt,source.end);
+    assert.match(saved.timeZone,/^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/u);
+    const clock=new Intl.DateTimeFormat("en-GB",{timeZone:saved.timeZone,hour:"2-digit",minute:"2-digit"});
+    assert.equal(clock.format(new Date(saved.startsAt)),local,timeZone);
+  }
+  for (const timeZone of ["GMT+2360","GMT+1460","Unknown/City","GMT+03:00\n",42]) {
+    assert.equal(incoming({...source,timeZone},"couple"),null);
+  }
+  assert.equal(incoming({...item,uid:"whole",timeZone:"GMT+0300"},"couple").timeZone,"UTC");
+});
 test("recurrence, DST, exception and cancellation in an Apple file",()=>{
   const source=["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:x","SUMMARY:Прогулка",
     "DTSTART;TZID=Europe/Berlin:20270320T100000","DTEND;TZID=Europe/Berlin:20270320T110000",
