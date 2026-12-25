@@ -1,4 +1,4 @@
-name: TWO TestFlight 1.0.0 (15)
+name: TWO TestFlight 1.0.0 (16)
 on:
   push:
     branches: [codex/two-ios-1-0]
@@ -10,14 +10,14 @@ concurrency:
   group: two-ios-owner-testflight
   cancel-in-progress: false
 env:
-  APPROVED_SOURCE: d197eb1475977f6979f2bf2b1419f90ebf9201b5
-  TOOLS: 7e48e82cb0350038796079b4b2a90112c88859f7
+  APPROVED_SOURCE: 88499220ebedbd637cfcfead6105d3965a498851
+  TOOLS: 678e99b7356f830a459f98a290bfe433c535ed2d
 jobs:
   beta:
     if: >-
       github.repository == 'osipovsasha1991-tech/two-app' &&
       github.actor == github.repository_owner && github.run_attempt == 1 &&
-      startsWith(github.event.head_commit.message, '[two-beta-15] ')
+      startsWith(github.event.head_commit.message, '[two-beta-16] ')
     environment: TWO-iOS-Owner
     runs-on: macos-26-intel
     timeout-minutes: 55
@@ -31,8 +31,8 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
           base="repos/$GITHUB_REPOSITORY"
           gh api "$base/git/ref/heads/codex/two-ios-1-0" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha'
-          gh api "$base/actions/runs/51821843935" | jq -e --arg sha "$APPROVED_SOURCE" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/guest-check.yml"'
-          gh api "$base/actions/runs/51821894811" | jq -e --arg sha "$TOOLS" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/ios-beta-preflight.yml"'
+          gh api "$base/actions/runs/51830930754" | jq -e --arg sha "$APPROVED_SOURCE" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/guest-check.yml"'
+          gh api "$base/actions/runs/51831013138" | jq -e --arg sha "$TOOLS" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/ios-beta-preflight.yml"'
           gh api "$base/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --arg owner "$GITHUB_REPOSITORY_OWNER" 'length == 1 and .[0].state == "approved" and .[0].user.login == $owner and .[0].environments[0].id == 31319197260'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -55,7 +55,7 @@ jobs:
           set -euo pipefail
           test "$OWNER_TOOLS_TREE" = 15d9a155570ab5e58c9b19e257eb402315c5435b
           test "$(git -C checked-tools rev-parse HEAD:ios/OwnerTools)" = "$OWNER_TOOLS_TREE"
-          test "$(git -C checked-tools rev-parse HEAD:ios/BetaTools)" = 163630446b4829f391942741bb840b8560f1e351
+          test "$(git -C checked-tools rev-parse HEAD:ios/BetaTools)" = 78295be3aee1b0a3ef4c25990919c5ac811a9741
           sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
           xcodebuild -version
           test "$(git -C source rev-parse HEAD)" = "$APPROVED_SOURCE"
@@ -64,7 +64,7 @@ jobs:
           cd ios/OwnerTools
           python3 -IB test_signed.py
           python3 -IB test_owner_release.py
-      - name: Sign, audit and upload TWO 1.0.0 (15) to TestFlight
+      - name: Sign, audit and upload TWO 1.0.0 (16) to TestFlight
         env:
           TWO_TEAM_ID: ${{ vars.TWO_TEAM_ID }}
           IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
@@ -75,7 +75,7 @@ jobs:
           IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
           IOS_ASC_KEY_BASE64: ${{ secrets.IOS_ASC_KEY_BASE64 }}
         run: python3 -IB checked-tools/ios/BetaTools/beta-release.py --private-beta
-      - name: Confirm build 15 processing with App Store Connect (read only)
+      - name: Confirm build 16 processing with App Store Connect (read only)
         timeout-minutes: 18
         env:
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
