@@ -84,10 +84,16 @@ export function incoming(item, mode) {
   const {start,end,allDay}=item;
   if (![start,end].every(s=>typeof s==="string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(s)
     && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,19)===s.slice(0,19) &&
-    (!allDay || s.slice(11,19)==="00:00:00")) || Date.parse(start)>=Date.parse(end)) return null;
+    (!allDay || s.slice(11,19)==="00:00:00"))) return null;
+  // iOS builds 13–14 drop the time from EventKit's inclusive 23:59:59 end.
+  // Only repair the native single-day form. ICS and newer clients use an exclusive end.
+  const legacyDay=allDay && start===end && start.endsWith("T00:00:00.000Z") &&
+    item.timeZone==="UTC" && /^[a-f0-9]{64}$/u.test(item.uid);
+  const endMs=Date.parse(end)+(legacyDay ? 86400000 : 0);
+  if (Date.parse(start)>=endMs) return null;
   const {event}=normalizeCalendarEvent({
     title:mode==="busy"?"Занято":item.title,location:mode==="busy"?null:item.location,
-    startsAt:start, endsAt:allDay ? new Date(Date.parse(end)-1).toISOString() : end,
+    startsAt:start, endsAt:allDay ? new Date(endMs-1).toISOString() : end,
     timeZone:allDay?"UTC":appleTimeZone(item.timeZone||"UTC"), allDay,category:"other"
   });
   return event ?? null;
