@@ -175,7 +175,7 @@ struct CalendarScreen: View {
             }
             HStack {
                 if event.scope == "couple", event.visibility == "partner", event.appleKind != nil {
-                    Button("В общий календарь Apple",systemImage:"calendar.badge.plus") {
+                    Button("В календарь Apple",systemImage:"calendar.badge.plus") {
                         Task { await AppleCalendar.shared.single(store, event:event) }
                     }.disabled(store.offline || AppleCalendar.shared.running)
                 }

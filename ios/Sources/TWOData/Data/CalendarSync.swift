@@ -3,34 +3,50 @@ import Foundation
 struct CalendarConnection: Codable, Equatable {
     enum Direction: String, Codable { case both, fromApple, toApple }
     enum Visibility: String, Codable { case `private`, couple, busy }
-    // Export always requires an explicit choice of a shared calendar.
+    enum DestinationKind: String, Codable { case local, calDAV }
+    // Export always requires an explicit choice. Never infer it from the import sources.
     var direction: Direction = .fromApple
     var visibility: Visibility = .private
     var sources: Set<String> = []
-    var destination = ""
+    private(set) var destination = ""
+    // Earlier builds could only select a CalDAV calendar.
+    private(set) var destinationKind: DestinationKind?
     var confirmed = false
     var groups: Set<String> = ["shared","birthday","trip","vehicle"]
     var enabled = false
 
     var imports: Bool { direction != .toApple }
     var exports: Bool { direction != .fromApple }
+    var usesLocalCalendar: Bool { destinationKind == .local }
+
+    mutating func selectDestination(_ id: String, kind: DestinationKind?) {
+        guard id != destination || kind != destinationKind else { return }
+        destination = kind == nil ? "" : id
+        destinationKind = destination.isEmpty ? nil : kind
+        confirmed = false
+    }
+
     var canStart: Bool {
         (!imports || !sources.isEmpty) &&
-        (!exports || (confirmed && !destination.isEmpty && !groups.isEmpty))
+        (!exports || ((usesLocalCalendar || confirmed) && !destination.isEmpty && !groups.isEmpty))
     }
-    func accepts(_ group: String, calendar: String, writable: Bool) -> Bool {
-        exports && canStart && writable && destination == calendar && groups.contains(group)
+    func canWrite(calendar: String, kind: DestinationKind?) -> Bool {
+        exports && canStart && destination == calendar && kind == (destinationKind ?? .calDAV)
     }
-    func setupIssue(available: Set<String>, writable: Set<String>, paired: Bool) -> String? {
+    func accepts(_ group: String, calendar: String, kind: DestinationKind?) -> Bool {
+        canWrite(calendar: calendar, kind: kind) && groups.contains(group)
+    }
+    func setupIssue(available: Set<String>, writable: [String: DestinationKind], paired: Bool) -> String? {
         if imports {
             if sources.isEmpty { return "Выберите хотя бы один календарь в разделе «Из Apple в TWO»." }
             if !sources.isSubset(of: available) { return "Один из календарей больше не доступен. Обновите выбор календарей." }
         }
         guard exports else { return nil }
         if !paired { return "Для записи в Apple нужен партнёр в TWO. Для импорта выберите «Из Apple в TWO»." }
-        if writable.isEmpty { return "Нет общего календаря с правом записи. Для импорта из локального календаря выберите «Из Apple в TWO»." }
-        if !writable.contains(destination) { return "Выберите общий календарь для записи в Apple или переключитесь на «Из Apple в TWO»." }
-        if !confirmed { return "Подтвердите, что календарь уже общий с партнёром." }
+        if writable.isEmpty { return "Нет календарей с правом записи. Для импорта выберите «Из Apple в TWO»." }
+        if destination.isEmpty { return "Выберите календарь в разделе «Из TWO в Apple»." }
+        if writable[destination] != (destinationKind ?? .calDAV) { return "Календарь для записи изменился или недоступен. Выберите его заново." }
+        if !usesLocalCalendar && !confirmed { return "Подтвердите, что календарь уже общий с партнёром." }
         if groups.isEmpty { return "Выберите категории для записи в Apple." }
         return nil
     }

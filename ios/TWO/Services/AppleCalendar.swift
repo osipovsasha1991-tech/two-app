@@ -56,8 +56,13 @@ final class AppleCalendar {
     var calendars: [EKCalendar] {
         authorized ? events.calendars(for:.event).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : []
     }
-    func eligible(_ calendar: EKCalendar) -> Bool {
-        calendar.type == .calDAV && calendar.allowsContentModifications && !calendar.isSubscribed
+    func writableKind(_ calendar: EKCalendar) -> CalendarConnection.DestinationKind? {
+        guard calendar.allowsContentModifications, !calendar.isSubscribed else { return nil }
+        switch calendar.type {
+        case .local: return .local
+        case .calDAV: return .calDAV
+        default: return nil
+        }
     }
     func request() async {
         do {
@@ -174,7 +179,9 @@ final class AppleCalendar {
     func apply(_ value: CalendarConnection, store: Store) async {
         guard load(store), !value.enabled || (authorized && value.canStart) else { return }
         let old=state
-        if state.config.destination != value.destination { state.mirrors.removeAll() }
+        if state.config.destination != value.destination || state.config.usesLocalCalendar != value.usesLocalCalendar {
+            state.mirrors.removeAll()
+        }
         state.config=value
         if !value.enabled { state=CalendarState(); issues=[] }
         do { try save() } catch { state=old; status="Настройки не сохранены."; return }
@@ -204,8 +211,9 @@ final class AppleCalendar {
     }
 
     private func destination() throws -> EKCalendar {
-        guard authorized, config.confirmed, config.exports,
-              let target=events.calendar(withIdentifier:config.destination), eligible(target)
+        guard authorized, config.exports, !config.destination.isEmpty,
+              let target=events.calendar(withIdentifier:config.destination),
+              config.canWrite(calendar:target.calendarIdentifier,kind:writableKind(target))
         else { throw Failure.unavailable }
         return target
     }
@@ -234,7 +242,7 @@ final class AppleCalendar {
 
     private func write(_ item: SharedDate, to existing: EKEvent?, original: Bool = false) throws -> EKEvent {
         let target=try destination()
-        guard config.accepts(item.kind,calendar:target.calendarIdentifier,writable:eligible(target)),
+        guard config.accepts(item.kind,calendar:target.calendarIdentifier,kind:writableKind(target)),
               let first=item.first, let last=item.last, last>first else { throw Failure.unavailable }
         let event=existing ?? EKEvent(eventStore:events)
         if let existing {
@@ -264,7 +272,7 @@ final class AppleCalendar {
 
     func single(_ store:Store,event:Event) async {
         guard load(store), config.enabled, config.exports, let kind=event.appleKind, config.groups.contains(kind) else {
-            store.notice="Выберите общий календарь и тип события в настройках синхронизации Apple."
+            store.notice="Выберите календарь для записи и тип события в настройках синхронизации Apple."
             return
         }
         await sync(store,single:event)
@@ -420,6 +428,9 @@ final class AppleCalendar {
         let rows=events.events(matching:events.predicateForEvents(withStart:from,end:to,calendars:[target]))
         var copies=[String:EKEvent]()
         var originals=[String:(String,EKEvent)]()
+        // A masked import must not return as a second “busy” event. Also keep a
+        // missing original absent while its deletion is awaiting a decision.
+        let importedHere=Set(state.imported.values.filter { $0.source == config.destination }.map { $0.id })
         for row in rows {
             if let url=row.url?.absoluteString,url.hasPrefix(marker) {
                 let key=String(url.dropFirst(marker.count))
@@ -435,7 +446,7 @@ final class AppleCalendar {
         let remoteKeys=Set(items.map { $0.key })
         for item in items {
             try validate()
-            guard config.accepts(item.kind,calendar:target.calendarIdentifier,writable:eligible(target)) else { continue }
+            guard config.accepts(item.kind,calendar:target.calendarIdentifier,kind:writableKind(target)) else { continue }
             if let (uid,original)=originals[item.id], var link=state.imported[uid] {
                 guard config.direction == .both, let version=item.version,
                       version != link.version, !original.hasRecurrenceRules, !original.isDetached, !original.hasAttendees else { continue }
@@ -460,6 +471,7 @@ final class AppleCalendar {
                 state.imported[uid]=link
                 continue
             }
+            if importedHere.contains(item.id) { continue }
             let copy=copies[item.key]
             let known=state.mirrors[item.key]
             let apple=copy.map { input($0,uid:item.key) }
@@ -541,10 +553,13 @@ struct AppleCalendarSettings: View {
     }
 
     private var available: Set<String> { Set(calendars.map { $0.calendarIdentifier }) }
+    private var writable: [String: CalendarConnection.DestinationKind] {
+        calendars.reduce(into: [:]) { result, calendar in
+            result[calendar.calendarIdentifier] = service.writableKind(calendar)
+        }
+    }
     private var setupIssue: String? {
-        draft.setupIssue(available:available,
-            writable:Set(calendars.filter { service.eligible($0) }.map { $0.calendarIdentifier }),
-            paired:store.membership.members.count == 2)
+        draft.setupIssue(available:available, writable:writable, paired:store.membership.members.count == 2)
     }
 
     var body: some View {
@@ -683,25 +698,42 @@ struct AppleCalendarSettings: View {
 
     @ViewBuilder private var destination: some View {
         Section {
-            Picker("Общий календарь",selection:Binding(get:{draft.destination},set:{ id in
-                if draft.destination != id { draft.destination=id; draft.confirmed=false }
+            Picker("Календарь для записи",selection:Binding(get:{
+                writable[draft.destination] == (draft.destinationKind ?? .calDAV) ? draft.destination : ""
+            },set:{ id in
+                draft.selectDestination(id,kind:writable[id])
             })) {
                 Text("Выберите календарь").tag("")
-                ForEach(calendars.filter { service.eligible($0) },id:\.calendarIdentifier) { calendar in
+                ForEach(calendars.filter { service.writableKind($0) != nil },id:\.calendarIdentifier) { calendar in
                     Text(calendar.title+" · "+calendar.source.title).tag(calendar.calendarIdentifier)
                 }
             }
-            Toggle("Календарь уже общий с партнёром",isOn:$draft.confirmed)
-                .disabled(draft.destination.isEmpty)
+            if !draft.usesLocalCalendar && writable[draft.destination] == .calDAV {
+                Toggle("Календарь уже общий с партнёром",isOn:$draft.confirmed)
+            }
         } header: { Text("Из TWO в Apple") } footer: {
-            Text("В Apple откройте «Календари», создайте календарь TWO в iCloud и пригласите партнёра с правом записи. Выберите его здесь после принятия приглашения. Приложение не видит список участников. Если доступ меняется, отключите связь. Для одного общего календаря включайте экспорт на одном iPhone.")
+            if draft.usesLocalCalendar {
+                Text("Копии сохраняются только на этом iPhone. Партнёр видит совместные события в TWO.")
+                if draft.imports && !draft.sources.contains(draft.destination) {
+                    Text("Чтобы новые события из этого календаря тоже попадали в TWO, включите его в разделе «Из Apple в TWO».")
+                }
+            } else if draft.destination.isEmpty {
+                Text("Выберите календарь на этом iPhone или общий календарь с партнёром. Для обмена в обе стороны можно выбрать тот же календарь, что и для импорта.")
+            } else {
+                Text("Убедитесь, что партнёр принял приглашение и может редактировать календарь. TWO не видит список участников. Если доступ меняется, отключите связь. Для одного общего календаря включайте экспорт на одном iPhone.")
+            }
         }
         Section {
             ForEach(kinds.indices,id:\.self) { i in
                 Toggle(labels[i],isOn:flag($draft.groups,kinds[i]))
             }
         } header: { Text("Только совместные события") }
-        footer: { Text("Выбранные суммы будут видны всем участникам календаря. Отключение категории прекращает обновления и сохраняет старые копии.") }
+        footer: {
+            Text(draft.usesLocalCalendar
+                 ? "Суммы выбранных категорий появятся в календаре на этом iPhone."
+                 : "Выбранные суммы будут видны всем участникам календаря.")
+            Text("Отключение категории прекращает обновления и сохраняет старые копии.")
+        }
     }
 
     private func flag(_ set:Binding<Set<String>>, _ value:String) -> Binding<Bool> {

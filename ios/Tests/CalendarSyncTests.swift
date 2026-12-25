@@ -8,15 +8,66 @@ final class CalendarSyncTests: XCTestCase {
         config.direction = .both
         config.sources = ["home"]
         XCTAssertFalse(config.canStart)
-        config.destination = "family"
-        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:true))
+        config.selectDestination("family",kind:.calDAV)
+        XCTAssertFalse(config.accepts("shared",calendar:"family",kind:.calDAV))
         config.confirmed = true
-        XCTAssertTrue(config.accepts("shared",calendar:"family",writable:true))
-        XCTAssertFalse(config.accepts("shared",calendar:"personal",writable:true))
-        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:false))
-        XCTAssertFalse(config.accepts("salary",calendar:"family",writable:true))
+        XCTAssertTrue(config.accepts("shared",calendar:"family",kind:.calDAV))
+        XCTAssertFalse(config.accepts("shared",calendar:"personal",kind:.calDAV))
+        XCTAssertFalse(config.accepts("shared",calendar:"family",kind:nil))
+        XCTAssertFalse(config.accepts("salary",calendar:"family",kind:.calDAV))
         config.direction = .fromApple
-        XCTAssertFalse(config.accepts("shared",calendar:"family",writable:true))
+        XCTAssertFalse(config.accepts("shared",calendar:"family",kind:.calDAV))
+    }
+
+    func testExistingLocalCalendarCanBeBothSourceAndDestination() throws {
+        var config = CalendarConnection()
+        config.sources = ["local"]
+        config.visibility = .couple
+        config.direction = .both
+        XCTAssertFalse(config.canStart)
+        config.selectDestination("local",kind:.local)
+        let saved = try JSONDecoder().decode(CalendarConnection.self,from:JSONEncoder().encode(config))
+        XCTAssertEqual(saved,config)
+        XCTAssertFalse(saved.confirmed)
+        XCTAssertNil(saved.setupIssue(available:["local"],writable:["local":.local],paired:true))
+        XCTAssertTrue(saved.accepts("shared",calendar:"local",kind:.local))
+        XCTAssertFalse(saved.accepts("shared",calendar:"other",kind:.local))
+        XCTAssertFalse(saved.accepts("shared",calendar:"local",kind:nil))
+        XCTAssertFalse(saved.accepts("shared",calendar:"local",kind:.calDAV))
+        XCTAssertNotNil(saved.setupIssue(available:["local"],writable:["local":.calDAV],paired:true))
+        XCTAssertNotNil(saved.setupIssue(available:["local"],writable:["local":.local],paired:false))
+        for kind in ["salary","debt","bills","private"] {
+            XCTAssertFalse(saved.accepts(kind,calendar:"local",kind:.local))
+        }
+        config.groups.removeAll()
+        XCTAssertFalse(config.canStart)
+        XCTAssertFalse(config.accepts("shared",calendar:"local",kind:.local))
+    }
+
+    func testLocalSelectionDoesNotChangeImportsOrAuthorizeCloudWrites() {
+        var config = CalendarConnection()
+        config.direction = .toApple
+        config.selectDestination("phone",kind:.local)
+        XCTAssertTrue(config.canStart)
+        XCTAssertTrue(config.sources.isEmpty)
+        XCTAssertEqual(config.visibility,.private)
+        config.selectDestination("family",kind:.calDAV)
+        XCTAssertFalse(config.canStart)
+        config.confirmed = true
+        config.selectDestination("phone",kind:.local)
+        XCTAssertFalse(config.confirmed)
+        config.selectDestination("family",kind:.calDAV)
+        XCTAssertFalse(config.accepts("shared",calendar:"family",kind:.calDAV))
+        config.selectDestination("",kind:nil)
+        XCTAssertFalse(config.canStart)
+    }
+
+    func testBuild15SettingsKeepCloudConfirmationScopedToCalDAV() throws {
+        let legacy = #"{"direction":"both","visibility":"couple","sources":["family"],"destination":"family","confirmed":true,"groups":["shared"],"enabled":true}"#
+        let config = try JSONDecoder().decode(CalendarConnection.self,from:Data(legacy.utf8))
+        XCTAssertTrue(config.accepts("shared",calendar:"family",kind:.calDAV))
+        XCTAssertFalse(config.accepts("shared",calendar:"family",kind:.local))
+        XCTAssertNotNil(config.setupIssue(available:["family"],writable:["family":.local],paired:true))
     }
 
     func testFreshInstallCanImportLocalCalendarWithoutExportOrPair() throws {
@@ -26,17 +77,17 @@ final class CalendarSyncTests: XCTestCase {
         XCTAssertTrue(config.imports)
         XCTAssertFalse(config.exports)
         XCTAssertTrue(config.canStart)
-        XCTAssertNil(config.setupIssue(available:["local"],writable:[],paired:false))
-        XCTAssertNotNil(config.setupIssue(available:["new"],writable:[],paired:true))
+        XCTAssertNil(config.setupIssue(available:["local"],writable:[:],paired:false))
+        XCTAssertNotNil(config.setupIssue(available:["new"],writable:[:],paired:true))
         config.direction = .both
         let saved = try JSONDecoder().decode(CalendarConnection.self,from:JSONEncoder().encode(config))
         XCTAssertTrue(saved.exports)
-        XCTAssertNotNil(saved.setupIssue(available:["local"],writable:[],paired:true))
-        config.destination = "family"
+        XCTAssertNotNil(saved.setupIssue(available:["local"],writable:[:],paired:true))
+        config.selectDestination("family",kind:.calDAV)
         config.confirmed = true
-        XCTAssertNil(config.setupIssue(available:["local","family"],writable:["family"],paired:true))
-        XCTAssertNotNil(config.setupIssue(available:["local"],writable:[],paired:true))
-        XCTAssertNotNil(config.setupIssue(available:["local","family"],writable:["family"],paired:false))
+        XCTAssertNil(config.setupIssue(available:["local","family"],writable:["family":.calDAV],paired:true))
+        XCTAssertNotNil(config.setupIssue(available:["local"],writable:[:],paired:true))
+        XCTAssertNotNil(config.setupIssue(available:["local","family"],writable:["family":.calDAV],paired:false))
     }
 
     func testCalendarFailureMessagesAndOffsets() {
