@@ -223,8 +223,8 @@ final class AppleCalendar {
             }
             return result
         }
-        let end=event.endDate > event.startDate ? event.endDate! :
-            (allDay ? Dates.calendar().date(byAdding:.day,value:1,to:event.startDate)! : event.startDate.addingTimeInterval(3600))
+        let end = allDay ? AppleInput.allDayEnd(start:event.startDate, end:event.endDate) :
+            (event.endDate > event.startDate ? event.endDate! : event.startDate.addingTimeInterval(3600))
         let title=event.title?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
         return AppleInput(uid:uid,title:title.isEmpty ? "Событие" : limited(title,180),
                           start:instant(event.startDate),end:instant(end),
@@ -348,6 +348,14 @@ final class AppleCalendar {
             guard original.source == row.calendar.calendarIdentifier else { continue }
             let safe=item.visible(as:original.mode)
             guard safe.content != original.content else { continue }
+            // Build 14 stored the same date twice for single-day imports. The server
+            // already saved the full day. Upgrade this fingerprint without a network edit.
+            if safe.allDay, Dates.day(row.endDate) == Dates.day(row.startDate),
+               original.content == fingerprint(safe.title,safe.start,safe.start,safe.location ?? "",String(true)) {
+                original.content=safe.content
+                state.imported[uid]=original
+                continue
+            }
             try validate()
             do {
                 let result=try await store.repository.syncApple(CalendarMutation(scope,mode:original.mode,

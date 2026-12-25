@@ -43,11 +43,34 @@ final class CalendarSyncTests: XCTestCase {
         let errors: [Failure] = [.offline,.unauthorized,.blocked,.invalid,.http(400),.http(502),.rateLimit,.conflict]
         XCTAssertEqual(Set(errors.map { CalendarSyncFeedback.message($0) }).count, errors.count)
         XCTAssertTrue(CalendarSyncFeedback.message(Failure.http(502)).contains("502"))
-        XCTAssertTrue(CalendarSyncFeedback.message(Failure.http(400)).contains("часовой пояс"))
+        XCTAssertTrue(CalendarSyncFeedback.message(Failure.http(400)).contains("разового импорта"))
         XCTAssertEqual(CalendarSyncFeedback.timeZone("+0530")?.secondsFromGMT(),19800)
         XCTAssertEqual(CalendarSyncFeedback.timeZone("-0330")?.secondsFromGMT(),-12600)
         XCTAssertEqual(CalendarSyncFeedback.timeZone("Etc/GMT-3")?.secondsFromGMT(),10800)
         XCTAssertNil(CalendarSyncFeedback.timeZone("unknown"))
+    }
+
+    func testAllDayUsesExclusiveEndForBothEventKitRepresentations() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier:"Europe/Moscow"))
+        let start = try XCTUnwrap(Dates.parse("2026-12-30",zone:zone))
+        let tomorrow = try XCTUnwrap(Dates.parse("2026-12-31",zone:zone))
+        let afterBreak = try XCTUnwrap(Dates.parse("2027-01-03",zone:zone))
+        for boundary in [tomorrow,afterBreak] {
+            for end in [boundary.addingTimeInterval(-1),boundary.addingTimeInterval(-0.001),boundary] {
+                XCTAssertEqual(AppleInput.allDayEnd(start:start,end:end,zone:zone),boundary)
+            }
+        }
+        XCTAssertEqual(AppleInput.allDayEnd(start:start,end:start,zone:zone),tomorrow)
+    }
+
+    func testAllDayUsesLocalDaysThroughClockChanges() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier:"Europe/Berlin"))
+        for (day,next) in [("2026-03-29","2026-03-30"),("2026-10-25","2026-10-26")] {
+            let start = try XCTUnwrap(Dates.parse(day,zone:zone))
+            let finish = try XCTUnwrap(Dates.parse(next,zone:zone))
+            XCTAssertEqual(AppleInput.allDayEnd(start:start,end:finish.addingTimeInterval(-1),zone:zone),finish)
+            XCTAssertEqual(AppleInput.allDayEnd(start:start,end:finish,zone:zone),finish)
+        }
     }
 
     func testBusyMasksBeforeNetworking() throws {

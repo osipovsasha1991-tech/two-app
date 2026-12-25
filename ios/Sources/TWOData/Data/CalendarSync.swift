@@ -42,7 +42,7 @@ enum CalendarSyncFeedback {
         guard let failure = error as? Failure else { return "Не удалось сохранить изменения. Разблокируйте iPhone и повторите попытку." }
         switch failure {
         case .http(400), .http(422):
-            return "TWO не принял данные события. Проверьте даты и часовой пояс в календаре Apple."
+            return "TWO не принял данные календаря. Попробуйте выбрать одно событие для разового импорта."
         case .http(413): return "Слишком много данных. Выберите меньше событий для разового импорта."
         case .http(let code): return "Сервер TWO вернул ошибку \(code). Нажмите «Обновить сейчас» позже."
         case .conflict: return "Состав пары или событие изменились. Обновите данные в TWO."
@@ -65,6 +65,16 @@ struct AppleInput: Encodable {
     let uid, title, start, end, timeZone: String
     let allDay: Bool
     let location: String?
+
+    // TWO expects the first day outside the event. EventKit can instead give
+    // the last instant on its final day. Resolve the boundary before dropping the time.
+    static func allDayEnd(start: Date, end: Date, zone: TimeZone = .current) -> Date {
+        let calendar = Dates.calendar(zone)
+        if end > start && end == calendar.startOfDay(for: end) { return end }
+        let last = max(start, end)
+        return calendar.dateInterval(of: .day, for: last)?.end
+            ?? calendar.startOfDay(for: last.addingTimeInterval(86400))
+    }
 
     func visible(as mode: CalendarConnection.Visibility) -> Self {
         guard mode == .busy else { return self }
