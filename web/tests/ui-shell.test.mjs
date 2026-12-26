@@ -11,7 +11,7 @@ test("the authorized shell includes chats between collection and profile without
     '{ id: "home", icon: "⌂", label: "Главная" }',
     '{ id: "calendar", icon: "▦", label: "Календарь" }',
     '{ id: "memories", icon: "♡", label: "Воспоминания" }',
-    '{ id: "collection", icon: "◇", label: "Коллекция" }',
+    '{ id: "collection", icon: "◇", label: "Дела" }',
     '{ id: "profile", icon: "∞", label: "Профиль" }',
   ];
   for (const tab of expectedTabs) assert.ok(page.includes(tab), `missing tab ${tab}`);

@@ -7,6 +7,7 @@ import CoupleEntries, { type CollectionCategory } from "@/app/space/couple-entri
 import TripsWorkspace from "@/app/space/trips-workspace";
 import FinanceWorkspace from "@/app/space/finance-workspace";
 import { Shopping } from "./shopping";
+import VehiclesPanel from "./vehicles-panel";
 
 type EntryKind = "collection" | "note" | "goal" | "habit" | "trips" | "finance";
 type Module = {
@@ -51,6 +52,7 @@ function readRecent(key: string) {
 }
 
 export default function CollectionWorkspace({
+  vehicleTarget = null,
   focusEntryId,
   focusTripId,
   onFocused,
@@ -58,6 +60,7 @@ export default function CollectionWorkspace({
   members,
 }: {
   focusEntryId?: string | null;
+  vehicleTarget?: string | null;
   focusTripId?: string | null;
   onFocused?: () => void;
   currentUserId?: string;
@@ -65,6 +68,7 @@ export default function CollectionWorkspace({
 }) {
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase("ru");
+  const vehiclesMatch = "автомобили авто машина осаго каско техобслуживание то страховка".includes(term);
   const matches = modules.filter(item => (item.title + " " + item.description).toLocaleLowerCase("ru").includes(term));
   const recentKey = "two.collection.recent:" + currentUserId;
   const [recent, setRecent] = useState<string[]>(() => currentUserId ? readRecent(recentKey) : []);
@@ -163,7 +167,7 @@ export default function CollectionWorkspace({
   if (selected) {
     if (selected.id === "shopping") return <Shopping onBack={returnToCollection}/>;
     if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} onBackToCollection={returnToCollection} />;
-    if (selected.kind === "finance") return <section className="collection-workspace mt-8 grid gap-5"><button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button><FinanceWorkspace currentUserId={currentUserId} /></section>;
+    if (selected.kind === "finance") return <section className="collection-workspace mt-8 grid gap-5"><button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Дела</button><h1 className="font-serif text-3xl">Финансы</h1><FinanceWorkspace currentUserId={currentUserId} /></section>;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;
     return <section className="collection-workspace mt-8 grid gap-5">
       <button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
@@ -179,9 +183,9 @@ export default function CollectionWorkspace({
   return <section className="collection-workspace mt-8 grid gap-5">
     <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
       <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШ ОБЩИЙ МИР</p>
-      <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Коллекция</h1>
+      <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Дела</h1>
         <input type="search" aria-label="Поиск по разделам" placeholder="Найти раздел" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
-        {!matches.length && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
+        {!matches.length && !vehiclesMatch && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
     {!term && recent.length > 0 && <section aria-label="Недавно открытые разделы">
@@ -193,7 +197,7 @@ export default function CollectionWorkspace({
         </button>)}
       </div>
     </section>}
-    {groups.filter(group => matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title}>
+    {groups.filter(group => (group === groups[0] && vehiclesMatch) || matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title}>
       <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       {matches.filter(item => group.ids.includes(item.id)).map((module) => {
@@ -211,6 +215,8 @@ export default function CollectionWorkspace({
         </button>;
       })}
       </div>
+      {group === groups[0] && vehiclesMatch &&
+        <VehiclesPanel hasCouple initialOpen={vehicleTarget !== null} focusId={vehicleTarget} />}
     </section>)}
   </section>;
 }

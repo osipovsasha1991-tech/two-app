@@ -1,4 +1,5 @@
 "use client";
+import BudgetPanel from "./budget";
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
 import { DEFAULT_DESIGN, HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
@@ -31,7 +32,7 @@ const tabs = [
   { id: "home", icon: "⌂", label: "Главная" },
   { id: "calendar", icon: "▦", label: "Календарь" },
   { id: "memories", icon: "♡", label: "Воспоминания" },
-  { id: "collection", icon: "◇", label: "Коллекция" },
+  { id: "collection", icon: "◇", label: "Дела" },
   { id: "chats", icon: <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 11a9 8 0 0 1-9 8l-4-.7L3 21l1.5-5A9 8 0 1 1 21 11Z"/><path d="M8 10h8m-8 4h5"/></svg>, label: "Чаты" },
   { id: "profile", icon: "∞", label: "Профиль" },
 ];
@@ -510,7 +511,15 @@ export default function Home() {
             syncTab();
           }).catch(() => { if (!signal.aborted) setReminderMissing(true); });
       }
-      const tab = params.get("tab") || "home";
+      const requested = params.get("tab") || "home";
+      const vehicle = (requested === "profile" || requested === "collection") && params.get("vehicles") === "1";
+      const tab = vehicle ? "collection" : requested;
+      if (vehicle && requested === "profile") {
+        params.set("tab", tab);
+        params.delete("section");
+        params.delete("settings");
+        window.history.replaceState({ ...window.history.state, twoTab: tab, twoProfileSettings: false }, "", "/space?" + params);
+      }
       if (!reminder) setReminderMissing(false);
       const nextTab = tabs.some((item) => item.id === tab) ? tab : "home";
       pendingScrollRestore.current = typeof event?.state?.twoScrollY === "number"
@@ -528,8 +537,6 @@ export default function Home() {
       if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
       // Legacy calendar links also include settings=1.
-      const vehicle = tab === "profile" && params.get("vehicles") === "1";
-      if (vehicle) setProfileSection("basic");
       setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
       // Empty string opens the vehicle list without targeting a particular car.
       setVehicleTarget(vehicle ? (params.get("car") ?? "") : null);
@@ -563,7 +570,9 @@ export default function Home() {
       const detail = (event as CustomEvent<unknown>).detail;
       if (!detail || typeof detail !== "object") return;
       const data = detail as Record<string, unknown>;
-      const tab = data.tab;
+      const vehicle = (data.tab === "collection" || data.tab === "profile") &&
+        typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId) ? data.vehicleId : null;
+      const tab = vehicle ? "collection" : data.tab;
       if (typeof tab !== "string" || !tabs.some((item) => item.id === tab)) return;
       const entryId = typeof data.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.entryId) ? data.entryId : null;
       const tripId = typeof data.tripId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(data.tripId) ? data.tripId : null;
@@ -590,11 +599,7 @@ export default function Home() {
       if (eventDate) params.set("eventDate", eventDate);
       if (photoId && tab === "memories") params.set("photo", photoId);
       // Opening the editor is a one-shot action, not the underlying calendar URL.
-      const vehicle = tab === "profile" && typeof data.vehicleId === "string" && /^[a-f0-9-]{36}$/u.test(data.vehicleId)
-        ? data.vehicleId : null;
       if (vehicle) {
-        setProfileSection("basic");
-        params.set("section", "basic");
         params.set("vehicles", "1");
         params.set("car", vehicle);
       }
@@ -756,7 +761,13 @@ export default function Home() {
           <CalendarView accountKey={profileId+":"+(couple?.id??"")} hasCouple={Boolean(couple)} focusEventId={focusCalendarEventId} focusEventDate={focusCalendarEventDate} onFocused={clearCalendarFocus} openCreateEvent={calendarCreateEventRequested} onCreateEventHandled={clearCalendarCreateEventRequest} />
         </div>}
         {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
-            {couple ? <CollectionWorkspace key={profileId + ":" + couple.id} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId} onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> : <section className="placeholder"><h1>Ваша коллекция</h1><p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+            {couple ? <CollectionWorkspace key={profileId + ":" + couple.id + ":" + vehicleTarget}
+              vehicleTarget={vehicleTarget} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId}
+              onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> :
+              <section className="placeholder"><h1>Дела</h1>
+                <BudgetPanel key={profileId}/>
+                <VehiclesPanel key={profileId + ":" + vehicleTarget} hasCouple={false} initialOpen={vehicleTarget !== null} focusId={vehicleTarget} />
+                <p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
           {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
@@ -818,8 +829,6 @@ export default function Home() {
               </div>
 
               {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
-                <VehiclesPanel key={profileId + ":" + (couple?.id ?? "") + ":" + vehicleTarget}
-                  hasCouple={Boolean(couple)} initialOpen={vehicleTarget !== null} focusId={vehicleTarget || null} />
                 <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
                   <p className="eyebrow">ОСНОВНОЕ</p>
                   {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}

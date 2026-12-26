@@ -12,14 +12,14 @@ export const FINAL_MIGRATION_TABLES = [
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "finance_schedules", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 export const FINAL_RLS_TABLES = [
   "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_trips",
   "trip_itinerary_items", "trip_bookings", "trip_packing_items", "couple_finance_categories",
   "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements",
   "couple_finance_budgets", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads",
-  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
+  "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "finance_schedules", "vehicles", "vehicle_files", "close_birthdays", "couple_children",
 ];
 
 const REQUIRED_COLUMNS = {
@@ -41,12 +41,13 @@ const REQUIRED_COLUMNS = {
 export const FINAL_MIGRATION_COLUMNS = {
   couple_children: ["reminder_days"],
   close_birthdays: ["id", "reminder_days"],
+  finance_schedules: ["id","owner_user_id","couple_id","first_member","second_member","revision","plan"],
   vehicle_files: ["id","vehicle_id","request_id","kind","file_name","byte_size","created_at","object_key"],
   vehicles: ["nickname","osago_days","kasko_days","service_days","id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
   calendar_event_exceptions: ["override"],
   couples: ["cover_photo_id"],
   couple_entries: ["shopping_list_id", "task_list_id", "trip_id"],
-  calendar_events: ["trip_id"],
+  calendar_events: ["trip_id", "schedule_id"],
   couple_albums: ["visibility", "owner_user_id", "trip_id"],
   couple_photos: ["visibility", "owner_user_id", "thumbnail_key"],
   user_notification_settings: ["time_zone", "quiet_hours_start", "quiet_hours_end"],

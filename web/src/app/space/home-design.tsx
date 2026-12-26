@@ -59,7 +59,7 @@ export function HomeDesignPicker({ account, value, onChange }: {
 const links = [
   ["calendar", "Календарь", "M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4"],
   ["memories", "Воспоминания", "M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M16 8h1"],
-  ["collection", "Коллекция", "M2 9l5-6h10l5 6-10 12z M2 9h20 M12 21L8 9l4-6 4 6z"],
+  ["collection", "Дела", "M2 9l5-6h10l5 6-10 12z M2 9h20 M12 21L8 9l4-6 4 6z"],
   ["profile", "Профиль", "M4 21a8 8 0 0 1 16 0 M12 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8"],
 ] as const;
 

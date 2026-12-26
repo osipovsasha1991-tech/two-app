@@ -160,17 +160,17 @@ test("Вечер по умолчанию — доступные вкладки, 
   await page.goto("/space");
   const menu = page.getByRole("navigation", { name: "Основная навигация" });
   await expect(menu.locator("button svg")).toHaveCount(6);
-  await menu.getByRole("button", { name: "Коллекция" }).click();
-  await expect(menu.locator(".active")).toContainText("Коллекция");
+  await menu.getByRole("button", { name: "Дела" }).click();
+  await expect(menu.locator(".active")).toContainText("Дела");
   await expect(menu.locator(".active > span:last-child")).toHaveCSS("opacity", "1");
   await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
-  await menu.getByRole("button", { name: "Коллекция" }).click();
+  await menu.getByRole("button", { name: "Дела" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-pulses", "8,");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => Object.defineProperty(navigator, "vibrate", { value: undefined }));
   for (const width of [320, 375, 430]) {
     await page.setViewportSize({ width, height: 720 });
-    for (const name of ["Главная", "Календарь", "Истории", "Коллекция", "Чаты", "Профиль"]) {
+    for (const name of ["Главная", "Календарь", "Истории", "Дела", "Чаты", "Профиль"]) {
       const button = menu.getByRole("button", { name });
       await button.click();
       await expect(button).toHaveAttribute("aria-current", "page");

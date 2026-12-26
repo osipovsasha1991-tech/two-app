@@ -621,7 +621,8 @@ test("staging schema and RLS verification include notification tables and owner 
   assert.match(source, /couple_shopping_lists: \["id", "couple_id", "name", "created_by", "created_at", "updated_at"\]/u);
   assert.match(source, /couple_task_lists: \["id", "couple_id", "name", "created_by", "created_at", "updated_at"\]/u);
   assert.match(source, /couple_habit_completions: \["id", "couple_id", "habit_id", "user_id", "completion_date", "created_at"\]/u);
-  assert.ok(source.includes('calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone", "trip_id"]'));
+  assert.ok(source.includes('finance_schedules.two_finance_schedule_scope'));
+  assert.ok(source.includes('calendar_events: ["schedule_id", "id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "visibility", "time_zone", "trip_id"]'));
   assert.ok(source.includes('calendar_event_exceptions: ["event_id", "occurrence_start", "created_by", "override"]'));
   assert.ok(source.includes('wishlist_items: ["id", "owner_user_id", "title", "url", "description", "image_key", "price", "currency", "priority", "category", "status", "visibility"]'));
   assert.ok(source.includes('couple_albums: ["id", "couple_id", "title", "description", "starts_on", "ends_on", "cover_photo_id", "calendar_event_id", "trip_id", "visibility", "owner_user_id", "created_by"]'));

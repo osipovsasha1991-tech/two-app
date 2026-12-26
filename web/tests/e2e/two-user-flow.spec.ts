@@ -754,7 +754,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.evaluate(() => {
       window.scrollTo(0, document.documentElement.scrollHeight);
     });
-    const collectionTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Коллекция" });
+    const collectionTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Дела" });
     await collectionTab.scrollIntoViewIfNeeded();
     const calendarScrollY = await page.evaluate(() => window.scrollY);
     const navHitTarget = await collectionTab.evaluate((element) => {
@@ -774,10 +774,10 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await activateBottomNav(page, collectionTab, testInfo.project.name);
     for (const moduleName of ["Рецепты", "Покупки", "Планы и задачи", "Финансы", "Места", "Заметки", "Ссылки", "Цели", "Привычки", "Идеи для двоих", "Книги и медиа"]) {
       await page.getByRole("button", { name: moduleName }).click();
-      const returnButton = page.getByRole("button", { name: "← Вся коллекция" });
+      const returnButton = page.getByRole("button", { name: moduleName === "Финансы" ? "← Дела" : "← Вся коллекция" });
       await expect(returnButton).toBeVisible();
       await returnButton.click();
-      await expect(page.getByRole("heading", { name: "Коллекция", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Дела", exact: true })).toBeVisible();
     }
     await page.getByRole("button", { name: "Путешествия" }).click();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
@@ -865,7 +865,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByRole("button", { name: "← Все путешествия" }).click();
     await expect(page.getByRole("button", { name: "← Вся коллекция" })).toBeVisible();
     await page.getByRole("button", { name: "← Вся коллекция" }).click();
-    await expect(page.getByRole("heading", { name: "Коллекция", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Дела", exact: true })).toBeVisible();
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     const notificationsBeforeRead = await api(owner, "GET", "/api/notifications", undefined, 200);

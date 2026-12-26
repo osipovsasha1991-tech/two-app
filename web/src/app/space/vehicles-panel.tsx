@@ -1,7 +1,8 @@
 "use client";
 import { NotificationHint } from "./notification-device";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import VehicleWizard from "./vehicle-wizard";
 import ReminderDays from "./reminder-days";
 import { CarFields, CarImage, Documents, fileChanges } from "./vehicle-media";
 import AppDialog from "@/components/app-dialog";
@@ -144,8 +145,7 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
   const [conflict, setConflict] = useState(false);
   useUpdateBlocker(true);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submit(form: FormData) {
     if (sending.current || conflict) return;
     sending.current = true;
     setError("");
@@ -155,7 +155,6 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
         await finishFiles();
         return;
       }
-      const form = new FormData(event.currentTarget);
       const fields = deleting ? {} : readDraft(form, vehicle);
       const actions = deleting ? [] : fileChanges(form, vehicle?.files, removed);
       const identity = vehicle ? { id: vehicle.id, revision: vehicle.revision }
@@ -200,8 +199,16 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
     onSaved(work.car);
   }
 
+  if (action.mode === "add") return <AppDialog title="Новый автомобиль" onClose={onClose} closeDisabled={busy}>
+    <VehicleWizard hasCouple={hasCouple} onSave={submit} busy={busy} retryFiles={retryFiles} error={error}
+      onExit={onClose} conflict={conflict} clearError={() => setError("")}/>
+  </AppDialog>;
+
   return <AppDialog title={title} onClose={onClose} closeDisabled={busy}>
-    <form className={styles.form} onSubmit={submit} onInvalidCapture={event => {
+    <form className={styles.form} onSubmit={event => {
+      event.preventDefault();
+      void submit(new FormData(event.currentTarget));
+    }} onInvalidCapture={event => {
       // The first two fields have inline, translated errors. Don't let another
       // invalid field steal focus while either of them is still incomplete.
       const first = event.currentTarget.querySelector<HTMLElement>('[name="make"]:invalid, [name="model"]:invalid');
@@ -236,11 +243,11 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
   </AppDialog>;
 }
 
-function VehicleList({ hasCouple, focusId }: Props) {
+function VehicleList({ hasCouple, focusId, openAdd }: Props & { openAdd: boolean }) {
   const [savedReminder, setSavedReminder] = useState(false);
   const [items, setItems] = useState<Vehicle[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [action, setAction] = useState<Action | null>(null);
+  const [action, setAction] = useState<Action | null>(openAdd ? { mode: "add" } : null);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
@@ -301,18 +308,22 @@ function VehicleList({ hasCouple, focusId }: Props) {
 
 export default function VehiclesPanel({ hasCouple, initialOpen = false, focusId }: Props) {
   const [open, setOpen] = useState(initialOpen);
+  const [openAdd, setOpenAdd] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     if (initialOpen) panel.current?.scrollIntoView({ block: "start" });
   }, [initialOpen]);
   return <section ref={panel} id="vehicles" className={styles.panel} aria-label="Автомобиль">
-    <h3>
-      <button type="button" className={styles.heading} aria-expanded={open} aria-label="Автомобиль"
-        aria-controls="vehicle-list" onClick={() => setOpen(!open)}>
-        <span>Автомобиль<small>ОСАГО, КАСКО и техобслуживание</small></span>
-        <span aria-hidden="true">{open ? "−" : "+"}</span>
-      </button>
-    </h3>
-    <div hidden={!open} id="vehicle-list">{open && <VehicleList hasCouple={hasCouple} focusId={focusId} />}</div>
+    <div className={styles.banner}>
+      <h3><button type="button" aria-expanded={open} aria-label="Автомобили" aria-controls="vehicle-list"
+        onClick={() => { setOpenAdd(false); setOpen(!open); }}>Автомобили
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d={open ? "M6 15l6-6 6 6" : "M9 5l7 7-7 7"}/>
+        </svg>
+      </button></h3>
+      {!open && <button type="button" className={styles.quickAdd} aria-label="Добавить автомобиль"
+        onClick={() => { setOpenAdd(true); setOpen(true); }}>+ Добавить</button>}
+    </div>
+    <div hidden={!open} id="vehicle-list">{open && <VehicleList hasCouple={hasCouple} focusId={focusId} openAdd={openAdd}/>}</div>
   </section>;
 }

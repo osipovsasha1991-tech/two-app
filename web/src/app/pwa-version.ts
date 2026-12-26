@@ -1,5 +1,5 @@
 // Compiled into the page bundle. The version of a pending release is never displayed.
-export const APP_VERSION = "3.4.7";
+export const APP_VERSION = "3.4.8";
 const buildId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 // 3.4.4 did not publish a build header. Only recognise its exact SW (normalised LF).
 const legacy = "6dd32d1182b68c36923f25b1fc25547b8d53b25e35d89ce5d9d85e4b44fc0659";

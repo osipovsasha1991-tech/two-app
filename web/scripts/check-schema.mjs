@@ -41,8 +41,9 @@ const required = {
   couple_children: ["reminder_days","id", "couple_id", "display_name", "birthday", "show_in_calendar", "created_by"],
   close_birthdays: ["id", "reminder_days"],
   vehicle_files: ["id","vehicle_id","request_id","kind","file_name","byte_size","created_at","object_key"],
+  finance_schedules: ["id","owner_user_id","couple_id","first_member","second_member","revision","plan"],
   vehicles: ["nickname","osago_days","kasko_days","service_days","id", "owner_user_id", "couple_id", "make", "model", "osago", "kasko", "service", "revision", "created_at", "updated_at"],
-  calendar_events: ["id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "time_zone", "visibility", "trip_id", "created_by"],
+  calendar_events: ["schedule_id", "id", "owner_user_id", "couple_id", "title", "description", "category", "starts_at", "ends_at", "all_day", "location", "url", "recurrence", "reminders", "time_zone", "visibility", "trip_id", "created_by"],
   couple_trips: ["id", "couple_id", "source_entry_id", "title", "country", "cities", "starts_on", "ends_on", "description", "status", "cover_photo_id", "created_by", "created_at", "updated_at"],
   trip_itinerary_items: ["id", "couple_id", "trip_id", "place_entry_id", "trip_date", "title", "starts_at", "location", "description", "url", "sort_order", "completed", "calendar_event_id", "created_by"],
   trip_bookings: ["id", "couple_id", "trip_id", "booking_type", "title", "starts_at", "ends_at", "address", "reference", "amount", "currency", "url", "comment", "departure", "arrival", "status", "created_by"],
@@ -346,7 +347,7 @@ try {
   const expiredPhotoUploadFunction = await pool.query("SELECT to_regprocedure('public.two_enqueue_expired_photo_uploads()') IS NOT NULL AS exists");
   if (!expiredPhotoUploadFunction.rows[0]?.exists) missing.push("expired photo upload cleanup function");
 
-  const rlsTables = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "vehicles", "vehicle_files", "close_birthdays", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_booking_attachments", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
+  const rlsTables = ["profiles", "couples", "couple_members", "couple_invites", "couple_entries", "couple_shopping_lists", "couple_task_lists", "couple_habit_completions", "couple_photos", "couple_albums", "couple_album_photos", "couple_photo_calendar_links", "couple_photo_uploads", "object_storage_deletions", "user_preferences", "wishlist_items", "wishlist_surprises", "relationship_dates", "couple_children", "finance_schedules", "vehicles", "vehicle_files", "close_birthdays", "calendar_events", "calendar_event_exceptions", "user_notification_settings", "user_notifications", "user_push_subscriptions", "notification_user_queue", "notification_delivery_outbox", "couple_trips", "trip_itinerary_items", "trip_bookings", "trip_booking_attachments", "trip_packing_items", "couple_finance_categories", "couple_finance_expenses", "couple_finance_expense_splits", "couple_finance_settlements", "couple_finance_budgets"];
   const rlsState = await pool.query(`
     SELECT c.relname AS table_name, c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -390,6 +391,7 @@ try {
     ["vehicle_files", "vehicle_files_read", "SELECT"],
     ["vehicle_files", "vehicle_files_add", "INSERT"],
     ["vehicle_files", "vehicle_files_remove", "DELETE"],
+    ["finance_schedules", "two_finance_schedule_scope", "ALL"],
     ["vehicles", "two_vehicles_access", "ALL"],
     ["vehicles", "two_vehicles_creator", "INSERT"],
     ["user_notifications", "two_vehicle_inbox_source", "SELECT"],

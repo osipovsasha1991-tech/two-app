@@ -499,7 +499,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
         {event.linkedPhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: event.linkedPhotoId } }))} className="mt-3 block text-sm text-[var(--forest)] underline">Фото события · {event.linkedPhotoCount || 1}</button>}
         {event.automatic && event.category === "vehicle" && (
           <button type="button" className="mt-1 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4"
-            onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "profile", vehicleId: event.vehicleId } }))}>
+            onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", vehicleId: event.vehicleId } }))}>
             Открыть автомобиль
           </button>
         )}

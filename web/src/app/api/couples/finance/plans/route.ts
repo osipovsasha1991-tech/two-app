@@ -28,7 +28,7 @@ async function plans(request:Request) {
           if (typeof body?.id!=="string" || !uuid.test(body.id)) return fail("Проверьте запись.",400);
           // Each revision has its own ID so stale edits cannot overwrite a partner's changes.
           const prior = await client.query(`DELETE FROM calendar_events
-            WHERE couple_id=$1 AND recurrence->>'financeId'=$2`,[pair.pair,body.id]);
+            WHERE couple_id=$1 AND schedule_id IS NULL AND recurrence->>'financeId'=$2`,[pair.pair,body.id]);
           if (!prior.rowCount) return fail("Запись изменилась. Откройте финансы заново.",409);
         }
         if (prepared?.plan) {
@@ -38,7 +38,7 @@ async function plans(request:Request) {
               financeId,financeKind:prepared.plan.kind,financePlan:index===0 ? prepared.plan : undefined};
             await client.query(`INSERT INTO calendar_events
               (couple_id,title,description,category,starts_at,all_day,recurrence,reminders,time_zone,visibility,created_by)
-              VALUES ($1,$2,'Изменить график можно в разделе «Коллекция → Финансы».','other',$3::timestamptz,true,$4::jsonb,'[]','UTC','partner',$5)`,
+              VALUES ($1,$2,'Изменить график можно в разделе «Дела → Финансы».','other',$3::timestamptz,true,$4::jsonb,'[]','UTC','partner',$5)`,
               [pair.pair,event.title,event.date+"T00:00:00Z",JSON.stringify(recurrence),user.id]);
           }
         }
