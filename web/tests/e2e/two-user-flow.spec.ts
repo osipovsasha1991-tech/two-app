@@ -715,7 +715,9 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await calendarDialog.getByLabel("Категория").selectOption("relationship");
     await calendarDialog.getByRole("button", { name: "Сохранить событие" }).click();
     await expect(page.getByRole("heading", { name: uiEventTitle, exact: true })).toBeVisible();
-    await expect(page.locator("article").filter({ hasText: uiEventTitle }).getByText("Вместе · Отношения", { exact: true })).toBeVisible();
+    const savedEvent = page.locator(".calendar-event-card").filter({ hasText: uiEventTitle });
+    await expect(savedEvent.getByText("Отношения", { exact: true })).toBeVisible();
+    await expect(savedEvent.getByText("Для двоих", { exact: true })).toBeVisible();
     await page.locator('[aria-controls="calendar-period"]').click();
     const monthSelector = page.getByRole("combobox", { name: "Месяц" });
     const yearSelector = page.getByRole("combobox", { name: "Год" });
