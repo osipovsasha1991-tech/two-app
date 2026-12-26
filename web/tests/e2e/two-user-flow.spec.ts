@@ -470,7 +470,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const pdfDownload = await downloadPromise;
     expect(pdfDownload.suggestedFilename()).toBe("two-e2e-synthetic.pdf");
     expect(await readFile(await pdfDownload.path())).toEqual(pdf);
-    await page.getByRole("button", { name: "Воспоминания", exact: true }).click();
+    await page.locator('[data-trip-tab="Воспоминания"]').click();
     await expect(page.getByRole("link", { name: "Все воспоминания" })).toBeVisible();
     await expect(page.getByRole("tablist", { name: "Разделы воспоминаний" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Добавить фото" })).toBeVisible();
