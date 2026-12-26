@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 const bundle = "ru.only-two.app.staging";
 const version = "1.0.0";
-const build = "19";
+const build = "20";
 const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 async function get(path, filters) {
@@ -31,7 +31,7 @@ async function get(path, filters) {
 
 export async function inspect(read=get) {
   const apps=await read("/v1/apps",{bundleId:bundle});
-  if (apps.length!==1 || apps[0].attributes.bundleId!==bundle || !/^\d+$/.test(apps[0].id)) throw Error("App mismatch");
+  if (apps.length!==1 || apps[0].attributes.bundleId!==bundle || apps[0].id!=="6849224130") throw Error("App mismatch");
   const rows=await read("/v1/builds",{app:apps[0].id,version:build,
     "preReleaseVersion.version":version,"preReleaseVersion.platform":"IOS"});
   if (rows.length===0) return "PENDING";
@@ -46,12 +46,14 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     for(let i=0;i<30;i++){
       const state=await inspect();
-      console.log("App Store Connect iOS 1.0.0 (19) processing:",state);
+      console.log("App Store Connect iOS 1.0.0 (20) processing:",state);
       if(state==="VALID") break;
       if(["FAILED","INVALID","EXPIRED"].includes(state)) { process.exitCode=1; break; }
-      if(i<29) await delay(30000);
+      if(i===29) { process.exitCode=1; break; }
+      await delay(30000);
     }
   } catch {
+    process.exitCode=1;
     console.log("Could not confirm processing. Check App Store Connect. Do not retry the upload.");
   }
 }
