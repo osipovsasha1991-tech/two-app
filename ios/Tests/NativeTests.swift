@@ -735,7 +735,7 @@ private actor UploadFixture: Transport {
         actions.append(action)
         if action == "upload" {
             if let id=fields["id"]?.text { ticketIDs.append(id) }
-            let ticket: Fields = ["id":"fixture","url":"https://s3.twcstorage.ru/fixture","fields":.object(["key":"fixture"])]
+            let ticket: Fields = ["id":fields["id"] ?? "fixture","url":"https://s3.twcstorage.ru/fixture","fields":.object(["key":"fixture"])]
             return Reply(status:200,data:try JSONEncoder().encode(ticket))
         }
         return Reply(status:action == "complete" ? code : 200,data:Data("{}".utf8))

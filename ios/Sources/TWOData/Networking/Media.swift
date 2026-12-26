@@ -95,6 +95,76 @@ struct GalleryUploadQueue {
         guard items.indices.contains(item.index), items[item.index].id == item.id else { return }
         saved.insert(item.index)
     }
+
+    // Keep one immutable picker snapshot for the whole attempt. One mutation prevents
+    // the album, widgets and calendar from refreshing while the next batch is starting.
+    @MainActor
+    func upload(to store: Store, fields: Fields, caption: String, takenAt: Date?,
+                read: (Int) async throws -> MediaFile,
+                progress: (Self, String) -> Void) async throws {
+        guard remaining > 0 else { throw Failure.input("Выберите снимки для загрузки.") }
+        guard let scope = store.workspace?.scope else { throw Failure.unauthorized }
+        let session = store.sessionID
+        let plan = batches
+        var current = self
+        var failures = [String]()
+        func checkAccess() throws {
+            try Task.checkCancellation()
+            guard store.access == .ready, store.sessionID == session,
+                  store.workspace?.scope == scope else { throw CancellationError() }
+        }
+        func send(_ file: MediaFile, _ item: Item) async throws {
+            try checkAccess()
+            try await store.client.image(file, target: .gallery(fields), caption: caption,
+                                         takenAt: takenAt, uploadID: item.id)
+        }
+        try await store.mutation {
+            batches: for (number, batch) in plan.enumerated() {
+                for item in batch {
+                    try checkAccess()
+                    let label = "Партия \(number + 1) из \(plan.count) · фото \(item.index + 1)"
+                    progress(current, label + " · подготовка")
+                    do {
+                        let file = try await read(item.index)
+                        progress(current, label + " · отправка")
+                        do {
+                            try await send(file, item)
+                        } catch let failure as Failure where failure == .invalid || failure == .uncertain ||
+                                failure == .offline || [.http(502), .http(503), .http(504)].contains(failure) {
+                            // Never replay a completion blindly. Ask for the same UUID.
+                            // If already committed, TWO returns alreadyCompleted without a new upload.
+                            try checkAccess()
+                            progress(current, label + " · повторная проверка")
+                            try await Task.sleep(nanoseconds: 500_000_000)
+                            try await send(file, item)
+                        }
+                        current.confirm(item)
+                        progress(current, label + " · сохранено")
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        try checkAccess()
+                        let reason: String
+                        let pause: Bool
+                        switch error as? Failure {
+                        case .unauthorized, .blocked, .stageAccess, .locked: throw error
+                        case .rateLimit: reason = "Достигнут часовой лимит. Продолжите позже."; pause = true
+                        case .invalid: reason = "Не удалось получить ссылку на загрузку. Нажмите «Продолжить»."; pause = true
+                        case .uncertain: reason = "Сохранение не подтверждено. Нажмите «Продолжить» для проверки."; pause = true
+                        case .offline, .busy, .http(502), .http(503), .http(504):
+                            reason = Failure.message(error); pause = true
+                        case .http(410): reason = "Срок ссылки истёк. Нажмите «Продолжить»."; pause = false
+                        default: reason = Failure.message(error); pause = false
+                        }
+                        if failures.count < 3 || pause { failures.append("Фото \(item.index + 1) · " + reason) }
+                        if pause { break batches }
+                    }
+                }
+            }
+        }
+        guard current.remaining == 0 else {
+            throw Failure.input(failures.joined(separator: "\n"))
+        }
+    }
 }
 
 enum MediaTarget {
@@ -149,8 +219,10 @@ extension Client {
         do {
             ticket = try await write(endpoint, body: start, as: UploadTicket.self)
         } catch Failure.invalid {
+            if case .gallery = target, uploadID != nil { throw Failure.invalid }
             throw Failure.input("Не удалось получить ссылку для отправки фото. Повторите загрузку.")
         }
+        if case .gallery = target, ticket.id != start["id"]?.text { throw Failure.invalid }
         if ticket.alreadyCompleted == true { return }
         common["id"] = .s(ticket.id)
         do {
@@ -191,7 +263,13 @@ extension Client {
             finish["takenAt"] = .optional(takenAt.map(Dates.instant))
         }
         do {
-            _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+            if case .gallery = target {
+                struct Receipt: Decodable { let success: Bool; let id: String }
+                let receipt = try await write(endpoint, body: finish, as: Receipt.self)
+                guard receipt.success, receipt.id == ticket.id else { throw Failure.uncertain }
+            } else {
+                _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+            }
         } catch {
             // Complete may already have committed. Never cancel it or retry with a new UUID.
             if error is CancellationError { throw Failure.uncertain }

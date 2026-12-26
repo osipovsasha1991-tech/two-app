@@ -105,7 +105,11 @@ struct TWOApp: App {
                     Task {
                         await pending?.value
                         guard scenePhase == .active, [.ready, .starting, .setup].contains(store.access) else { return }
-                        await store.restore()
+                        // A system picker returning from inactive should recheck access,
+                        // without reloading every screen underneath the editor. A real
+                        // background transition suspends routes and still needs a full restore.
+                        await store.restore(revalidating: store.access == .ready && !store.offline &&
+                            !store.routesSuspended && !store.editors.isEmpty)
                     }
                 }
             }

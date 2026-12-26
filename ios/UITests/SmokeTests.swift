@@ -505,6 +505,31 @@ final class SmokeTests: XCTestCase {
         capture("deletion")
     }
 
+    @MainActor func testFortySharedAlbumPhotos() {
+        let app = launch(["--gallery-forty"])
+        signIn(app)
+        home(app)
+        app.buttons["space.tab.memories"].tap()
+        tap(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf")
+        tap(app,"photos.add")
+        XCTAssertTrue(app.staticTexts["Выбрано · 40"].waitForExistence(timeout:8))
+        tap(app,"editor.save")
+        let share = app.buttons["Показать и загрузить"]
+        XCTAssertTrue(share.waitForExistence(timeout:6))
+        share.tap()
+        let closed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),
+                                               object:element(app,"editor.cancel"))
+        wait(for:[closed],timeout:35)
+        XCTAssertFalse(app.alerts["TWO"].exists)
+        let more = element(app,"photos.next")
+        for _ in 0..<4 {
+            if more.waitForExistence(timeout:2) { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(more.exists)
+        capture("gallery-forty")
+    }
+
     @MainActor func testInboxAlbumAndUploadConsent() {
         let app = launch([])
         signIn(app)

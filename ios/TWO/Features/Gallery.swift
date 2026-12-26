@@ -405,14 +405,22 @@ struct PhotoUploader: View {
     @State private var eventID = ""
     @State private var message = ""
     @State private var started = false
+    #if TWO_MOCK
+    private var syntheticSelection: Bool { ProcessInfo.processInfo.arguments.contains("--gallery-forty") }
+    #endif
 
     private var publish: Bool { targetEvent != nil || (album.map { $0.visibility == "shared" } ?? shared) }
 
     var body: some View {
         Editor(title: "Фотографии", action: started ? "Продолжить · \(queue.remaining)" : "Загрузить",
-               valid: queue.remaining > 0, cancellable: true, sharingConsent:publish ? $consent : nil, save: save) {
+               valid: queue.remaining > 0, cancellable: true, sharingConsent:publish ? $consent : nil,
+               savingLabel: "Загружено \(queue.completed) из \(queue.total)", save: save) {
             Section {
-                PhotosPicker(selection: $selection, maxSelectionCount: nil, selectionBehavior: .ordered,
+                PhotosPicker(selection: Binding(get: { selection }, set: { items in
+                    guard items != selection else { return }
+                    selection = items
+                    replaceSelection(count: items.count)
+                }), maxSelectionCount: nil, selectionBehavior: .ordered,
                              matching: .images, preferredItemEncoding: .current) {
                     Label("Выбрать в Фото", systemImage: "photo.stack")
                 }
@@ -449,9 +457,11 @@ struct PhotoUploader: View {
             selection = []
             replaceSelection(count: 1, cameraPhoto: $0)
         }.ignoresSafeArea() }
-        .onChange(of: selection) { _, items in
-            if !items.isEmpty || cameraFile == nil { replaceSelection(count: items.count) }
+        #if TWO_MOCK
+        .onAppear {
+            if syntheticSelection && queue.total == 0 { replaceSelection(count: 40) }
         }
+        #endif
         .task(id: String(Dates.day(date).prefix(7)) + String(publish)) {
             eventID = ""; events = []
             guard targetEvent == nil else { return }
@@ -475,11 +485,9 @@ struct PhotoUploader: View {
         consent = false
     }
 
-    private func readPhoto(at index: Int) async throws -> MediaFile {
-        if let cameraFile { return cameraFile }
-        guard selection.indices.contains(index) else { throw CancellationError() }
+    private func readPhoto(_ item: PhotosPickerItem) async throws -> MediaFile {
         let data: Data?
-        do { data = try await selection[index].loadTransferable(type: Data.self) }
+        do { data = try await item.loadTransferable(type: Data.self) }
         catch is CancellationError { throw CancellationError() }
         catch { throw Failure.input("Не удалось открыть снимок. Проверьте доступ к оригиналу в Фото.") }
         try Task.checkCancellation()
@@ -509,49 +517,32 @@ struct PhotoUploader: View {
             if let rule = event.recurrence, rule.frequency != "none" { meta["occurrenceStart"] = .s(event.anchor) }
         }
         guard caption.utf16.count <= 500 else { throw Failure.input("В подписи можно использовать до 500 символов.") }
-        guard let scope = store.workspace?.scope else { throw Failure.unauthorized }
-        let batches = queue.batches
-        let takenAt = useDate ? date : nil
-        var failures = [String]()
-        var paused: String?
-        started = true
-        defer { message = queue.remaining == 0 ? "" : "Осталось · \(queue.remaining)" }
-        for (number, batch) in batches.enumerated() {
-            try Task.checkCancellation()
-            try await store.mutation {
-                for item in batch {
-                    try Task.checkCancellation()
-                    let progress = "Партия \(number + 1) из \(batches.count) · фото \(item.index + 1)"
-                    message = progress + " · подготовка"
-                    do {
-                        // Load just this original, including when Photos fetches it from iCloud.
-                        let file = try await readPhoto(at: item.index)
-                        try Task.checkCancellation()
-                        guard store.access == .ready, store.workspace?.scope == scope else { throw CancellationError() }
-                        message = progress + " · отправка"
-                        try await store.client.image(file, target: .gallery(meta), caption: caption,
-                                                     takenAt: takenAt, uploadID: item.id)
-                        queue.confirm(item)
-                    } catch is CancellationError { throw CancellationError() }
-                    catch {
-                        try Task.checkCancellation()
-                        let detail: String
-                        switch error as? Failure {
-                        case .unauthorized, .blocked, .stageAccess, .locked: throw error
-                        case .rateLimit: paused = "Достигнут часовой лимит. Продолжите позже."; return
-                        case .offline, .busy: paused = Failure.message(error); return
-                        case .uncertain: detail = "Нет подтверждения от TWO. Можно безопасно повторить."
-                        case .http(410): detail = "Срок ссылки истёк. Нажмите «Продолжить»."
-                        default: detail = Failure.message(error)
-                        }
-                        if failures.count < 3 { failures.append("Фото \(item.index + 1) · " + detail) }
-                    }
-                }
-            }
-            if paused != nil { break }
+        let items = selection
+        let cameraPhoto = cameraFile
+        var count = cameraPhoto == nil ? items.count : 1
+        #if TWO_MOCK
+        if syntheticSelection { count = 40 }
+        #endif
+        guard queue.total == count, queue.remaining > 0 else {
+            throw Failure.input("Выберите снимки для загрузки.")
         }
-        if let paused { failures.append(paused) }
-        if !failures.isEmpty { throw Failure.input(failures.joined(separator: "\n")) }
+        let pending = queue
+        started = true
+        message = "Готовим фотографии…"
+        defer { message = queue.remaining == 0 ? "" : "Осталось · \(queue.remaining)" }
+        try await pending.upload(to: store, fields: meta, caption: caption, takenAt: useDate ? date : nil) { index in
+            #if TWO_MOCK
+            if syntheticSelection {
+                guard let image = Platform.artwork(index) else { throw Failure.http(415) }
+                return try MediaFile.photo(image)
+            }
+            #endif
+            if let cameraPhoto { return cameraPhoto }
+            return try await readPhoto(items[index])
+        } progress: { updated, status in
+            queue = updated
+            message = status
+        }
     }
 }
 

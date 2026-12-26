@@ -249,6 +249,7 @@ struct Editor<Content: View>: View {
     var valid = true
     var cancellable = false
     var sharingConsent: Binding<Bool>? = nil
+    var savingLabel: String? = nil
     @State private var confirmingShare = false
     var traceProfile = false
     @State private var pending: Task<Void, Never>?
@@ -265,7 +266,12 @@ struct Editor<Content: View>: View {
                         if sharingConsent?.wrappedValue == false { confirmingShare=true }
                         else { submit() }
                     }) {
-                        if saving { ProgressView().tint(.white) } else { Text(action) }
+                        if saving {
+                            HStack {
+                                ProgressView()
+                                if let savingLabel { Text(savingLabel) }
+                            }
+                        } else { Text(action) }
                     }
                     .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
                     .confirmationDialog("Показать выбранные фотографии партнёру?",isPresented:$confirmingShare,titleVisibility:.visible) {

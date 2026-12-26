@@ -52,13 +52,24 @@ actor Repository {
         await cache.suspend()
     }
 
+    // A picker can reactivate the scene. Retry one truncated account read
+    // without invalidating the photo editor or crossing a session change.
+    private func account<T: Decodable>(_ resource: Resource, session: Credentials, version: UUID) async throws -> T {
+        do { return try await client.get(resource) }
+        catch Failure.invalid {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            guard try await client.session() == session, version == revision else { throw CancellationError() }
+            return try await client.get(resource)
+        }
+    }
+
     func attach() async throws -> ReadResult<Workspace> {
         guard let session = try await client.session() else { throw Failure.unauthorized }
         let version = revision
         await cache.open(session)
         do {
-            let auth: SessionReply = try await client.get(.me)
-            let membership: Membership = try await client.get(.mine)
+            let auth: SessionReply = try await account(.me, session: session, version: version)
+            let membership: Membership = try await account(.mine, session: session, version: version)
             let next = Workspace(user: auth.user, membership: membership, messagingEnabled:auth.messagingEnabled, messengerPush:auth.messengerPush)
             guard try await client.session() == session, version == revision else { throw CancellationError() }
             if let previous = workspace, previous.scope != next.scope {

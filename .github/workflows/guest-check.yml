@@ -26,7 +26,7 @@ jobs:
           python3 Tools/verify-staging-archive.py "$RUNNER_TEMP/Guest.xcarchive"
       - name: Check email authentication, session and links
         run: |
-          swift test -Xswiftc -DTWO_LIVE_BETA --filter LiveBetaTests
+          swift test -Xswiftc -DTWO_LIVE_BETA --filter 'LiveBetaTests|GalleryUploadTests'
           swift test --filter ChatTests
   layout:
     runs-on: macos-26-intel
@@ -51,6 +51,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 3 \
             -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testStoreScreens -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
+            -only-testing:TWOUITests/SmokeTests/testFortySharedAlbumPhotos \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
       - if: always()
         run: |
@@ -63,7 +64,7 @@ jobs:
           folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
           for test in json.loads((folder/"manifest.json").read_text()):
               for image in test["attachments"]:
-                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest"):
+                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest","gallery-forty"):
                       if image["suggestedHumanReadableName"].startswith(name):
                           shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
           PY

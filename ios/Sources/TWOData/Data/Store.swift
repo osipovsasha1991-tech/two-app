@@ -159,7 +159,9 @@ final class Store {
             } else {
                 offline = error as? Failure == .offline
                 if workspace == nil || access == .locked || offline { access = .unavailable }
-                else { notice = Failure.message(error) }
+                else if error as? Failure == .invalid {
+                    notice = "Не удалось обновить данные аккаунта. Проверьте подключение и повторите обновление."
+                } else { notice = Failure.message(error) }
             }
         }
     }

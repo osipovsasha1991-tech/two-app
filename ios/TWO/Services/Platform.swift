@@ -81,7 +81,7 @@ enum Platform {
         }
     }
 
-    private static func artwork(_ index: Int, large: Bool = false) -> Data? {
+    static func artwork(_ index: Int, large: Bool = false) -> Data? {
         let scene = index % 6
         let variation = index / 6
         let size = large ? CGSize(width: 4032, height: 3024) : CGSize(width: 720, height: 540)
