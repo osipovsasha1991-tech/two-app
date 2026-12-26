@@ -38,6 +38,18 @@ struct Finance: View {
     }
 
     var body: some View {
+        #if TWO_LIVE_BETA || TWO_PRODUCTION
+        if store.membership.couple == nil && tripID == nil {
+            Page { FinancePlanner() }.navigationTitle("Финансы")
+        } else {
+            accounting
+        }
+        #else
+        accounting
+        #endif
+    }
+
+    private var accounting: some View {
         Loaded(key: period, fetch: {
             var query = ["period": period]
             query["tripId"] = tripID
@@ -48,6 +60,12 @@ struct Finance: View {
                 (currency.isEmpty || currency == $0.currency)
             }
             Page {
+                #if TWO_LIVE_BETA || TWO_PRODUCTION
+                if tripID == nil && focus == nil {
+                    FinancePlanner()
+                    Text("Расходы и взаиморасчёты").editorial()
+                }
+                #endif
                 if let focus {
                     if let payment = book.expenses.first(where:{ $0.id == focus }) {
                         Kicker("Выбранный расход")

@@ -22,8 +22,39 @@ private struct VehicleRecord: Decodable, Identifiable {
     var expenses: [Decimal] { [osago?.cost, kasko?.cost, service?.cost].compactMap { $0 } }
 }
 
+struct VehicleEntry: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink { VehicleList() } label: {
+                Text("Автомобили").editorial()
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.accessibilityIdentifier("tasks.vehicles")
+            NavigationLink { VehicleList(startAdding: true) } label: {
+                Label("Добавить", systemImage: "plus")
+                    .font(.subheadline.bold()).padding(.horizontal, 15).frame(minHeight: 44)
+                    .foregroundStyle(Ink.surface).background(Ink.leaf, in: Capsule())
+            }.accessibilityLabel("Добавить автомобиль").accessibilityIdentifier("tasks.vehicles.add")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Ink.text)
+        .padding(16).frame(minHeight: 136)
+        .background {
+            GeometryReader { proxy in
+                EveningImage("road").frame(width: proxy.size.width * 0.76)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            LinearGradient(stops: [.init(color: Ink.surface, location: 0.25),
+                                   .init(color: Ink.surface.opacity(0), location: 0.8)],
+                           startPoint: .leading, endPoint: .trailing)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Ink.radius, style: .continuous))
+    }
+}
+
 struct VehicleList: View {
     var selectedID: String? = nil
+    var startAdding = false
     @State private var opened = false
     private struct Result: Decodable { let vehicles: [VehicleRecord] }
     @Environment(Store.self) private var store
@@ -72,7 +103,7 @@ struct VehicleList: View {
                 }
             }
         }
-        .navigationTitle("Автомобиль")
+        .navigationTitle("Автомобили")
         .task(id:store.revision) { await load() }
         .refreshable { await load() }
         .sheet(isPresented:$adding) { VehicleEditor(car:nil) }
@@ -109,6 +140,10 @@ struct VehicleList: View {
             let list = try JSONDecoder().decode(Result.self,from:response.data)
             guard !Task.isCancelled, loadID == id else { return }
             records = list.vehicles
+            if !opened, startAdding {
+                opened = true
+                adding = true
+            }
             if !opened, let selectedID {
                 opened = true
                 editing = list.vehicles.first { $0.id == selectedID }
@@ -194,6 +229,7 @@ private struct VehicleFiles: View {
     @Binding var removed:Set<String>
     @Binding var preparing:Bool
     @Binding var problem:String?
+    var only: String? = nil
     @State private var selection:PhotosPickerItem?
     @State private var choosing=false
     @State private var kind="document"
@@ -213,7 +249,11 @@ private struct VehicleFiles: View {
                     }.buttonStyle(.borderless)
                 }
             }
-            ForEach(uploads) { item in
+            ForEach(uploads.filter { only == nil || $0.kind == only }) { item in
+                if item.kind == "photo", let image = UIImage(data: item.data) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxHeight: 180).clipShape(RoundedRectangle(cornerRadius: 14))
+                }
                 HStack {
                     Label((names[item.kind] ?? "Файл")+" · "+item.name,systemImage:"paperclip")
                     Spacer()
@@ -221,16 +261,30 @@ private struct VehicleFiles: View {
                 }
             }
             if preparing { ProgressView("Получаем файл") }
-            PhotosPicker(selection:$selection,matching:.images,preferredItemEncoding:.current) {
-                Label("Выбрать фото автомобиля",systemImage:"photo")
-            }.disabled(preparing)
-            Menu {
-                Button("Документ") { kind="document"; choosing=true }
-                if osago { Button("Полис ОСАГО") { kind="osago"; choosing=true } }
-                if kasko { Button("Полис КАСКО") { kind="kasko"; choosing=true } }
-            } label: { Label("Прикрепить файл",systemImage:"paperclip") }.disabled(preparing)
-        } header: { Text("Фото и документы") } footer: {
-            Text("До 30 документов, по 20 МБ каждый. Файлы будут доступны всем, кто видит автомобиль. Изменения применятся при сохранении.")
+            if only == nil || only == "photo" {
+                PhotosPicker(selection:$selection,matching:.images,preferredItemEncoding:.current) {
+                    Label(uploads.contains { $0.kind == "photo" } ? "Заменить фото" : "Выбрать фото автомобиля",systemImage:"photo")
+                }.disabled(preparing)
+            }
+            if let only {
+                if only != "photo" {
+                    Button { kind = only; choosing = true } label: {
+                        Label(only == "document" ? "Другие документы" : "Прикрепить полис", systemImage: "paperclip")
+                    }.disabled(preparing)
+                }
+            } else {
+                Menu {
+                    Button("Документ") { kind="document"; choosing=true }
+                    if osago { Button("Полис ОСАГО") { kind="osago"; choosing=true } }
+                    if kasko { Button("Полис КАСКО") { kind="kasko"; choosing=true } }
+                } label: { Label("Прикрепить файл",systemImage:"paperclip") }.disabled(preparing)
+            }
+        } header: { if only == nil { Text("Фото и документы") } } footer: {
+            if only == "photo" {
+                Text("Фото до 20 МБ. Можно добавить позже.")
+            } else {
+                Text("До 30 документов, по 20 МБ каждый. Файлы будут доступны всем, кто видит автомобиль. Изменения применятся при сохранении.")
+            }
         }
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in
             guard case .success(let urls)=result else { return }
@@ -272,6 +326,7 @@ private struct VehicleFiles: View {
 }
 
 private struct VehiclePlanDraft {
+    var manualEnd = false
     var lead:Int
     var enabled: Bool
     var start, end: Date
@@ -293,17 +348,24 @@ private struct VehiclePlanDraft {
             result["startDate"] = .s(Dates.day(start))
         }
         result[policy ? "endDate" : "date"] = .s(Dates.day(end))
-        let number = price.filter { !$0.isWhitespace }.replacingOccurrences(of:",",with:".")
-        if !number.isEmpty {
-            guard number.range(of:#"^[0-9]{1,9}(\.[0-9]{1,2})?$"#,options:.regularExpression) != nil,
-                  let amount = Double(number) else { throw Failure.input("Введите сумму в рублях с точностью до копейки.") }
-            result["cost"] = .number(amount)
+        if !price.allSatisfy(\.isWhitespace) {
+            guard let amount = VehicleSetup.price(price) else { throw Failure.input("Введите сумму в рублях с точностью до копейки.") }
+            result["cost"] = .number(NSDecimalNumber(decimal: amount).doubleValue)
         }
         return .object(result)
     }
 }
 
 private struct VehicleEditor: View {
+    @State private var flow = VehicleSetup()
+    @State private var choice = ""
+    @State private var pendingMake = ""
+    @State private var showAll = false
+    @State private var accessChosen = false
+    @State private var editingPlan = false
+    @State private var working = VehiclePlanDraft(nil, lead: 7)
+    @State private var planFiles = [VehicleUpload]()
+    @State private var discard = false
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let car: VehicleRecord?
@@ -856,6 +918,18 @@ ZX
 
     var body: some View {
         NavigationStack {
+            if car == nil {
+                wizard
+            } else {
+                existing
+            }
+        }
+        .alert("Не удалось сохранить",isPresented:Binding(get:{problem != nil},set:{if !$0 { problem = nil }})) {
+            Button("Понятно") { problem = nil }
+        } message: { Text(problem ?? "") }
+    }
+
+    private var existing: some View {
             Form {
                 Section {
                     TextField("Марка",text:$make).focused($choosingMake).autocorrectionDisabled()
@@ -894,10 +968,6 @@ ZX
             .confirmationDialog("Удалить автомобиль и его напоминания?",isPresented:$confirm,titleVisibility:.visible) {
                 Button("Удалить",role:.destructive) { Task { await save(true) } }
             } message: { Text(car?.scope == "couple" ? "Запись исчезнет у обоих участников." : "Даты исчезнут из календаря.") }
-            .alert("Не удалось сохранить",isPresented:Binding(get:{problem != nil},set:{if !$0 { problem = nil }})) {
-                Button("Понятно") { problem = nil }
-            } message: { Text(problem ?? "") }
-        }
     }
 
     private func fields(_ title:String,_ draft:Binding<VehiclePlanDraft>,_ policy:Bool) -> some View {
@@ -951,10 +1021,15 @@ ZX
             let method:Method = deleting ? .delete : (car == nil ? .post : .patch)
             let sessionID=store.sessionID
             try await store.mutation {
-                let reply = try await store.client.raw("/api/vehicles",method:method,body:body)
-                guard !deleting else { return }
-                let result = try JSONDecoder().decode(SavedVehicle.self,from:reply.data).vehicle
-                saved=result
+                let result: VehicleRecord
+                if let saved, self.car == nil {
+                    result = saved
+                } else {
+                    let reply = try await store.client.raw("/api/vehicles",method:method,body:body)
+                    guard !deleting else { return }
+                    result = try JSONDecoder().decode(SavedVehicle.self,from:reply.data).vehicle
+                    saved=result
+                }
                 while let file=uploads.first {
                     guard store.sessionID==sessionID else { throw CancellationError() }
                     do {
@@ -970,6 +1045,415 @@ ZX
             }
             if !deleting && !uploads.isEmpty { return }
             dismiss()
+        } catch { problem = Failure.message(error) }
+    }
+}
+
+private extension VehicleSetup.Step {
+    var label: String {
+        switch self {
+        case .make: "Марка"
+        case .model: "Модель"
+        case .photo: "Фото"
+        case .access: "Доступ"
+        case .osago: "ОСАГО"
+        case .kasko: "КАСКО"
+        case .service: "Техобслуживание"
+        case .review: "Проверка"
+        }
+    }
+}
+
+private extension VehicleEditor {
+    var hasPartner: Bool { store.membership.couple != nil }
+    var hasPhoto: Bool { uploads.contains { $0.kind == "photo" } }
+    var entry: String { choice.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var step: VehicleSetup.Step { flow.step }
+
+    var question: String {
+        switch step {
+        case .make: "Какая марка?"
+        case .model: "Какая модель?"
+        case .photo: "Добавим фото?"
+        case .access: "Показывать партнёру?"
+        case .osago, .kasko: editingPlan ? "Полис " + step.label : "Добавить \(step.label)?"
+        case .service: editingPlan ? "Следующее ТО" : "Запланировать ТО?"
+        case .review: saved == nil ? "Проверьте данные" : "Автомобиль сохранён"
+        }
+    }
+
+    var actionTitle: String {
+        if saving { return "Сохраняем…" }
+        if step == .review { return saved == nil ? "Сохранить автомобиль" : "Повторить загрузку" }
+        if step == .photo && !hasPhoto { return "Пропустить" }
+        if step.planKey != nil && !editingPlan {
+            return step == .service ? "Указать дату ТО" : "Добавить полис"
+        }
+        if flow.fromReview && step != .make { return "К проверке" }
+        return step == .service ? "Проверить данные" : "Далее"
+    }
+
+    var canContinue: Bool {
+        switch step {
+        case .make, .model: return !entry.isEmpty && entry.utf16.count <= 60
+        case .photo: return nickname.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count <= 60
+        case .access: return accessChosen || !hasPartner
+        default: return true
+        }
+    }
+
+    var wizard: some View {
+        Form {
+            Section {
+                if step != .review {
+                    HStack {
+                        Text(step.label)
+                        Spacer()
+                        Text("Шаг \(step.rawValue+1) из 7")
+                    }.font(.subheadline).foregroundStyle(Ink.detail)
+                    HStack(spacing: 5) {
+                        ForEach(0..<7, id: \.self) { i in
+                            Capsule().fill(i <= step.rawValue ? Ink.leaf : Ink.wash).frame(height: 4)
+                        }
+                    }.accessibilityHidden(true)
+                }
+                Text(question).editorial(.title)
+                if step == .model {
+                    Text(pendingMake).foregroundStyle(Ink.leaf)
+                } else if step != .make {
+                    Text(make + " " + model).foregroundStyle(Ink.leaf)
+                }
+            }.listRowSeparator(.hidden).listRowBackground(Color.clear)
+            if saved != nil {
+                Section {
+                    Text("Осталось прикрепить файлов: \(uploads.count). Можно повторить загрузку или добавить их позже.")
+                    ForEach(uploads) { file in Label(file.name, systemImage: "paperclip") }
+                }
+            } else {
+                wizardContent
+            }
+        }
+        .id(step)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 4) {
+                Button(action: proceed) {
+                    Text(actionTitle).font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Ink.leaf, in: Capsule()).foregroundStyle(Ink.surface)
+                }.disabled(!canContinue).opacity(canContinue ? 1 : 0.5)
+                if step.planKey != nil {
+                    Button(currentPlan.enabled ? "Убрать из карточки" : "Пропустить") {
+                        finishPlan(skip: true)
+                    }.frame(minHeight: 44)
+                }
+            }
+            .padding(.horizontal, Ink.gutter).padding(.vertical, 8).background(Ink.paper)
+        }
+        .navigationTitle("Новый автомобиль")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if saved == nil && (step != .make || flow.fromReview) {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Назад", systemImage: "chevron.left") {
+                        if editingPlan && !currentPlan.enabled {
+                            editingPlan = false
+                        } else {
+                            flow.back()
+                            enter()
+                        }
+                    }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Закрыть", systemImage: "xmark") {
+                    if saved != nil || (step == .make && make.isEmpty && entry.isEmpty && pendingMake.isEmpty) {
+                        dismiss()
+                    } else { discard = true }
+                }
+            }
+        }
+        .disabled(preparing || saving)
+        .interactiveDismissDisabled()
+        .confirmationDialog("Закрыть без сохранения?", isPresented: $discard, titleVisibility: .visible) {
+            Button("Закрыть без сохранения", role: .destructive) { dismiss() }
+            Button("Продолжить", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder var wizardContent: some View {
+        switch step {
+        case .make, .model:
+            catalogPicker
+        case .photo:
+            files("photo", $uploads)
+            Section {
+                TextField("Название автомобиля (необязательно)", text: $nickname)
+                if !canContinue { Text("До 60 символов").foregroundStyle(Ink.danger) }
+            }
+        case .access:
+            preview
+            Section {
+                visibility(false)
+                if hasPartner { visibility(true) }
+                else { Text("Пока у вас нет пары, автомобиль будет личным.") }
+            }
+        case .osago, .kasko, .service:
+            if editingPlan {
+                planEditor
+            } else {
+                Text(step == .service
+                     ? "Укажите дату следующего ТО и выберите, когда напомнить о визите в сервис."
+                     : "Укажите срок действия полиса. В календаре TWO появится дата его окончания.")
+            }
+        case .review:
+            preview
+            review
+            files("document", $uploads)
+        }
+    }
+
+    @ViewBuilder var preview: some View {
+        if let file = uploads.first(where: { $0.kind == "photo" }), let image = UIImage(data: file.data) {
+            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 180)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    func files(_ kind: String, _ items: Binding<[VehicleUpload]>) -> some View {
+        VehicleFiles(files: [], osago: false, kasko: false, uploads: items, removed: $removed,
+                     preparing: $preparing, problem: $problem, only: kind)
+    }
+
+    func visibility(_ forTwo: Bool) -> some View {
+        let selected = (!hasPartner || accessChosen) && shared == forTwo
+        return Button {
+            shared = forTwo
+            accessChosen = true
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(forTwo ? "Для двоих" : "Только мне").font(.headline)
+                    Text(forTwo
+                         ? "Партнёр увидит фото, документы и расходы. Он сможет изменить или удалить автомобиль."
+                         : "Автомобиль, файлы и расходы увидите только вы.")
+                        .font(.subheadline).foregroundStyle(Ink.detail)
+                }
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            }
+        }.accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var matches: [String] {
+        let options: [String]
+        let top: [String]
+        if step == .make {
+            options = Self.makes.filter { row in
+                entry.isEmpty || row.contains { $0.localizedCaseInsensitiveContains(entry) }
+            }.compactMap(\.first)
+            top = ["Toyota","BMW","Kia","Hyundai","Mercedes-Benz","Audi","Volkswagen","Lada (ВАЗ)"]
+        } else {
+            options = (Self.catalog[pendingMake] ?? []).filter { entry.isEmpty || $0.localizedCaseInsensitiveContains(entry) }
+            let common = [
+                "Toyota": ["Camry", "RAV4", "Corolla", "Land Cruiser", "Highlander"],
+                "BMW": ["X5", "X3", "3 серии", "5 серии", "X6"],
+                "Kia": ["Rio", "Sportage", "Ceed", "Sorento"],
+                "Hyundai": ["Solaris", "Creta", "Tucson", "Santa Fe"],
+                "Lada (ВАЗ)": ["Vesta", "Granta", "Niva", "Largus"],
+                "Volvo": ["XC60", "XC90", "XC40"]
+            ]
+            top = common[pendingMake] ?? []
+        }
+        guard entry.isEmpty && !showAll else { return options }
+        return top.filter(options.contains) + options.filter { !top.contains($0) }
+    }
+
+    var catalogPicker: some View {
+        let cars = matches
+        return Section {
+            TextField(step == .make ? "Поиск по марке" : "Поиск по модели", text: $choice)
+                .autocorrectionDisabled().submitLabel(.next)
+                .onChange(of: choice) { _,_ in showAll = false }
+                .onSubmit { if canContinue { select(entry) } }
+            if entry.utf16.count > 60 {
+                Text("До 60 символов").foregroundStyle(Ink.danger)
+            } else if cars.isEmpty {
+                Text("Введите свой вариант и нажмите «Далее».").foregroundStyle(Ink.detail)
+            }
+            ForEach(Array(cars.prefix(showAll ? cars.count : 8)), id: \.self) { value in
+                Button { select(value) } label: {
+                    HStack {
+                        Text(value)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Ink.detail)
+                    }.frame(minHeight: 36)
+                }
+            }
+            if cars.count > 8 {
+                Button(showAll ? "Свернуть" : "Показать все") { showAll.toggle() }
+            }
+        } footer: {
+            Text("Выберите из списка или введите свой вариант.")
+        }
+    }
+
+    func select(_ value: String) {
+        if step == .make {
+            let found = Self.makes.first { row in
+                row.contains { $0.localizedCaseInsensitiveCompare(value) == .orderedSame }
+            }
+            pendingMake = found?.first ?? value
+        } else {
+            make = pendingMake
+            model = Self.catalog[make]?.first { $0.localizedCaseInsensitiveCompare(value) == .orderedSame } ?? value
+        }
+        advance()
+    }
+
+    var currentPlan: VehiclePlanDraft {
+        switch step {
+        case .osago: return osago
+        case .kasko: return kasko
+        default: return service
+        }
+    }
+
+    @ViewBuilder var planEditor: some View {
+        Section {
+            if step != .service {
+                DatePicker("Начало", selection: Binding(get: { working.start }, set: { date in
+                    working.start = date
+                    if !working.manualEnd { working.end = VehicleSetup.policyEnd(date) }
+                }), displayedComponents: .date)
+            }
+            DatePicker(step == .service ? "Дата ТО" : "Окончание", selection: Binding(get: { working.end }, set: { date in
+                working.end = date
+                working.manualEnd = true
+            }), displayedComponents: .date)
+            TextField("Стоимость, ₽ (необязательно)", text: $working.price).keyboardType(.decimalPad)
+            Picker("Напомнить", selection: $working.lead) {
+                Text("В день события").tag(0)
+                ForEach(1...30, id: \.self) { day in Text("За \(day) дн.").tag(day) }
+            }
+        } footer: {
+            Text(shared ? "Дату в календаре увидите вы оба." : "Дату в календаре увидите только вы.")
+        }
+        if let key = step.planKey, step != .service {
+            files(key, $planFiles)
+        }
+    }
+
+    var review: some View {
+        let costs = [osago,kasko,service].filter(\.enabled).compactMap { VehicleSetup.price($0.price) }
+        return Section {
+            summary(.make, "Марка и модель", make + " " + model)
+            summary(.photo, hasPhoto ? "Заменить фото" : "Добавить фото", nickname)
+            summary(.access, "Доступ", shared ? "Для двоих" : "Только мне")
+            planSummary(.osago, osago)
+            planSummary(.kasko, kasko)
+            planSummary(.service, service)
+            if !costs.isEmpty {
+                LabeledContent("План расходов", value: costs.reduce(Decimal.zero,+).formatted(.currency(code:"RUB")))
+                    .font(.headline)
+            }
+        } footer: {
+            Text(shared ? "Оба участника увидят файлы и даты в календаре." : "Даты и файлы увидите только вы.")
+        }
+    }
+
+    func planSummary(_ target: VehicleSetup.Step, _ plan: VehiclePlanDraft) -> some View {
+        var items = [String]()
+        if plan.enabled {
+            let start = target == .service ? "" : plan.start.formatted(date:.numeric,time:.omitted) + " — "
+            items.append(start + plan.end.formatted(date:.numeric,time:.omitted))
+            items.append(plan.lead == 0 ? "в день события" : "за \(plan.lead) дн.")
+            if let price = VehicleSetup.price(plan.price) { items.append(price.formatted(.currency(code:"RUB"))) }
+            let count = uploads.filter { $0.kind == target.planKey }.count
+            if count > 0 { items.append("файлов \(count)") }
+        }
+        return summary(target, target.label, plan.enabled ? items.joined(separator:" · ") : "Добавить")
+    }
+
+    func summary(_ target: VehicleSetup.Step, _ title: String, _ detail: String) -> some View {
+        Button {
+            flow.edit(target)
+            enter()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Ink.detail) }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption)
+            }.frame(minHeight: 44)
+        }
+    }
+
+    func enter() {
+        showAll = false
+        editingPlan = false
+        planFiles.removeAll()
+        if step == .review {
+            pendingMake = make
+        } else if step == .make {
+            choice = pendingMake.isEmpty ? make : pendingMake
+        } else if step == .model {
+            choice = make == pendingMake ? model : ""
+        } else if let key = step.planKey {
+            working = currentPlan
+            editingPlan = working.enabled
+            if !editingPlan && step != .service { working.end = VehicleSetup.policyEnd(working.start) }
+            planFiles = uploads.filter { $0.kind == key }
+        }
+    }
+
+    func advance() {
+        flow.advance()
+        enter()
+    }
+
+    func proceed() {
+        guard canContinue, !saving, !preparing else { return }
+        switch step {
+        case .make, .model: select(entry)
+        case .photo: advance()
+        case .access:
+            if !hasPartner { shared = false }
+            advance()
+        case .osago, .kasko, .service:
+            if editingPlan { finishPlan(skip: false) }
+            else { editingPlan = true }
+        case .review:
+            if saved == nil && shared && !hasPartner {
+                shared = false
+                flow.edit(.access)
+                enter()
+                return
+            }
+            Task { await save(false) }
+        }
+    }
+
+    func finishPlan(skip: Bool) {
+        guard let key = step.planKey else { return }
+        var plan = skip ? VehiclePlanDraft(nil, lead: 7) : working
+        plan.enabled = !skip
+        do {
+            _ = try plan.value(policy: step != .service)
+            var retained = uploads.filter { $0.kind != key }
+            if !skip { retained.append(contentsOf: planFiles) }
+            guard retained.filter({ $0.kind != "photo" }).count <= 30 else {
+                throw Failure.input("Можно сохранить до 30 документов на автомобиль.")
+            }
+            uploads = retained
+            switch step {
+            case .osago: osago = plan
+            case .kasko: kasko = plan
+            case .service: service = plan
+            default: return
+            }
+            advance()
         } catch { problem = Failure.message(error) }
     }
 }

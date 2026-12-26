@@ -61,12 +61,6 @@ struct People: View {
                     Divider()
                     link(.wishes, "gift", "Желания и сюрпризы").accessibilityIdentifier("profile.wishes")
                     Divider()
-                    #if TWO_LIVE_BETA || TWO_PRODUCTION
-                    NavigationLink { VehicleList() } label: {
-                        Row(icon:"car",title:"Автомобили",detail:"Документы, страховка и обслуживание")
-                    }.disabled(store.offline)
-                    Divider()
-                    #endif
                     link(.dates, "calendar.badge.clock", "Памятные даты").accessibilityIdentifier("profile.dates")
                     Divider()
                     link(.pair, "person.2", "Наше пространство").accessibilityIdentifier("profile.pair")
@@ -692,10 +686,6 @@ struct SettingsScreen: View {
             Section("Аккаунт") {
                 Text(store.workspace?.user.email ?? "")
                 Button("Сменить пароль") { password = true }.accessibilityIdentifier("settings.password")
-                #if TWO_LIVE_BETA || TWO_PRODUCTION
-                NavigationLink { VehicleList() } label: { Label("Автомобиль", systemImage: "car") }
-                    .accessibilityIdentifier("settings.vehicles")
-                #endif
                 NavigationLink("Уведомления", value: Destination.inbox)
             }
             Section("На этом iPhone") {

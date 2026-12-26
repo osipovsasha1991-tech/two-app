@@ -28,7 +28,13 @@ struct CollectionScreen: View {
             }
             if !term.isEmpty {
                 let matches = Module.allCases.filter { $0.title.localizedCaseInsensitiveContains(term) }
-                if matches.isEmpty && !"Желания".localizedCaseInsensitiveContains(term) { Text("Раздел не найден") }
+                #if TWO_LIVE_BETA || TWO_PRODUCTION
+                let cars = "Автомобили машина ОСАГО КАСКО техобслуживание страховка ТО".localizedCaseInsensitiveContains(term)
+                if cars { VehicleEntry().disabled(store.offline) }
+                #else
+                let cars = false
+                #endif
+                if matches.isEmpty && !cars && !"Желания".localizedCaseInsensitiveContains(term) { Text("Раздел не найден") }
                 group(matches)
             } else {
                 Text("На каждый день").editorial()
@@ -46,6 +52,9 @@ struct CollectionScreen: View {
                         }.accessibilityIdentifier("module." + module.id)
                     }
                 }
+                #if TWO_LIVE_BETA || TWO_PRODUCTION
+                VehicleEntry().disabled(store.offline)
+                #endif
                 Text("Открывать вместе").editorial()
                 group([.trips, .place, .date_idea, .plan, .memory])
                 Text("Личное и общее").editorial()
@@ -55,7 +64,7 @@ struct CollectionScreen: View {
                 }.padding(.vertical, 4).accessibilityIdentifier("collection.end")
             }
         }
-        .navigationTitle("Коллекция")
+        .navigationTitle("Дела")
         .searchable(text:$query, prompt:"Найти раздел")
         .task(id: store.revision) { await updateCounts() }
         .refreshable { await updateCounts() }
