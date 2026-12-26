@@ -377,8 +377,15 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         XCTAssertTrue(app.buttons["space.tab.home"].waitForExistence(timeout:15))
         capture("space-home")
+        #if TWO_LAB
+        XCTAssertTrue(element(app, "space.tab.profile").isHittable)
+        XCTAssertTrue(element(app, "lab.shortcut.shopping").exists)
+        let controls = ["space.tab.home", "space.tab.calendar", "home.chat",
+                        "space.tab.memories", "space.tab.collection"]
+        #else
         let controls = ["space.tab.home", "space.tab.calendar", "space.tab.memories",
                         "space.tab.collection", "home.chat", "space.tab.profile"]
+        #endif
         var end: CGFloat = 0
         for key in controls {
             let item = element(app,key)

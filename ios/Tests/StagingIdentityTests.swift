@@ -5,7 +5,12 @@ final class StagingIdentityTests: XCTestCase {
     func testWidgetStorageAndKindsAreIsolated() {
         let stage = ServiceEnvironment.staging.widgetIdentity
         #if TWO_LIVE_BETA
+        #if TWO_LAB
+        XCTAssertEqual(ServiceEnvironment.production.widgetIdentity, .lab)
+        XCTAssertNotEqual(WidgetIdentity.current.kind("together"), stage.kind("together"))
+        #else
         XCTAssertEqual(ServiceEnvironment.production.widgetIdentity, stage)
+        #endif
         let production = WidgetIdentity.standard
         #else
         let production = ServiceEnvironment.production.widgetIdentity
@@ -37,7 +42,14 @@ final class StagingIdentityTests: XCTestCase {
             XCTAssertEqual(Incoming.parse(stage, environment: .staging), route)
             XCTAssertNil(Incoming.parse(standard, environment: .staging))
             #if TWO_LIVE_BETA
+            #if TWO_LAB
+            let lab = try XCTUnwrap(WidgetIdentity.lab.url(calendar: calendar))
+            XCTAssertEqual(Incoming.parse(lab, environment: .production), route)
+            XCTAssertNil(Incoming.parse(stage, environment: .production))
+            XCTAssertNil(Incoming.parse(lab, environment: .staging))
+            #else
             XCTAssertEqual(Incoming.parse(stage, environment: .production), route)
+            #endif
             XCTAssertNil(Incoming.parse(standard, environment: .production))
             let standardEnvironments = [ServiceEnvironment.mock]
             #else

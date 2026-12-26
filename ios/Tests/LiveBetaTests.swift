@@ -115,13 +115,24 @@ final class LiveBetaTests: XCTestCase {
         XCTAssertEqual(environment, .production)
         XCTAssertEqual(environment.host, "only-two.ru")
         XCTAssertEqual(environment.origin, "https://only-two.ru")
+        #if TWO_LAB
+        XCTAssertEqual(environment.widgetIdentity, .lab)
+        XCTAssertEqual(WidgetIdentity.current, .lab)
+        XCTAssertEqual(WidgetIdentity.current.appGroup, "group.ru.only-two.app.lab")
+        XCTAssertEqual(WidgetIdentity.current.displayName, "TWO Lab")
+        let scheme = "two-lab"
+        #else
         XCTAssertEqual(environment.widgetIdentity, .staging)
         XCTAssertEqual(WidgetIdentity.current, .staging)
         XCTAssertEqual(WidgetIdentity.current.appGroup, "group.ru.only-two.app.staging")
         XCTAssertEqual(WidgetIdentity.current.displayName, "TWO")
+        let scheme = "two-staging"
+        #endif
         for calendar in [false, true] {
             let link = try XCTUnwrap(WidgetIdentity.current.url(calendar: calendar))
-            XCTAssertEqual(link.absoluteString, calendar ? "two-staging://space?tab=calendar" : "two-staging://space")
+            XCTAssertEqual(link.absoluteString, scheme + (calendar ? "://space?tab=calendar" : "://space"))
+            let other = try XCTUnwrap(URL(string: (scheme == "two-lab" ? "two-staging" : "two-lab") + "://space"))
+            XCTAssertNil(Incoming.parse(other, environment: environment))
             XCTAssertEqual(Incoming.parse(link, environment: environment),
                            .space(SpaceRoute(tab: calendar ? .calendar : .home)))
             let standard = try XCTUnwrap(WidgetIdentity.standard.url(calendar: calendar))

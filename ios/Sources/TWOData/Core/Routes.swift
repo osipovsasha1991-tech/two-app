@@ -24,8 +24,8 @@ enum ServiceEnvironment: String, Sendable {
     var origin: String { "https://" + host }
     var widgetIdentity: WidgetIdentity {
         #if TWO_LIVE_BETA
-        // The TestFlight app keeps its existing app group and URL scheme.
-        if self == .production { return .staging }
+        // Each live client keeps its own widget container and return links.
+        if self == .production { return .current }
         #endif
         return self == .staging ? .staging : .standard
     }

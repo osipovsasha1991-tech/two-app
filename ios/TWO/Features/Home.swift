@@ -139,11 +139,18 @@ struct Home: View {
                     if backgroundSaved {
                         Text("Фон счётчика обновлён").font(.footnote).accessibilityIdentifier("home.background.saved")
                     }
+                    #if TWO_LAB
+                    labShortcuts
+                    #else
                     portraits
                     photoGrid
+                    #endif
                     TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
                     if !store.offline { ShoppingLists(home:true) }
                     NotificationDevice(banner:true)
+                    #if TWO_LAB
+                    portraits
+                    #endif
                     extras(result.value)
                     if result.value.errors?.isEmpty == false {
                         Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
@@ -160,7 +167,15 @@ struct Home: View {
                     .accessibilityIdentifier("home.title").accessibilityLabel(store.membership.display)
                     .accessibilityAddTraits(.isHeader)
             }
-            ToolbarItem(placement:.topBarLeading) {
+            #if TWO_LAB
+            ToolbarItem(placement: .topBarLeading) {
+                Button { nav.selected = .profile } label: {
+                    Label("Профиль", systemImage: "person.crop.circle")
+                        .foregroundStyle(Ink.gold).minimumTapTarget()
+                }.accessibilityIdentifier("space.tab.profile")
+            }
+            #endif
+            ToolbarItem(placement: addPlacement) {
                 Menu {
                     Button("Событие", systemImage:"calendar.badge.plus") { nav.go(SpaceRoute(tab:.calendar,newEvent:true)) }
                     Button("План", systemImage:"checklist") { adding = true }
@@ -206,6 +221,43 @@ struct Home: View {
 
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 38
+
+    private var addPlacement: ToolbarItemPlacement {
+        #if TWO_LAB
+        return .topBarTrailing
+        #else
+        return .topBarLeading
+        #endif
+    }
+
+    #if TWO_LAB
+    private var labShortcuts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Под рукой").editorial()
+                Spacer()
+                Button("Все дела") { nav.go(SpaceRoute(tab: .collection)) }
+                    .font(.subheadline).foregroundStyle(Ink.gold).minimumTapTarget()
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                                     count: type.isAccessibilitySize ? 2 : 4), spacing: 12) {
+                ForEach([Module.shopping, .finance, .trips, .recipe]) { module in
+                    NavigationLink(value: Destination.module(module)) {
+                        VStack(spacing: 6) {
+                            Image(systemName: module.symbol).font(.title3).foregroundStyle(Ink.gold)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(Ink.wash, in: RoundedRectangle(cornerRadius: 14))
+                                .accessibilityHidden(true)
+                            Text(module == .trips ? "Поездки" : module.title)
+                                .font(.caption).foregroundStyle(Ink.text)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("lab.shortcut." + module.id)
+                }
+            }
+        }
+    }
+    #endif
 
     private var portraits: some View {
         let people = Array(store.membership.members.prefix(2))
@@ -274,6 +326,10 @@ struct Home: View {
         let expandable = data.relationshipStartDate != nil || data.daysFromRelationshipStart == true || (data.relationshipDuration?.years ?? 0) > 0
         return Button { datesExpanded.toggle() } label: {
             VStack(alignment: .leading, spacing: 6) {
+                #if TWO_LAB
+                Text(store.membership.display).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white).lineLimit(2)
+                #endif
                 if let count = data.count(at:now) {
                     Text(String(count) + " " + Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
                         .font(.system(size: counterSize, design: .serif).italic())

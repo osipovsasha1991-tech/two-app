@@ -1,0 +1,77 @@
+name: TWO Lab • iOS parity
+on:
+  push:
+    branches: [ios/two-lab-20]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: ios
+jobs:
+  archive:
+    name: ${{ matrix.scheme }} • app and widgets
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [Lab, TestFlight]
+    env:
+      SCHEME: ${{ matrix.scheme }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+      - name: Validate release identities
+        run: |
+          set -euo pipefail
+          python3 -IB Tools/test_staging_archive.py
+          python3 -IB Tools/check-lab.py
+          if [[ "$SCHEME" == Lab ]]; then
+            swift test -Xswiftc -DTWO_LIVE_BETA -Xswiftc -DTWO_LAB --filter 'LiveBetaTests|StagingIdentityTests|ChatTests'
+          else
+            swift test -Xswiftc -DTWO_LIVE_BETA --filter 'LiveBetaTests|StagingIdentityTests|ChatTests'
+          fi
+      - name: Archive for physical iPhone without signing
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/$SCHEME.xcarchive"
+          xcodebuild -quiet -project TWO.xcodeproj -scheme "TWO-$SCHEME" -configuration "$SCHEME" \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
+          if [[ "$SCHEME" == Lab ]]; then
+            python3 -IB Tools/check-lab.py "$archive"
+          else
+            python3 -IB Tools/verify-staging-archive.py "$archive"
+          fi
+  navigation:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+      - name: Test Lab navigation on synthetic accounts only
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name == "iPhone 17 Pro Max")][0].udid')
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 OTHER_SWIFT_FLAGS='$(inherited) -DTWO_LAB' \
+            -resultBundlePath "$RUNNER_TEMP/Lab.xcresult" -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
+      - if: always()
+        run: |
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Lab.xcresult" | jq '{result, passedTests, failedTests, testFailures}'
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Lab.xcresult" --output-path "$RUNNER_TEMP/screens"
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lab-simulator
+          path: ${{ runner.temp }}/screens/
+          retention-days: 2

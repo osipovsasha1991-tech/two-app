@@ -32,7 +32,8 @@ enum Platform {
         let environment = ServiceEnvironment.current
         #if TWO_LIVE_BETA
         precondition(environment == .production && environment.host == "only-two.ru" &&
-                     environment.widgetIdentity == .staging &&
+                     environment.widgetIdentity == WidgetIdentity.current &&
+                     Bundle.main.bundleIdentifier == WidgetIdentity.current.rawValue &&
                      (Bundle.main.object(forInfoDictionaryKey: "TWOServiceHost") as? String) == environment.host)
         #endif
         #if TWO_MOCK

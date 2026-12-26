@@ -5,15 +5,26 @@ enum WidgetIdentity: String, Sendable {
     case standard = "ru.only-two.app"
     case staging = "ru.only-two.app.staging"
 
-    #if TWO_STAGING || TWO_LIVE_BETA
+    #if TWO_LAB && TWO_LIVE_BETA
+    case lab = "ru.only-two.app.lab"
+    static let current: Self = .lab
+    #elseif TWO_STAGING || TWO_LIVE_BETA
     static let current: Self = .staging
     #else
     static let current: Self = .standard
     #endif
 
     var appGroup: String { "group." + rawValue }
-    var scheme: String { self == .staging ? "two-staging" : "two" }
+    var scheme: String {
+        #if TWO_LAB && TWO_LIVE_BETA
+        if self == .lab { return "two-lab" }
+        #endif
+        return self == .staging ? "two-staging" : "two"
+    }
     var displayName: String {
+        #if TWO_LAB && TWO_LIVE_BETA
+        if self == .lab { return "TWO Lab" }
+        #endif
         #if TWO_LIVE_BETA
         return "TWO"
         #else

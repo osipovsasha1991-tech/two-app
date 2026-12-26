@@ -97,18 +97,37 @@ struct SpaceTabs: View {
         }
     }
 
+    // Lab changes the visible shortcuts only. The profile keeps its navigation
+    // stack and is available from the home header, including after restoration.
+    private var barSections: [SectionID] {
+        #if TWO_LAB
+        if store.chat != nil { return [.home, .calendar, .memories, .collection] }
+        #endif
+        return SectionID.allCases
+    }
+
     private var spaceBar: some View {
         HStack(spacing:0) {
-            ForEach(SectionID.allCases, id: \.self) { section in
-                if section == .profile, let api = store.chat {
-                    ChatEntry(api:api)
-                }
+            ForEach(barSections, id: \.self) { section in
+                #if TWO_LAB
+                if section == .memories, let api = store.chat { ChatEntry(api:api) }
+                #else
+                if section == .profile, let api = store.chat { ChatEntry(api:api) }
+                #endif
                 Button {
+                    #if TWO_LAB
+                    if section == .home && nav.selected == .home { nav.paths[.home] = [] }
+                    #endif
                     nav.selected = section
                 } label: {
                     VStack(spacing:4) {
+                        #if TWO_LAB
+                        Image(systemName: section.labIcon).font(.system(size:20)).frame(height:23)
+                        Text(section.labTitle).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+                        #else
                         Image(systemName:section.symbol).font(.system(size:20)).frame(height:23)
                         Text(section.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+                        #endif
                     }
                     .frame(maxWidth:.infinity,minHeight:52)
                     .background(nav.selected == section ? Ink.wash : Color.clear, in: RoundedRectangle(cornerRadius: 16))
@@ -164,3 +183,25 @@ struct SpaceTabs: View {
         }
     }
 }
+
+#if TWO_LAB
+private extension SectionID {
+    var labTitle: String {
+        switch self {
+        case .home: return "Сегодня"
+        case .memories: return "Фото"
+        case .collection: return "Дела"
+        default: return title
+        }
+    }
+
+    var labIcon: String {
+        switch self {
+        case .memories: return "photo.on.rectangle"
+        case .collection: return "square.grid.2x2"
+        case .profile: return "person.crop.circle"
+        default: return symbol
+        }
+    }
+}
+#endif
