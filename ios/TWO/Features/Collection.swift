@@ -30,7 +30,7 @@ struct CollectionScreen: View {
                 let matches = Module.allCases.filter { $0.title.localizedCaseInsensitiveContains(term) }
                 #if TWO_LIVE_BETA || TWO_PRODUCTION
                 let cars = "Автомобили машина ОСАГО КАСКО техобслуживание страховка ТО".localizedCaseInsensitiveContains(term)
-                if cars { VehicleEntry().disabled(store.offline) }
+                if cars { VehicleEntry().id(store.sessionID).disabled(store.offline) }
                 #else
                 let cars = false
                 #endif
@@ -53,7 +53,7 @@ struct CollectionScreen: View {
                     }
                 }
                 #if TWO_LIVE_BETA || TWO_PRODUCTION
-                VehicleEntry().disabled(store.offline)
+                VehicleEntry().id(store.sessionID).disabled(store.offline)
                 #endif
                 Text("Открывать вместе").editorial()
                 group([.trips, .place, .date_idea, .plan, .memory])

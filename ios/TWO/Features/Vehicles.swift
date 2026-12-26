@@ -23,22 +23,47 @@ private struct VehicleRecord: Decodable, Identifiable {
 }
 
 struct VehicleEntry: View {
+    @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @State private var count: VehicleCount?
+
+    private var addLabel: some View {
+        Label("Добавить", systemImage: "plus")
+            .font(.subheadline.bold()).padding(.horizontal, 15).frame(minHeight: 44)
+            .foregroundStyle(Ink.surface).background(Ink.leaf, in: Capsule())
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        ZStack(alignment: .bottomLeading) {
             NavigationLink { VehicleList() } label: {
-                Text("Автомобили").editorial()
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }.accessibilityIdentifier("tasks.vehicles")
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Автомобили").editorial()
+                        Text(count?.caption ?? "Открыть список")
+                            .font(.subheadline).foregroundStyle(Ink.detail)
+                        // Reserve the actual button height, including at larger text sizes.
+                        addLabel.hidden().accessibilityHidden(true).padding(.top, 8)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.headline)
+                        .frame(width: 36, height: 36)
+                        .background(Ink.surface.opacity(0.94), in: Circle())
+                        .accessibilityHidden(true)
+                }
+                .padding(16).frame(maxWidth: .infinity, minHeight: 136)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Автомобили")
+            .accessibilityValue(Text(count?.caption ?? ""))
+            .accessibilityIdentifier("tasks.vehicles")
             NavigationLink { VehicleList(startAdding: true) } label: {
-                Label("Добавить", systemImage: "plus")
-                    .font(.subheadline.bold()).padding(.horizontal, 15).frame(minHeight: 44)
-                    .foregroundStyle(Ink.surface).background(Ink.leaf, in: Capsule())
-            }.accessibilityLabel("Добавить автомобиль").accessibilityIdentifier("tasks.vehicles.add")
+                addLabel
+            }
+            .accessibilityLabel("Добавить автомобиль").accessibilityIdentifier("tasks.vehicles.add")
+            .padding([.leading, .bottom], 16)
         }
         .buttonStyle(.plain)
         .foregroundStyle(Ink.text)
-        .padding(16).frame(minHeight: 136)
         .background {
             GeometryReader { proxy in
                 EveningImage("road").frame(width: proxy.size.width * 0.76)
@@ -49,6 +74,20 @@ struct VehicleEntry: View {
                            startPoint: .leading, endPoint: .trailing)
         }
         .clipShape(RoundedRectangle(cornerRadius: Ink.radius, style: .continuous))
+        .task(id: "\(store.sessionID)|\(store.revision)|\(store.offline)|\(phase == .active)") {
+            guard !store.offline, phase == .active else { return }
+            let session = store.sessionID
+            do {
+                let result = try await store.client.raw("/api/vehicles", query: ["count": "1"])
+                let value = try JSONDecoder().decode(VehicleCount.self, from: result.data)
+                guard !Task.isCancelled, store.sessionID == session else { return }
+                count = value
+            } catch {
+                guard !Task.isCancelled, store.sessionID == session else { return }
+                count = nil
+                await store.handle(error)
+            }
+        }
     }
 }
 

@@ -1,5 +1,20 @@
 import Foundation
 
+struct VehicleCount: Decodable {
+    let count: Int
+
+    var caption: String {
+        let word: String
+        switch (count % 100, count % 10) {
+        case (11...14, _): word = "машин"
+        case (_, 1): word = "машина"
+        case (_, 2...4): word = "машины"
+        default: word = "машин"
+        }
+        return "\(count) \(word)"
+    }
+}
+
 struct VehicleSetup {
     enum Step: Int, CaseIterable {
         case make, model, photo, access, osago, kasko, service, review

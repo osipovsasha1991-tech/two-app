@@ -2,6 +2,15 @@ import XCTest
 @testable import TWOData
 
 final class VehicleSetupTests: XCTestCase {
+    func testVehicleCountUsesVisibleTotalAndRussianPlural() throws {
+        for (total, text) in [(0, "0 машин"), (1, "1 машина"), (2, "2 машины"), (5, "5 машин"),
+                              (11, "11 машин"), (14, "14 машин"), (21, "21 машина"), (124, "124 машины")] {
+            let data = Data("{\"count\":\(total)}".utf8)
+            XCTAssertEqual(try JSONDecoder().decode(VehicleCount.self, from: data).caption, text)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(VehicleCount.self, from: Data("{}".utf8)))
+    }
+
     func testSequenceAndReview() {
         var flow = VehicleSetup()
         for step in VehicleSetup.Step.allCases {
