@@ -47,6 +47,67 @@ const dateKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1
 const eventDateKey = (event: CalendarEvent, value: string) => event.allDay
   ? value.slice(0, 10)
   : getCalendarFieldsAtInstant(value, event.timeZone || "UTC")?.date ?? dateKey(new Date(value));
+function eventTimeLabel(event: CalendarEvent) {
+  const range = getCalendarEventDayRange(event);
+  const spansDays = range && range.startDate !== range.endDate;
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", {
+    hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC",
+  });
+  if (!spansDays) {
+    if (event.allDay) return "Весь день";
+    return clock(event.occurrenceStart) + (event.occurrenceEnd ? "–" + clock(event.occurrenceEnd) : "");
+  }
+  const date = (key: string) => new Date(key + "T00:00:00Z").toLocaleDateString("ru-RU", {
+    day: "numeric", month: "short", timeZone: "UTC",
+    year: range.startDate.slice(0, 4) !== range.endDate.slice(0, 4) ? "numeric" : undefined,
+  });
+  if (event.allDay || !event.occurrenceEnd) return date(range.startDate) + " – " + date(range.endDate) + " · Весь день";
+  return date(range.startDate) + ", " + clock(event.occurrenceStart) + " – " + date(range.endDate) + ", " + clock(event.occurrenceEnd);
+}
+
+function EventActions({ busy, edit, remove }: { busy: boolean; edit: () => void; remove: () => void }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    function dismiss(e: Event) {
+      if (menu.current && !menu.current.contains(e.target as Node)) menu.current.open = false;
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [open]);
+  function choose(action: () => void) {
+    if (menu.current) {
+      menu.current.open = false;
+      menu.current.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    action();
+  }
+  return <details className="absolute right-1.5 top-0" ref={menu} onToggle={e => setOpen(e.currentTarget.open)}
+    onKeyDown={e => {
+      if (e.key === "Escape" && open) {
+        e.stopPropagation();
+        e.currentTarget.open = false;
+        e.currentTarget.querySelector("summary")?.focus();
+      }
+    }}>
+    <summary className="calendar-action" aria-label="Действия с событием" title="Действия с событием">
+      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+        <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.7" fill="none"/>
+        <circle cx="7" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="17" cy="12" r="1.4"/>
+      </svg>
+    </summary>
+    <div className="absolute right-1 z-10 grid rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-1 text-sm shadow-lg">
+      <button type="button" disabled={busy} onClick={() => choose(edit)} aria-label="Изменить событие" className="min-h-11 rounded-xl px-5 text-left hover:bg-[var(--ivory)]">Изменить</button>
+      <button type="button" disabled={busy} onClick={() => choose(remove)} aria-label="Удалить событие" className="min-h-11 rounded-xl px-5 text-left text-[var(--color-error)] hover:bg-[var(--ivory)]">Удалить</button>
+    </div>
+  </details>;
+}
+
 const focusDate = (value?: string | null) => {
   if (!value) return null;
   const dateOnly = /^(\d{4}-\d{2}-\d{2})(?:T|$)/u.exec(value)?.[1];
@@ -402,7 +463,40 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
         className={`mt-2 text-sm font-medium ${selectedInfo.kind==="working" ? "text-[var(--forest)]" : "text-[var(--color-error)]"}`}>
         {selectedInfo.label}
       </p>}
-      <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId} key={event.occurrenceId} className="calendar-event-card rounded-xl bg-[var(--ivory)] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] uppercase tracking-widest text-[var(--gold)]">{event.scope === "couple" ? "Вместе" : "Личное"} · {calendarCategoryLabel(event.category)}</p><h3 className="mt-1 font-medium">{event.title}</h3>{!event.automatic&&event.visibility==="partner"&&<ShareButton id={event.id} type="event" anchor={event.recurrence.frequency==="none"?undefined:event.seriesOccurrenceStart??event.occurrenceStart}/>}{event.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{event.description}</p>}{event.location && <p className="mt-2 text-xs text-[var(--muted)]">{event.location}</p>}{event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="mt-2 block break-all text-xs text-[var(--forest)] underline">Открыть ссылку</a>}<p className="mt-2 text-xs text-[var(--muted)]">{event.allDay ? "Весь день" : new Date(event.occurrenceStart).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}{event.occurrenceEnd && !event.allDay ? ` — ${new Date(event.occurrenceEnd).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: event.timeZone || "UTC" })}` : ""}</p>{event.tripId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: event.tripId } }))} className="mt-3 min-h-11 text-sm text-[var(--forest)] underline">Открыть путешествие</button>}{event.linkedEntryId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: event.linkedEntryId } }))} className="mt-3 text-sm text-[var(--forest)] underline">К записи: {event.linkedEntryTitle || "открыть коллекцию"}</button>}{event.linkedPhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: event.linkedPhotoId } }))} className="mt-3 block text-sm text-[var(--forest)] underline">Фото события · {event.linkedPhotoCount || 1}</button>}</div>{event.canEdit && <div className="flex shrink-0 gap-1">{!event.tripId && <button type="button" disabled={busy} onClick={() => editEvent(event)} aria-label="Изменить событие" className="rounded-full px-3 py-2 text-sm text-[var(--forest)] hover:bg-white">Изменить</button>}{!event.tripId && <button type="button" disabled={busy} onClick={() => askDelete(event)} aria-label="Удалить событие" className="rounded-full px-3 py-2 text-lg leading-none text-[var(--color-error)] hover:bg-white">×</button>}</div>}</div>
+      <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId}
+        key={event.occurrenceId} className="calendar-event-card relative rounded-2xl bg-[var(--ivory)] pb-1 pl-4 pr-1.5 pt-3">
+        {event.canEdit && !event.tripId && <EventActions busy={busy} edit={() => editEvent(event)} remove={() => askDelete(event)}/>}
+        <div className={event.canEdit && !event.tripId ? "pr-11" : "pr-2"}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--gold)]">{calendarCategoryLabel(event.category)}</span>
+            <span className="rounded-full bg-[var(--paper)] px-2.5 py-0.5 text-xs font-medium text-[var(--forest)]">
+              {event.scope === "couple" ? "Для двоих" : event.visibility === "partner" ? "Личное · видно партнёру" : "Только мне"}
+            </span>
+          </div>
+          <h3 className="mt-1 font-serif text-xl font-medium leading-tight">{event.title}</h3>
+        </div>
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-1">
+          <p className="flex min-w-0 items-center gap-1.5 pr-2 text-sm font-medium tabular-nums">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" className="shrink-0 text-[var(--muted)]">
+              <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
+            </svg>
+            {eventTimeLabel(event)}
+          </p>
+          <div className="ml-auto flex items-center">
+            {event.location && <a className="calendar-action" href={`https://maps.google.com/?q=${encodeURIComponent(event.location)}`}
+              aria-label={"Открыть в Картах · " + event.location} title={event.location} target="_blank" rel="noopener noreferrer">
+              <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                <path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3ZM9 2v17M15 5v17"/>
+              </svg>
+            </a>}
+            {!event.automatic&&event.visibility==="partner"&&<ShareButton compact id={event.id} type="event" anchor={event.recurrence.frequency==="none"?undefined:event.seriesOccurrenceStart??event.occurrenceStart}/>}
+          </div>
+        </div>
+        {event.description && <p className="whitespace-pre-wrap pb-2 pr-2 text-sm text-[var(--muted)]">{event.description}</p>}
+        {event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="block break-all pb-2 text-sm text-[var(--forest)] underline">Открыть ссылку</a>}
+        {event.tripId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: event.tripId } }))} className="mt-3 min-h-11 text-sm text-[var(--forest)] underline">Открыть путешествие</button>}
+        {event.linkedEntryId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: event.linkedEntryId } }))} className="mt-3 text-sm text-[var(--forest)] underline">К записи: {event.linkedEntryTitle || "открыть коллекцию"}</button>}
+        {event.linkedPhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: event.linkedPhotoId } }))} className="mt-3 block text-sm text-[var(--forest)] underline">Фото события · {event.linkedPhotoCount || 1}</button>}
         {event.automatic && event.category === "vehicle" && (
           <button type="button" className="mt-1 min-h-11 text-sm text-[var(--forest)] underline underline-offset-4"
             onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "profile", vehicleId: event.vehicleId } }))}>

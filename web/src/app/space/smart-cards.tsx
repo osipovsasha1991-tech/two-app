@@ -29,10 +29,16 @@ const icons:Record<Kind,string>={
  media:"M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",collection:"M3 4h18v16H3z M12 4v16 M3 12h18"
 };
 
-export function ShareButton({type,id,anchor}:{type:string;id:string;anchor?:string}){
+export function ShareButton({type,id,anchor,compact=false}:{type:string;id:string;anchor?:string;compact?:boolean}){
  const show=useShare();
  const ref=reference({v:1,type,id,anchor});
  if(!show||!ref)return null;
+ if(compact)return <button type="button" className="calendar-action" aria-label="Поделиться в чате" title="Поделиться в чате" onClick={()=>show({ref})}>
+   <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+     <path d="M6 14H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v1M6 14v4l3-3"/>
+     <path d="M12 9h7a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3h-1v3l-4-3h-2a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3Z"/>
+   </svg>
+ </button>;
  return <button type="button" className="two-share" onClick={()=>show({ref})}>Поделиться в чате</button>;
 }
 

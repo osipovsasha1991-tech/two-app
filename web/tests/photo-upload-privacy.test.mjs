@@ -41,7 +41,8 @@ test("a private album keeps an upload private and enforces album ownership", () 
 });
 
 test("changing the default does not change existing photo privacy and keeps multi-upload choice consistent", () => {
-  assert.match(ui, /for \(const \[fileIndex, currentFile\] of files\.entries\(\)\)/u);
+  assert.match(ui, /for \(const \[batchIndex, batch\] of batches\.entries\(\)\)/u);
+  assert.match(ui, /for \(const \[fileIndex, currentFile\] of batch\.entries\(\)\)/u);
   assert.match(ui, /visibility: photoVisibility/u);
   assert.doesNotMatch(route, /UPDATE couple_photos SET visibility\s*=\s*'shared'/iu);
   assert.match(route, /if \(input\.action === "visibility"\)/u);

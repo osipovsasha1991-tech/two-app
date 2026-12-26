@@ -26,6 +26,42 @@ async function mockSpace(page: Page, account: () => string) {
   });
 }
 
+test("Компактная карточка календаря сохраняет действия и границы многодневного события", async ({page}) => {
+  await mockSpace(page, () => "person-a");
+  const day = await page.evaluate(() => new Date().toLocaleDateString("sv-SE"));
+  const event = {
+    id:"11b9d260-8ccf-4128-8531-e1b862e75505", title:"Блисс", category:"other", scope:"couple", visibility:"partner",
+    location:"Парк & сквер", timeZone:"Europe/Moscow", startsAt:day+"T07:30:00Z", endsAt:day+"T07:45:00Z",
+    canEdit:true, recurrence:{frequency:"none",interval:1}, reminders:[], exceptions:[], allDay:false,
+  };
+  const next = new Date(Date.parse(day+"T12:00:00Z")+86400000).toISOString().slice(0,10);
+  await page.route("**/api/calendar/events?**", route => route.fulfill({json:{events:[
+    event, {...event, id:"22b9d260-8ccf-4128-8531-e1b862e75505", title:"В пути", endsAt:next+"T10:00:00Z",
+      canEdit:false, scope:"personal",visibility:"private",location:null},
+  ]}}));
+  await page.goto("/space?tab=calendar");
+  const card = page.locator(".calendar-event-card").filter({hasText:"Блисс"});
+  const time = card.getByText("10:30–10:45");
+  const map = card.getByRole("link",{name:/Открыть в Картах/});
+  const chat = card.getByRole("button",{name:"Поделиться в чате"});
+  await expect(time).toBeVisible();
+  await expect(map).toHaveAttribute("href","https://maps.google.com/?q="+encodeURIComponent(event.location));
+  await expect(chat).toBeVisible();
+  await expect(card.getByText(/Apple|\.ics/)).toHaveCount(0);
+  const center = async (item:typeof card) => item.evaluate(el => el.getBoundingClientRect().top + el.getBoundingClientRect().height/2);
+  for (const action of [map,chat]) {
+    expect(Math.abs(await center(time)-await center(action))).toBeLessThan(3);
+    expect((await action.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  }
+  const other = page.locator(".calendar-event-card").filter({hasText:"В пути"});
+  await expect(other).toContainText(/10:30.+13:00/);
+  await expect(other.locator(".calendar-action")).toHaveCount(0);
+  await card.getByLabel("Действия с событием").click();
+  await expect(card.getByRole("button",{name:"Удалить событие"})).toBeVisible();
+  await card.getByRole("button",{name:"Изменить событие"}).click();
+  await expect(page.getByLabel("Название",{exact:true})).toHaveValue("Блисс");
+});
+
 test("Оформление сохраняется отдельно для каждого аккаунта", async ({ page }) => {
   test.setTimeout(120_000);
   let id = "person-a";

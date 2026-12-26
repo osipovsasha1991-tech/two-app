@@ -97,6 +97,38 @@ async function expectLatest(page: Page) {
   })).toEqual({ pinned: true, visible: true, canType: true });
 }
 
+test("empty composer drops undo after erase and send without losing the next draft", async ({page}) => {
+  await openChat(page);
+  const input = page.locator(".chat-compose textarea");
+  const undo = (isComposing = false) => input.evaluate((field, composing) =>
+    field.dispatchEvent(new InputEvent("beforeinput", { inputType:"historyUndo", cancelable:true, bubbles:true, isComposing:composing })), isComposing);
+  await input.focus();
+  await page.keyboard.type("Draft");
+  expect(await undo()).toBe(true);
+  await input.selectText();
+  await input.press("Backspace");
+  await expect(input).toHaveValue("");
+  await expect(input).toBeFocused();
+  expect(await undo()).toBe(false);
+  expect(await undo(true)).toBe(true);
+  await input.press("Control+z");
+  await expect(input).toHaveValue("");
+  await page.route("**/messages", route => route.request().method() === "POST"
+    ? route.fulfill({ json:{ data:{ message:{
+      id:"25", seq:"25", text:"Sent", version:1, files:[], mine:true, reactions:[], createdAt:new Date().toISOString(),
+    } } } }) : route.fallback());
+  await page.keyboard.type("Sent");
+  await input.evaluate(node => node.closest("form")!.requestSubmit());
+  await expect(input).toHaveValue("");
+  await expect(input).toBeFocused();
+  expect(await undo()).toBe(false);
+  await input.press("Meta+z");
+  await expect(input).toHaveValue("");
+  await page.keyboard.type("Next");
+  await expect(input).toHaveValue("Next");
+  expect(await undo()).toBe(true);
+});
+
 test("chat keeps the latest message above the keyboard and a growing draft", async ({ page }) => {
   await openChat(page);
   await expectLatest(page);

@@ -12,6 +12,25 @@ export function imageContentType(file) {
   return EXTENSION_TYPES.get(extension) ?? null;
 }
 
+// Keep previews bounded. File references are cheap, decoded originals aren't.
+export const PHOTO_BATCH_SIZE = 5;
+const PHOTO_BATCH_BYTES = 120 * 1024 * 1024;
+/** @param {File[]} files */
+export function photoBatches(files) {
+  /** @type {File[][]} */
+  const batches = [];
+  let bytes = 0;
+  for (const file of files) {
+    if (!batches.length || batches.at(-1).length >= PHOTO_BATCH_SIZE || bytes + file.size > PHOTO_BATCH_BYTES) {
+      batches.push([]);
+      bytes = 0;
+    }
+    batches.at(-1).push(file);
+    bytes += file.size;
+  }
+  return batches;
+}
+
 /** @typedef {{ onProgress?: (percent: number) => void, onXhr?: (xhr: XMLHttpRequest) => void, timeoutMs?: number }} ImageUploadOptions */
 
 /** Upload directly to the signed object-storage form without exposing errors or signed URLs. */

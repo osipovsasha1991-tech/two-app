@@ -395,13 +395,31 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     Object.values(drafts).some(Boolean) || Object.values(queue).some(items => items.length > 0));
   const hold=useRef<number>(0);
   const focused=rows.find(m=>m.id===picked);
-  const field=useRef<HTMLTextAreaElement>(null);
+  const field=useRef<HTMLTextAreaElement|null>(null);
+  const [clears,resetUndo]=useState(0);
+  const restoreFocus=useRef(false);
+  // WebKit can offer the previous text to an empty editor. Detach that editor
+  // on clear/send, keeping the next draft and other controls independent.
+  const bindField=useCallback((node:HTMLTextAreaElement|null)=>{
+    field.current=node;
+    if(!node)return;
+    const beforeInput=(event:InputEvent)=>{
+      if(event.inputType==="historyUndo"&&!event.isComposing&&!node.value.trim())event.preventDefault();
+    };
+    node.addEventListener("beforeinput",beforeInput);
+    if(restoreFocus.current)node.focus({preventScroll:true});
+    restoreFocus.current=false;
+    return ()=>{
+      node.removeEventListener("beforeinput",beforeInput);
+      field.current=null;
+    };
+  },[]);
   useLayoutEffect(()=>{
     const node=field.current;
     if(!node)return;
     node.style.height="auto";
     node.style.height=Math.min(116,node.scrollHeight)+"px";
-  },[draft,id,editing]);
+  },[draft,id,editing,batch,clears]);
   useEffect(()=>{
     queueMicrotask(()=>{pick("");panelSet(null);replySet(undefined);editSet(undefined);setEditedText("");uploadSet([]);setPins([]);querySet("");results([]);nextSet(null);working(false);});
     return ()=>searchRequest.current?.abort();
@@ -462,6 +480,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       return;
     }
     if(!draft.trim()&&!uploads.length)return;
+    restoreFocus.current=document.activeElement===field.current;
     void send({text:draft.trim()?draft:"",clientMessageId:uploads.length?clientId:crypto.randomUUID(),failed:false,
       files:uploads.map(u=>u.id!),replyId:reply?.id});
     replySet(undefined);uploadSet([]);advance(n=>n+1);
@@ -555,8 +574,21 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
       <button onClick={()=>{if(editing)change("");editSet(undefined);replySet(undefined);}}>Отмена</button></div>}
     {archived?<p className="chat-day">Переписка закрыта · Только чтение</p>:<form className="chat-compose" onSubmit={e=>{e.preventDefault();submit();}}>
       {!editing&&<Attach share={share&&!uploads.length?()=>share({chat:id,replyId:reply?.id,sent:()=>{replySet(undefined);bottom.current=true;transport.current?.wake();}}):undefined} key={id+batch} account={account} route={route} change={(files,cid)=>{uploadSet(files);setClientId(cid);}}/>}
-      <textarea ref={field} disabled={saving} aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft} onChange={e=>change(e.target.value)}
-        onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&matchMedia("(pointer:fine)").matches){e.preventDefault();submit();}}}/>
+      <textarea key={JSON.stringify([id,editing?.id,batch,clears])} ref={bindField} disabled={saving}
+        aria-label="Сообщение" rows={1} placeholder="Сообщение…" value={draft}
+        onChange={e=>{
+          const value=e.currentTarget.value;
+          if(!value && draft && !(e.nativeEvent as InputEvent).isComposing){
+            restoreFocus.current=document.activeElement===e.currentTarget;
+            resetUndo(n=>n+1);
+          }
+          change(value);
+        }}
+        onKeyDown={e=>{
+          if(e.nativeEvent.isComposing)return;
+          if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&(e.code==="KeyZ"||e.key==="z")&&!e.currentTarget.value.trim())e.preventDefault();
+          if(e.key==="Enter"&&!e.shiftKey&&matchMedia("(pointer:fine)").matches){e.preventDefault();submit();}
+        }}/>
       {(editing||draft.trim()||uploads.length>0)&&<button aria-label={editing?"Сохранить":"Отправить"} disabled={saving||uploads.some(u=>u.state!=="Готово")||[...draft].length>8000||(!draft.trim()&&!uploads.length&&!editing?.files.length&&!editing?.card)}>↑</button>}
     </form>}
     {panel&&<AppDialog title={panel==="search"?"Поиск":"Закреплённые сообщения"} onClose={closePanel}>
