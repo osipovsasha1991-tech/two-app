@@ -328,15 +328,25 @@ test("message actions respect taps, holds, context menu and archive permissions"
   await expect(dialog.getByText(/Ответить|Изменить|Удалить|Закрепить/)).toHaveCount(0);
 });
 
-test("resizing preserves the first unread marker instead of jumping to the end", async ({ page }) => {
+test("open at latest even with unread messages, preserve a manual scroll to the unread marker", async ({ page }) => {
   await openChat(page, { unread: true });
-  const unread = page.locator("#msg-7");
-  await expect(unread).toBeInViewport();
-  await expect(page.locator(".chat-down")).toBeVisible();
+  await expectLatest(page);
+  await expect(page.locator(".chat-down")).toHaveCount(0);
   await page.locator(".chat-compose textarea").focus();
   await keyboard(page, [690, 540]);
+  await expectLatest(page);
+  const unread = page.locator("#msg-7");
+  const marker = page.locator(".chat-unread");
+  await expect(marker).toHaveText("Новые сообщения");
+  await marker.evaluate(el => el.scrollIntoView({ block: "start" }));
+  await expect(unread).toBeInViewport();
+  await expect(page.locator(".chat-down")).toBeVisible();
+  await keyboard(page, [510, 480]);
+  await expect(marker).toBeInViewport();
   await expect(unread).toBeInViewport();
   await expect(page.locator("#msg-24")).not.toBeInViewport();
+  await page.locator(".chat-down").click();
+  await expectLatest(page);
 });
 
 test("return to latest stays above a multiline draft while reading history", async ({ page }) => {
