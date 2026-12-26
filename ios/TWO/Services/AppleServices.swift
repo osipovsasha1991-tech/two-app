@@ -15,10 +15,11 @@ func safeURL(_ address: String?) -> URL? {
 
 struct MapButton: View {
     let place: String
+    var compact = false
     @State private var searching = false
     @State private var missing = false
     var body: some View {
-        Button("Открыть в Картах", systemImage:"map") {
+        let button = Button {
             searching = true
             Task {
                 defer { searching = false }
@@ -30,8 +31,21 @@ struct MapButton: View {
                     missing = !map.openInMaps(launchOptions: nil)
                 } catch { missing = true }
             }
+        } label: {
+            if compact {
+                Label("Открыть в Картах", systemImage: "map").labelStyle(.iconOnly).imageScale(.large).minimumTapTarget()
+            } else {
+                Label("Открыть в Картах", systemImage: "map")
+            }
         }.disabled(searching)
-        if missing { Text("Не удалось открыть адрес. Проверьте подключение и название места.").font(.caption) }
+        if compact {
+            button.alert("Не удалось открыть адрес", isPresented: $missing) {
+                Button("Закрыть", role: .cancel) {}
+            } message: { Text("Проверьте подключение и название места.") }
+        } else {
+            button
+            if missing { Text("Не удалось открыть адрес. Проверьте подключение и название места.").font(.caption) }
+        }
     }
 }
 

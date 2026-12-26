@@ -191,10 +191,11 @@ struct EmptyPanel: View {
 
 struct PrivacyBadge: View {
     let personal: Bool
+    var compact = false
     var body: some View {
         Label(personal ? "Только мне" : "Для двоих", systemImage: personal ? "lock.fill" : "person.2.fill")
             .font(.caption.weight(.medium)).foregroundStyle(Ink.gold)
-            .padding(.horizontal, 10).padding(.vertical, 6).background(Ink.wash, in: Capsule())
+            .padding(.horizontal, 10).padding(.vertical, compact ? 3 : 6).background(Ink.wash, in: Capsule())
     }
 }
 

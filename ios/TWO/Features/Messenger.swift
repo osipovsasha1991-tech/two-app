@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import QuickLook
 import AudioToolbox
 
@@ -206,6 +207,88 @@ private struct ReactionPicker: View {
     }
 }
 
+// Undo belongs to one draft. Never clear another field's undo stack or
+// change shake-to-edit for the whole application.
+private final class DraftTextView: UITextView {
+    private let draftHistory = UndoManager()
+    override var undoManager: UndoManager? { draftHistory }
+
+    private var emptyDraft: Bool {
+        markedTextRange == nil && (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func discardEmptyHistory() {
+        guard emptyDraft else { return }
+        // TextKit may finish registering a deletion after the delegate returns.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.emptyDraft else { return }
+            self.draftHistory.removeAllActions()
+        }
+    }
+
+    override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        if motion == .motionShake && emptyDraft { return }
+        super.motionEnded(motion, with: event)
+    }
+}
+
+private struct MessageInput: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var writing: Bool
+
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate {
+        var input: MessageInput
+        init(_ input: MessageInput) { self.input = input }
+
+        func textViewDidBeginEditing(_ view: UITextView) { input.writing = true }
+        func textViewDidEndEditing(_ view: UITextView) {
+            if input.writing { input.writing = false }
+        }
+        func textViewDidChange(_ view: UITextView) {
+            input.text = view.text
+            view.invalidateIntrinsicContentSize()
+            (view as? DraftTextView)?.discardEmptyHistory()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> DraftTextView {
+        let view = DraftTextView()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(Ink.text)
+        view.tintColor = UIColor(Ink.leaf)
+        view.backgroundColor = .clear
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        view.contentInsetAdjustmentBehavior = .never
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityLabel = "Сообщение"
+        view.accessibilityIdentifier = "chat.text"
+        return view
+    }
+
+    func updateUIView(_ view: DraftTextView, context: Context) {
+        context.coordinator.input = self
+        if view.text != text {
+            view.text = text
+            view.invalidateIntrinsicContentSize()
+            view.discardEmptyHistory()
+        }
+        if !writing && view.isFirstResponder { view.resignFirstResponder() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DraftTextView, context: Context) -> CGSize? {
+        let line = ceil(uiView.font?.lineHeight ?? 21)
+        let padding = uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: min(line * 5 + padding, max(line + padding, ceil(height))))
+    }
+}
+
 private struct ChatRoom: View {
     let api:ChatAPI
     let id:String
@@ -219,7 +302,7 @@ private struct ChatRoom: View {
     @State private var blocking: Member?
     @State private var history = ChatHistory()
     @State private var cards = [CardRef:LiveCard]()
-    @FocusState private var writing: Bool
+    @State private var writing = false
     @State private var position:String?
     @State private var jump:String?
     @State private var visible = Set<String>()
@@ -668,14 +751,18 @@ private struct ChatRoom: View {
             }
             HStack(alignment:.bottom,spacing:6) {
                 ChatFileButton(draft:draft,issue:$issue) { choosing = true }
-                TextField("Сообщение",text:$model.text,axis:.vertical)
-                    .focused($writing)
-                    .lineLimit(1...5).textFieldStyle(.plain)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                MessageInput(text: $model.text, writing: $writing)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .leading) {
+                        if model.text.isEmpty {
+                            Text("Сообщение").foregroundStyle(Color(uiColor: .placeholderText))
+                                .padding(.horizontal, 12)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .background(Ink.wash, in: RoundedRectangle(cornerRadius: 16))
                     .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Ink.detail.opacity(0.35)).allowsHitTesting(false) }
                     .padding(.vertical, 5)
-                    .accessibilityIdentifier("chat.text")
                 Button { send() } label: {
                     Image(systemName:"arrow.up.circle.fill").font(.title).minimumTapTarget()
                 }.disabled(draft.frozen || !ChatRules.valid(draft.text,files:!draft.files.isEmpty))

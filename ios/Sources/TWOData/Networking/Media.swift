@@ -65,6 +65,38 @@ struct MediaFile: Identifiable {
     }
 }
 
+// Store only positions in the picker and stable upload IDs, never a library
+// of image bytes. Each attempt snapshots the remaining work in picker order.
+struct GalleryUploadQueue {
+    struct Item: Identifiable {
+        let index: Int
+        let id = UUID()
+    }
+
+    static let batchSize = 5
+    private let items: [Item]
+    private var saved = IndexSet()
+    var total: Int { items.count }
+    var completed: Int { saved.count }
+    var remaining: Int { total - completed }
+
+    init(count: Int = 0) {
+        items = (0..<count).map { Item(index: $0) }
+    }
+
+    var batches: [ArraySlice<Item>] {
+        let pending = items.filter { !saved.contains($0.index) }
+        return stride(from: 0, to: pending.count, by: Self.batchSize).map {
+            pending[$0..<min($0 + Self.batchSize, pending.count)]
+        }
+    }
+
+    mutating func confirm(_ item: Item) {
+        guard items.indices.contains(item.index), items[item.index].id == item.id else { return }
+        saved.insert(item.index)
+    }
+}
+
 enum MediaTarget {
     case gallery(Fields), avatar, wish(String)
     var endpoint: Resource {

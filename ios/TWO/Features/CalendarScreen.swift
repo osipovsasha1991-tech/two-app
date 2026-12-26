@@ -137,61 +137,116 @@ struct CalendarScreen: View {
     }
 
     private func eventCard(_ event: Event) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Kicker(event.automatic == true && event.category != "vehicle" ? "Памятная дата" : CalendarCategory.label(event.category))
-                Spacer()
-                PrivacyBadge(personal: event.visibility == "private")
+        let category = event.automatic == true && event.category != "vehicle"
+            ? "Памятная дата" : CalendarCategory.label(event.category)
+        let badge = PrivacyBadge(personal: event.visibility == "private", compact: true)
+        let time = eventTime(event)
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { Kicker(category); badge }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { Kicker(category); badge }
+                }
+                Text(event.title).editorial().fixedSize(horizontal: false, vertical: true)
             }
-            Text(event.title).editorial()
-            #if TWO_LIVE_BETA || TWO_PRODUCTION
-            if event.category == "vehicle" {
-                NavigationLink { VehicleList(selectedID:event.vehicleId) } label: { Label("Автомобиль", systemImage: "car") }
+            .padding(.top, 12).padding(.trailing, event.editable ? 44 : 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                if event.editable { eventMenu(event).padding(.top, 1) }
             }
-            #endif
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    time.fixedSize()
+                    Spacer(minLength: 4)
+                    eventActions(event)
+                }
+                // Long ranges and large Dynamic Type sizes may need more width.
+                VStack(alignment: .leading, spacing: 0) {
+                    time.fixedSize(horizontal: false, vertical: true).padding(.trailing, 9)
+                    eventActions(event).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .frame(minHeight: 44)
+            eventDetails(event)
+        }
+        .padding(.leading, 16).padding(.trailing, 7).padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Ink.surface, in: RoundedRectangle(cornerRadius: Ink.radius, style: .continuous))
+        .tint(Ink.leaf)
+    }
+
+    private func eventTime(_ event: Event) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: event.allDay == true ? "sun.max" : "clock")
+                .foregroundStyle(Ink.detail).accessibilityHidden(true)
+            Text(event.cardTime(showDate: focus != nil)).monospacedDigit()
+                .accessibilityIdentifier("event.time")
+        }.font(.callout.weight(.medium))
+    }
+
+    private func eventMenu(_ event: Event) -> some View {
+        Menu {
+            if event.scope == "couple" {
+                Button("Добавить фото") { addingPhoto = event }
+            }
+            Button("Изменить") { editing = event }.accessibilityIdentifier("event.edit")
+            Button("Удалить", role: .destructive) { clearing = event }.accessibilityIdentifier("event.delete")
+        } label: {
+            Label("Действия", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly).font(.title3).minimumTapTarget()
+        }
+        .foregroundStyle(Ink.text)
+        .accessibilityIdentifier("event.more").disabled(store.offline)
+    }
+
+    private func eventActions(_ event: Event) -> some View {
+        HStack(spacing: 0) {
+            if let place = event.location, !place.isEmpty {
+                MapButton(place: place, compact: true).accessibilityIdentifier("event.map")
+            }
             if event.automatic != true && event.visibility == "partner" {
                 let recurring = event.recurrence.map { $0.frequency != "none" } ?? false
-                ChatShare(CardRef(.event,event.id,anchor:recurring ? event.anchor : nil))
+                ChatShare(CardRef(.event, event.id, anchor: recurring ? event.anchor : nil), compact: true)
             }
+            if event.scope == "couple", event.visibility == "partner", event.appleKind != nil {
+                Button {
+                    Task { await AppleCalendar.shared.single(store, event: event) }
+                } label: {
+                    Label("В календарь Apple", systemImage: "calendar.badge.plus")
+                        .labelStyle(.iconOnly).imageScale(.large).minimumTapTarget()
+                }
+                .accessibilityIdentifier("event.apple")
+                .disabled(store.offline || AppleCalendar.shared.running)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func eventDetails(_ event: Event) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            #if TWO_LIVE_BETA || TWO_PRODUCTION
+            if event.category == "vehicle" {
+                NavigationLink { VehicleList(selectedID: event.vehicleId) } label: {
+                    Label("Автомобиль", systemImage: "car")
+                }
+            }
+            #endif
             if let rule = event.recurrence, rule.frequency != "none" {
-                Text(rule.label).font(.subheadline)
-                Label(event.hasOccurrenceOverride == true ? "Изменённый повтор" : "Повторяется", systemImage: "repeat")
-                    .font(.subheadline).foregroundStyle(Ink.detail)
-            }
-            Text(event.allDay == true ? "Весь день" : Dates.label(event.occurrenceStart, time: true))
-            if event.occurrenceEnd != nil, let end = event.end {
-                Text("До " + Dates.label(event.allDay == true ? Dates.day(end) : Dates.instant(end), time: event.allDay != true)).font(.footnote)
+                Label((event.hasOccurrenceOverride == true ? "Изменённый повтор · " : "") + rule.label,
+                      systemImage: "repeat").foregroundStyle(Ink.detail)
             }
             if event.allDay != true, event.zone != .current {
                 Text("Время на этом устройстве · Пояс события " + event.zone.identifier).font(.footnote)
             }
             if let text = event.description, !text.isEmpty { Text(text).foregroundStyle(.secondary) }
-            if let place = event.location, !place.isEmpty { MapButton(place: place) }
             if let link = safeURL(event.url) { Link("Открыть ссылку", destination: link) }
             if let entry = event.linkedEntryTitle { Label(entry, systemImage: "square.grid.2x2") }
             if let trip = event.tripId { NavigationLink("К поездке", value: Destination.trip(trip)) }
             if let photo = event.linkedPhotoId {
                 Button("Открыть фото") { nav.go(SpaceRoute(tab: .memories, photoID: photo)) }
             }
-            HStack {
-                if event.scope == "couple", event.visibility == "partner", event.appleKind != nil {
-                    Button("В календарь Apple",systemImage:"calendar.badge.plus") {
-                        Task { await AppleCalendar.shared.single(store, event:event) }
-                    }.disabled(store.offline || AppleCalendar.shared.running)
-                }
-                Spacer()
-                if event.editable {
-                    Menu {
-                        if event.scope == "couple" {
-                            Button("Добавить фото") { addingPhoto = event }
-                        }
-                        Button("Изменить") { editing = event }.accessibilityIdentifier("event.edit")
-                        Button("Удалить", role: .destructive) { clearing = event }.accessibilityIdentifier("event.delete")
-                    } label: { Label("Действия", systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(width: 44, height: 44) }
-                    .accessibilityIdentifier("event.more").disabled(store.offline)
-                }
-            }
-        }.card()
+        }
+        .font(.subheadline).padding(.trailing, 9)
     }
 
     @ViewBuilder private func upcoming(_ month: MonthIndex) -> some View {
@@ -321,7 +376,7 @@ struct EventEditor: View {
     @State private var detailsExpanded = false
     @State private var notes = ""
     @State private var start = Date()
-    @State private var end = Date()
+    @State private var endSelection = EventEndSelection()
     @State private var ends = false
     @State private var allDay = false
     @State private var scope = "couple"
@@ -338,6 +393,12 @@ struct EventEditor: View {
     @State private var minutes = ""
     @State private var editScope = "series"
     @State private var prepared = false
+
+    private var editorZone: TimeZone { allDay ? .current : TimeZone(identifier: zone) ?? .current }
+    private var end: Date { endSelection.value(start: start, allDay: allDay, zone: editorZone) }
+    private var endBinding: Binding<Date> {
+        Binding(get: { end }, set: { endSelection.select($0, start: start, allDay: allDay, zone: editorZone) })
+    }
 
     private var reminderLabel: String {
         var values = reminders
@@ -365,8 +426,8 @@ struct EventEditor: View {
                 Toggle("Весь день", isOn: $allDay)
                 DatePicker("Начало", selection: $start, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
                 Toggle("Указать окончание", isOn: $ends)
-                if ends { DatePicker("Конец", selection: $end, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]) }
-            }.environment(\.timeZone, allDay ? .current : TimeZone(identifier: zone) ?? .current)
+                if ends { DatePicker("Конец", selection: endBinding, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]) }
+            }.environment(\.timeZone, editorZone)
             Section {
                 DisclosureGroup(reminderLabel) {
                     ForEach(Set([0,60,1440,4320,10080,43200]).union(reminders).sorted(), id: \.self) { value in
@@ -423,22 +484,32 @@ struct EventEditor: View {
         }
         .onChange(of: editScope) { _, mode in
             guard let event else { return }
-            if mode == "series" { start = event.localDayOrTime(event.startsAt) ?? start; end = event.localDayOrTime(event.endsAt, isEnd: true) ?? end; ends = event.endsAt != nil }
-            else { start = event.start ?? start; end = event.end ?? end; ends = event.occurrenceEnd != nil }
+            if mode == "series" {
+                start = event.localDayOrTime(event.startsAt) ?? start
+                endSelection = EventEndSelection(saved: event.localDayOrTime(event.endsAt, isEnd: true))
+                ends = event.endsAt != nil
+            } else {
+                prepareOccurrence(event)
+            }
         }
+    }
+
+    private func prepareOccurrence(_ event: Event) {
+        start = event.start ?? day
+        ends = event.occurrenceEnd != nil
+        endSelection = EventEndSelection(saved: ends ? event.end : nil)
     }
 
     private func prepare() {
         guard !prepared else { return }
         prepared = true
         start = Dates.calendar().date(bySettingHour: 18, minute: 0, second: 0, of: day) ?? day
-        end = start.addingTimeInterval(3600)
         guard let event else { return }
         name = event.title; notes = event.description ?? ""; category = event.category ?? "date"
         allDay = event.allDay == true; zone = event.zone.identifier
         frequency = event.recurrence?.frequency ?? "none"
         editScope = frequency == "none" ? "series" : "one"
-        start = event.start ?? day; end = event.end ?? start; ends = event.occurrenceEnd != nil
+        prepareOccurrence(event)
         location = event.location ?? ""; url = event.url ?? ""
         scope = event.scope ?? "couple"; shared = event.visibility == "partner"
         interval = event.recurrence?.interval ?? 1

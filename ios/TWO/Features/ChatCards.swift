@@ -2,14 +2,19 @@ import SwiftUI
 
 struct ChatShare: View {
     let ref:CardRef
+    let compact: Bool
     @Environment(Store.self) private var store
     @State private var showing = false
-    init(_ ref:CardRef) { self.ref = ref }
+    init(_ ref:CardRef, compact: Bool = false) { self.ref = ref; self.compact = compact }
     var body: some View {
         if store.chat != nil && ref.valid && store.membership.members.count == 2 {
             Button { showing = true } label: {
-                Label("Поделиться в чате",systemImage:"bubble.left.and.bubble.right")
-                    .font(.subheadline.weight(.medium)).frame(minHeight:44)
+                let label = Label("Поделиться в чате",systemImage:"bubble.left.and.bubble.right")
+                if compact {
+                    label.labelStyle(.iconOnly).imageScale(.large).minimumTapTarget()
+                } else {
+                    label.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
             }.buttonStyle(.plain).foregroundStyle(Ink.gold).accessibilityIdentifier("share."+ref.type)
             .sheet(isPresented:$showing) {
                 if let api = store.chat { CardPicker(api:api,source:ref).presentationDetents([.medium,.large]) }

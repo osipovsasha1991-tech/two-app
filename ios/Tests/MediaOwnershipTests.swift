@@ -6,6 +6,36 @@ import XCTest
 @testable import TWOData
 
 final class MediaOwnershipTests: XCTestCase {
+    func testGallerySelectionBatchesInPickerOrderWithoutCappingSelection() {
+        for count in [0, 1, 5, 6, 12, 150, 501] {
+            let queue = GalleryUploadQueue(count: count)
+            let groups = queue.batches
+            XCTAssertEqual(groups.count, (count + 4) / 5)
+            XCTAssertTrue(groups.allSatisfy { (1...5).contains($0.count) })
+            XCTAssertEqual(groups.flatMap { $0.map(\.index) }, Array(0..<count))
+            XCTAssertEqual(Set(groups.flatMap { $0.map(\.id) }).count, count)
+        }
+    }
+
+    func testGalleryResumeSkipsSuccessesAndKeepsIDsAcrossBatchBoundaries() {
+        var queue = GalleryUploadQueue(count: 12)
+        let items = queue.batches.flatMap { $0 }
+        // One failed item, then an interruption in the second batch.
+        for item in items.prefix(7) where item.index != 1 { queue.confirm(item) }
+        queue.confirm(items[0])
+        XCTAssertEqual(queue.completed, 6)
+        let retry = queue.batches
+        XCTAssertEqual(retry.map { $0.map(\.index) }, [[1,7,8,9,10],[11]])
+        XCTAssertEqual(retry.first?.first?.id, items[1].id)
+        XCTAssertEqual(retry.last?.last?.id, items[11].id)
+        for item in retry.joined() { queue.confirm(item) }
+        XCTAssertTrue(queue.batches.isEmpty)
+        XCTAssertEqual(queue.remaining, 0)
+        var replacement = GalleryUploadQueue(count: 1)
+        replacement.confirm(items[0])
+        XCTAssertEqual(replacement.remaining, 1)
+    }
+
     func testPortraitCacheIsVersionedAndLimitedToCurrentMembers() throws {
         let me=UUID().uuidString, other=UUID().uuidString, version=String(repeating:"a",count:24)
         let scope=Scope(user:me,pair:"space",participants:[me,other])

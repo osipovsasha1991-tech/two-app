@@ -103,6 +103,55 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(timed.anchorDay,"2026-03-10")
     }
 
+    func testEventEndFollowsFutureStartUntilDateChosen() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Moscow"))
+        var selection = EventEndSelection()
+        let original = try XCTUnwrap(Dates.parse("2026-12-26T18:00:00+03:00"))
+        let future = try XCTUnwrap(Dates.parse("2026-12-30T18:00:00+03:00"))
+        XCTAssertEqual(selection.value(start: original, allDay: false, zone: zone), original.addingTimeInterval(3600))
+        XCTAssertEqual(selection.value(start: future, allDay: false, zone: zone), future.addingTimeInterval(3600))
+        selection.select(future.addingTimeInterval(5400), start: future, allDay: false, zone: zone)
+        let moved = try XCTUnwrap(Dates.parse("2027-01-03T11:00:00+03:00"))
+        XCTAssertEqual(selection.value(start: moved, allDay: false, zone: zone), Dates.parse("2027-01-03T19:30:00+03:00"))
+        let manual = try XCTUnwrap(Dates.parse("2027-01-05T19:30:00+03:00"))
+        selection.select(manual, start: moved, allDay: false, zone: zone)
+        XCTAssertEqual(selection.value(start: future, allDay: false, zone: zone), manual)
+        XCTAssertEqual(EventEndSelection(saved: manual).value(start: original, allDay: false, zone: zone), manual)
+    }
+
+    func testSameDayDefaultNearMidnightAndOnShortOrLongDays() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        var selection = EventEndSelection()
+        for day in ["2026-03-08", "2026-11-01", "2026-12-31"] {
+            let start = try XCTUnwrap(Dates.parse(day, zone: zone))
+            let late = try XCTUnwrap(Dates.calendar(zone).date(bySettingHour: 23, minute: 40, second: 0, of: start))
+            let end = selection.value(start: late, allDay: false, zone: zone)
+            XCTAssertEqual(Dates.day(end, zone: zone), day)
+            XCTAssertEqual(end.timeIntervalSince(late), 19 * 60)
+            XCTAssertEqual(selection.value(start: start, allDay: true, zone: zone), start)
+        }
+        let first = try XCTUnwrap(Dates.parse("2027-01-01", zone: zone))
+        let last = try XCTUnwrap(Dates.parse("2027-01-04", zone: zone))
+        selection.select(last, start: first, allDay: true, zone: zone)
+        XCTAssertEqual(selection.value(start: first.addingTimeInterval(86400), allDay: true, zone: zone), last)
+    }
+
+    func testShortEventTimeKeepsDatesForStandaloneAndMultidayCards() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Moscow"))
+        let items = try decode([Event].self, """
+        [{"id":"a","title":"Блисс","occurrenceStart":"2026-12-26T07:30:00Z","occurrenceEnd":"2026-12-26T07:45:00Z"},
+         {"id":"b","title":"Встреча","occurrenceStart":"2026-12-26T13:00:00Z"},
+         {"id":"c","title":"Выходной","allDay":true,"occurrenceStart":"2026-12-26T00:00:00Z","occurrenceEnd":"2026-12-27T00:00:00Z"},
+         {"id":"d","title":"Поездка","occurrenceStart":"2026-12-31T20:00:00Z","occurrenceEnd":"2026-12-31T22:00:00Z"}]
+        """)
+        XCTAssertEqual(items[0].cardTime(deviceZone: zone), "10:30–10:45")
+        XCTAssertTrue(items[0].cardTime(showDate: true, deviceZone: zone).contains("2026"))
+        XCTAssertEqual(items[1].cardTime(deviceZone: zone), "16:00")
+        XCTAssertEqual(items[2].cardTime(deviceZone: zone), "Весь день")
+        let trip = items[3].cardTime(deviceZone: zone)
+        for value in ["2026", "2027", "23:00", "01:00"] { XCTAssertTrue(trip.contains(value)) }
+    }
+
     func testDatesAndDST() throws {
         let zone = try XCTUnwrap(TimeZone(identifier:"America/New_York"))
         let a = try XCTUnwrap(Dates.parse("2026-03-08",zone:zone))

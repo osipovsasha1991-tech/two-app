@@ -81,6 +81,38 @@ enum Dates {
     }
 }
 
+/// A date picked explicitly (or already saved) is independent of the start.
+/// A time-only edit still follows the start to another calendar day.
+struct EventEndSelection {
+    private var explicitEnd: Date?
+    private var chosenTime: DateComponents?
+
+    init(saved: Date? = nil) { explicitEnd = saved }
+
+    func value(start: Date, allDay: Bool, zone: TimeZone) -> Date {
+        if let explicitEnd { return explicitEnd }
+        if allDay { return start }
+        let calendar = Dates.calendar(zone)
+        if let time = chosenTime,
+           let end = calendar.date(bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: 0, of: start),
+           calendar.isDate(end, inSameDayAs: start) { return end }
+        let suggested = start.addingTimeInterval(3600)
+        guard let day = calendar.dateInterval(of: .day, for: start) else { return start }
+        // The default hour must not move a late event to tomorrow.
+        return max(start, min(suggested, day.end.addingTimeInterval(-60)))
+    }
+
+    mutating func select(_ end: Date, start: Date, allDay: Bool, zone: TimeZone) {
+        guard end != value(start: start, allDay: allDay, zone: zone) else { return }
+        let calendar = Dates.calendar(zone)
+        if explicitEnd != nil || !calendar.isDate(start, inSameDayAs: end) {
+            explicitEnd = end
+        } else if !allDay {
+            chosenTime = calendar.dateComponents([.hour, .minute], from: end)
+        }
+    }
+}
+
 enum CalendarCategory {
     static let choices = [
         ("relationship", "Отношения"), ("date", "Свидание"), ("birthday", "День рождения"),
@@ -96,6 +128,30 @@ enum CalendarCategory {
 }
 
 extension Event {
+    func cardTime(showDate: Bool = false, deviceZone: TimeZone = .current) -> String {
+        guard let first = start else { return "" }
+        let dayOnly = allDay == true
+        let calendar = Dates.calendar(dayOnly ? .current : deviceZone)
+        let last = occurrenceEnd == nil ? nil : end
+        let spansDays = last.map { !calendar.isDate(first, inSameDayAs: $0) } ?? false
+        let formatter = DateFormatter()
+        formatter.locale = calendar.locale
+        formatter.timeZone = calendar.timeZone
+        func format(_ date: Date, _ pattern: String) -> String {
+            formatter.dateFormat = pattern
+            return formatter.string(from: date)
+        }
+        if spansDays, let last {
+            let acrossYears = calendar.component(.year, from: first) != calendar.component(.year, from: last)
+            let date = acrossYears || showDate ? "d MMM yyyy" : "d MMM"
+            if dayOnly { return format(first, date) + " – " + format(last, date) + " · Весь день" }
+            return format(first, date + ", HH:mm") + " – " + format(last, date + ", HH:mm")
+        }
+        let prefix = showDate ? format(first, "d MMM yyyy") + " · " : ""
+        if dayOnly { return prefix + "Весь день" }
+        return prefix + format(first, "HH:mm") + (last.map { "–" + format($0, "HH:mm") } ?? "")
+    }
+
     func deletionQuery(scope: String) throws -> [String: String] {
         guard editable else { throw Failure.blocked }
         if scope == "series" { return ["scope": scope] }
