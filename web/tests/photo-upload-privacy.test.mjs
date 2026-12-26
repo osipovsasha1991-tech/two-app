@@ -6,6 +6,14 @@ import { deleteOrEnqueuePhotoObjects, resolveUploadVisibility } from "../src/lib
 const route = await readFile(new URL("../src/app/api/couples/photos/route.ts", import.meta.url), "utf8");
 const ui = await readFile(new URL("../src/app/space/couple-photos.tsx", import.meta.url), "utf8");
 
+test("gallery uploads reserve separate completion and cancellation capacity and allow safe replay",()=>{
+  const post=route.slice(route.indexOf("export async function POST"),route.indexOf("export async function PATCH"));
+  assert.doesNotMatch(post,/couple-photos:write:/u);
+  assert.match(post,/input.action === "complete" \|\| input.action === "cancel"/u);
+  assert.ok(post.includes("couple-photos:${phase}:user:${user.id}"));
+  assert.equal(post.match(/FROM couple_photos WHERE id=\$1 AND couple_id=\$2 AND created_by=\$3/gu)?.length,2);
+});
+
 test("new uploads default to shared access but still require explicit partner confirmation", () => {
   assert.deepEqual(resolveUploadVisibility({ confirmShare: false }), { visibility: null, error: "confirmation_required" });
   assert.deepEqual(resolveUploadVisibility({ confirmShare: true }), { visibility: "shared", error: null });

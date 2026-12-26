@@ -1,5 +1,6 @@
 
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
@@ -71,8 +72,10 @@ export async function GET() {
       // The avatar_key column is additive; names and couple membership remain available before its migration.
     }
     const members = membersResult.rows.map((member) => {
+      const avatar = avatarKeys.get(member.user_id);
       return {
         ...member,
+        avatarVersion: avatar ? createHash("sha256").update(avatar).digest("hex").slice(0,24) : null,
         avatar_url: avatarKeys.has(member.user_id) ? `/api/profile/avatar?userId=${encodeURIComponent(member.user_id)}` : member.avatar_url,
       };
     });

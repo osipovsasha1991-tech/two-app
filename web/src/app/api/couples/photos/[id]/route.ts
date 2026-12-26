@@ -11,7 +11,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   try {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    if (!(await consumeRateLimit(`couple-photo-view:user:${user.id}`, 300, 3600))) return jsonTooManyRequests();
+    // Both thumbnails and full images use authenticated redirects. Keep this
+    // separate from the write budget when warming a device's local library.
+    if (!(await consumeRateLimit(`couple-photo-view:user:${user.id}`, 1800, 3600))) return jsonTooManyRequests();
     const { id } = await context.params;
     if (!isUuid(id)) return NextResponse.json({ error: "Фотография не найдена." }, { status: 404, headers: { "Cache-Control": "no-store" } });
     const urlParams = new URL(request.url).searchParams;

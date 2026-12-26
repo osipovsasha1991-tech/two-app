@@ -32,6 +32,34 @@ export function exportTimes(event) {
     end:new Date(Date.parse(range.endDate+"T00:00:00Z")+86400000).toISOString()};
 }
 
+// EventKit IDs can differ on two local devices. A match is only a fallback
+// for an unambiguous shared event in the same pair, never for a busy block.
+export function matchCalendarImports(rows, existing) {
+  const normalize = value => (value ?? "").normalize("NFC").trim().replace(/\s+/gu," ").toLowerCase();
+  function key(row) {
+    const start = new Date(row.starts).toISOString();
+    const end = row.ends ? new Date(row.ends).toISOString() : null;
+    const times = exportTimes({occurrenceStart:start,occurrenceEnd:end,allDay:row.day});
+    return JSON.stringify([normalize(row.title),row.day,times.start,times.end]);
+  }
+  const byID = new Set(existing.map(row=>row.id));
+  const candidates = new Map();
+  for (const row of existing) {
+    if (!row.matchable) continue;
+    const signature = key(row);
+    candidates.set(signature,candidates.has(signature) ? null : row);
+  }
+  const used = new Set(rows.filter(row=>byID.has(row.id)).map(row=>row.id));
+  return rows.map(row=>{
+    if (byID.has(row.id)) return row;
+    const other = candidates.get(key(row));
+    if (!other || used.has(other.id) ||
+        (normalize(row.place) && normalize(other.place) && normalize(row.place)!==normalize(other.place))) return row;
+    used.add(other.id);
+    return {...row,id:other.id};
+  });
+}
+
 function escapeText(value) {
   return String(value).replaceAll("\\","\\\\").replace(/\r\n?|\n/gu,"\\n").replace(/[,;]/gu,"\\$&");
 }

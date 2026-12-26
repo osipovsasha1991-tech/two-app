@@ -83,7 +83,6 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     followedTop.current=el.scrollTop;
   },[]);
   const anchor=useRef(0);
-  const startUnread=useRef(false);
   const [initialRead,setInitialRead]=useState("0");
   const delivered=useRef(BigInt(0));
   const seen=useRef(BigInt(0));
@@ -191,7 +190,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         }
         return 5000;
       }
-      const result=await get<Batch>(cursor?"sync?conversation="+id+"&cursor="+cursor+"&revision="+revision:route+"/messages?fromUnread=1");
+      const result=await get<Batch>(cursor?"sync?conversation="+id+"&cursor="+cursor+"&revision="+revision:route+"/messages");
       if(cancelled || signal.aborted) return 5000;
       const initial=!cursor;
       if(initial){
@@ -199,7 +198,6 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         bottom.current=true;anchor.current=0;activity.current=Date.now();setAway(false);
         setInitialRead(result.seen);seen.current=BigInt(result.seen);delivered.current=BigInt(0);
         setMore(result.more);
-        startUnread.current=!result.archived && result.unread>0;
       }
       cursor=result.cursor;
       revision=result.revision;
@@ -288,7 +286,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     // The keyboard and multiline drafts change the viewport. Media and smart
     // cards can change scrollHeight without resizing the history itself.
     const observer=new ResizeObserver(()=>{
-      if(bottom.current && !anchor.current && !startUnread.current)followEnd(el);
+      if(bottom.current && !anchor.current)followEnd(el);
     });
     observer.observe(el);
     el.querySelectorAll(".chat-files, .two-card").forEach(node=>observer.observe(node));
@@ -298,15 +296,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   useLayoutEffect(()=>{
     const el=scroller.current;
     if(!el)return;
-    if(startUnread.current){
-      startUnread.current=false;
-      const first=Array.from(el.querySelectorAll<HTMLElement>("[data-incoming]")).find(n=>BigInt(n.dataset.incoming!)>seen.current);
-      if(first)el.scrollTop+=first.getBoundingClientRect().top-el.getBoundingClientRect().top-42;
-      bottom.current=atChatEnd(el);
-      followedTop.current=el.scrollTop;
-      if(!bottom.current)queueMicrotask(()=>setAway(true));
-    }
-    else if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;}
+    if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;}
     else if(bottom.current) followEnd(el);
   },[rows,pending.length,id,followEnd]);
 
@@ -508,7 +498,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
         onClick={()=>{
           const el=scroller.current;
           if(!el)return;
-          anchor.current=0;startUnread.current=false;bottom.current=true;followEnd(el);setAway(false);
+          anchor.current=0;bottom.current=true;followEnd(el);setAway(false);
           if(BigInt(chat.cursor)<BigInt(chat.last))transport.current?.wake();
           requestAnimationFrame(()=>{if(scroller.current===el && bottom.current)followEnd(el);});
         }}>

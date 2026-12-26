@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { calendarTransaction, currentPair, uuid } from "@/lib/calendar-transaction";
-import { incoming, selectedGroups } from "@/lib/apple-calendar.mjs";
+import { incoming, matchCalendarImports, selectedGroups } from "@/lib/apple-calendar.mjs";
 import { digest, makeFeed } from "@/lib/calendar-feed";
 import { isSharedCategory } from "@/lib/calendar-reminder";
 import { getCurrentUser } from "@/lib/session";
@@ -41,12 +41,27 @@ export async function POST(request:Request) {
         if (shared && !pair) return bad("Сначала создайте пару.",403);
         if (!Array.isArray(body.items) || !body.items.length || body.items.length>200) return bad("Выберите от 1 до 200 событий.");
         const scope=shared ? "pair:"+pair!.pair : "user:"+user.id;
-        const rows=[];
+        const incomingRows=[];
         for (const item of body.items) {
           const event=incoming(item,body.mode);
           if (!event) return bad();
-          rows.push({id:sourceId(scope,item.uid),title:event.title,starts:event.startsAt,ends:event.endsAt,
+          incomingRows.push({id:sourceId(scope,item.uid),title:event.title,starts:event.startsAt,ends:event.endsAt,
             day:event.allDay,place:event.location,zone:event.timeZone});
+        }
+        let rows=incomingRows;
+        if (body.mode==="couple") {
+          // currentPair(..., true) serializes simultaneous imports by both phones.
+          // Do not link an editable Apple original to generated or protected records.
+          const candidates=await client.query(`SELECT id,title,starts_at AS starts,ends_at AS ends,
+              all_day AS day,location AS place,category,
+              (trip_id IS NULL AND recurrence->>'frequency'='none' AND NOT (recurrence ? 'financeId')
+                AND NOT EXISTS (SELECT 1 FROM couple_photo_calendar_links WHERE calendar_event_id=e.id)
+                AND NOT EXISTS (SELECT 1 FROM couple_entries WHERE calendar_event_id=e.id)) AS matchable
+            FROM calendar_events e WHERE couple_id=$1 AND owner_user_id IS NULL AND visibility='partner'
+            AND (id=ANY($2::uuid[]) OR starts_at=ANY($3::timestamptz[])) FOR UPDATE`,
+            [pair!.pair,rows.map(r=>r.id),rows.map(r=>r.starts)]);
+          rows=matchCalendarImports(rows,candidates.rows.map(row=>({...row,matchable:row.matchable &&
+            isSharedCategory(row.category) && row.title.trim().toLowerCase()!=="занято"})));
         }
         const inserted=await client.query(`INSERT INTO calendar_events
           (id,owner_user_id,couple_id,title,starts_at,ends_at,all_day,location,time_zone,visibility,created_by)

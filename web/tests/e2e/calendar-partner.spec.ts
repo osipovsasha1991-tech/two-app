@@ -45,6 +45,30 @@ const send=(ctx:BrowserContext,eventId:string,occurrenceId=dinner.startsAt,statu
   api(ctx,"POST",remind,{eventId,occurrenceId,requestId:randomUUID()},status);
 const click=async(ctx:BrowserContext,tag:string)=>(await api(ctx,"GET","/api/notifications?reminder="+tag)).data.target;
 
+test("two local iPhone calendars import matching shared dates once",async({page,browser})=>{
+  const a=page.context();
+  const b=await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true,serviceWorkers:"block"});
+  try {
+    await registerAndVerify(a,"Саша");
+    await registerAndVerify(b,"Настя");
+    await pair(a,b);
+    const data=await Promise.all([a,b].map(async ctx=>(await api(ctx,"GET",events+"?from=2026-12-01&to=2027-01-02&apple=shared")).data));
+    const add=async(ctx:BrowserContext,index:number,mode="couple",title="Ужин вдвоём")=>{
+      const {userId,pairId,participants}=data[index];
+      const items=[{uid:randomUUID(),title,start:dinner.startsAt,end:dinner.endsAt,allDay:false,timeZone:"Europe/Moscow"},
+        {uid:randomUUID(),title:"Выходной",allDay:true,start:"2026-12-28T00:00:00.000Z",end:"2026-12-29T00:00:00.000Z",timeZone:"UTC"}];
+      return (await api(ctx,"POST","/api/calendar/sync",{action:"import",userId,pairId,participants,mode,items})).data;
+    };
+    const [first,second]=await Promise.all([add(a,0),add(b,1,"couple","УЖИН   вдвоём")]);
+    expect(Number(first.added)+Number(second.added)).toBe(2);
+    expect(first.links).toEqual(second.links);
+    expect((await add(b,1,"private")).added).toBe(2);
+    expect((await add(a,0,"couple","Другое событие")).added).toBe(1);
+    const snapshot=(await api(b,"GET",events+"?from=2026-12-01&to=2027-01-02&apple=shared")).data.items as Row[];
+    expect(snapshot.filter(row=>row.title==="Выходной").map(row=>row.end)).toEqual(["2026-12-29T00:00:00.000Z"]);
+  } finally { await b.close(); }
+});
+
 test("calendar partner: legacy child, two mothers, privacy, real push sink and calendar deep link",async({page,browser},info)=>{
   test.setTimeout(110000);
   const a=page.context();

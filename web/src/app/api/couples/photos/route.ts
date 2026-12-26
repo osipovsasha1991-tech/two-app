@@ -162,12 +162,16 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: "Сначала войдите в аккаунт." }, { status: 401, headers: noStore });
     const coupleId = await getMembership(user.id);
     if (!coupleId) return NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403, headers: noStore });
-    if (!(await consumeRateLimit(`couple-photos:write:user:${user.id}`, 20, 3600))) return jsonTooManyRequests();
     if (!objectStorage.isConfigured()) return NextResponse.json({ error: "Хранилище фотографий ещё не настроено владельцем приложения." }, { status: 503, headers: noStore });
     const body = await readBoundedJson(request, 16 * 1024);
     if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Проверьте параметры фотографии." }, { status: 400, headers: noStore });
     const input = body as Record<string, unknown>;
 
+    // One photo requires two calls. Reserve independent capacity for finishing
+    // or cancelling issued tickets, including retries after a lost response.
+    const phase = input.action === "complete" || input.action === "cancel" ? input.action : "upload";
+    if (!await consumeRateLimit(`couple-photos:${phase}:user:${user.id}`, phase === "upload" ? 150 : 300, 3600))
+      return jsonTooManyRequests();
     if (input.action === "upload") {
       failureStage = "create_upload";
       if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются JPEG, PNG, WebP, HEIC и HEIF." }, { status: 400, headers: noStore });
@@ -323,7 +327,13 @@ export async function POST(request: Request) {
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
         const upload = await client.query(`SELECT pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at
           FROM couple_photo_uploads WHERE id=$1 AND user_id=$2 AND couple_id=$3 FOR UPDATE`, [input.id,user.id,coupleId]);
-        if (!upload.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Загрузка не найдена или уже завершена." }, { status: 404, headers: noStore }); }
+        if (!upload.rowCount) {
+          const completed = await client.query("SELECT 1 FROM couple_photos WHERE id=$1 AND couple_id=$2 AND created_by=$3",
+            [input.id,coupleId,user.id]);
+          await client.query("ROLLBACK");
+          return completed.rowCount ? NextResponse.json({success:true,id:input.id},{headers:noStore})
+            : NextResponse.json({ error: "Загрузка не найдена." }, { status: 404, headers: noStore });
+        }
         const metadata = upload.rows[0];
         pendingKey = metadata.pending_key;
         if (new Date(metadata.expires_at).getTime() <= Date.now()) {

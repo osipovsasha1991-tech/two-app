@@ -85,6 +85,8 @@ async function uploadPhoto(context: BrowserContext, options: {
   expect([200, 201, 204]).toContain(stored.status);
 
   await api(context, "POST", "/api/couples/photos", { action: "complete", id: upload.id, caption: options.name }, 201);
+  const repeated = await api(context, "POST", "/api/couples/photos", { action: "complete", id: upload.id, caption: options.name });
+  expect(repeated.data.id).toBe(upload.id);
   return upload.id;
 }
 

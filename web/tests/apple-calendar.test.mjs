@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendarFile, exportKind, exportTimes, incoming, selectedGroups, defaults } from "../src/lib/apple-calendar.mjs";
+import { calendarFile, exportKind, exportTimes, incoming, matchCalendarImports, selectedGroups, defaults } from "../src/lib/apple-calendar.mjs";
 import { readCalendar } from "../src/lib/ical-import.mjs";
 import ICAL from "ical.js";
 
@@ -18,6 +18,19 @@ test("Apple projection denies personal, hidden, unknown automatic and unselected
   assert.equal(selectedGroups(["__proto__"]),null);
 });
 const date="2027-03-15T00:00:00.000Z";
+test("second iPhone reuses an existing shared date without overwriting separate events",()=>{
+  const original={id:"one",matchable:true,title:"  Встреча  дома ",day:false,starts:date,ends:null,place:"Москва"};
+  const phone={...original,id:"two",title:"встреча дома",ends:"2027-03-15T01:00:00.000Z"};
+  const match=(row,options=[original])=>matchCalendarImports([row],options)[0].id;
+  assert.equal(match(phone),"one");
+  assert.equal(match({...phone,day:true,ends:"2027-03-15T23:59:59.999Z"},[{...original,day:true}]),"one");
+  for(const change of [{day:true},{starts:"2027-03-16T00:00:00Z"},{ends:"2027-03-15T02:00:00Z"},
+    {place:"Казань"},{title:"Встреча в офисе"}]) assert.equal(match({...phone,...change}),"two");
+  assert.equal(match(phone,[{...original,matchable:false}]),"two");
+  assert.equal(match(phone,[original,{...original,id:"ambiguous"}]),"two");
+  assert.equal(match(phone,[original,{...phone,title:"changed"}]),"two");
+  assert.deepEqual(matchCalendarImports([phone,original],[original]).map(row=>row.id),["two","one"]);
+});
 const item={key:"abc",title:"Встреча; с Анной, "+ "я".repeat(75)+"\r\nBEGIN:VEVENT",allDay:true,start:date,end:"2027-03-16T00:00:00.000Z"};
 test("UTF-8 line folding, escaping, stable UID, no return loops",()=>{
   const file=calendarFile([item]);

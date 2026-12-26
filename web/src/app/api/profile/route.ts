@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
@@ -18,6 +19,7 @@ export async function GET() {
         id: user.id,
         displayName: profile?.display_name ?? user.display_name ?? "",
         avatarUrl: profile?.avatar_key ? "/api/profile/avatar" : null,
+        avatarVersion: profile?.avatar_key ? createHash("sha256").update(profile.avatar_key).digest("hex").slice(0,24) : null,
         birthday: profile?.birthday ? new Date(profile.birthday).toISOString().slice(0, 10) : "",
         birthdayVisibility: profile?.birthday_visibility ?? "partner",
         gender: profile?.gender ?? "",
