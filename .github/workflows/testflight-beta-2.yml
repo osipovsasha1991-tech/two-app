@@ -64,6 +64,20 @@ jobs:
           cd ios/OwnerTools
           python3 -IB test_signed.py
           python3 -IB test_owner_release.py
+      - name: Recheck that the disconnected runner did not deliver build 18
+        timeout-minutes: 2
+        env:
+          IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
+          IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
+          IOS_ASC_KEY_BASE64: ${{ secrets.IOS_ASC_KEY_BASE64 }}
+        run: |
+          node --input-type=module <<'JS'
+          import { inspect } from "./checked-tools/ios/BetaTools/build-status.mjs";
+          // Apple upload history was checked separately. PENDING means no build row.
+          const state = await inspect();
+          console.log("App Store Connect before recovery:", state);
+          if (state !== "PENDING") process.exit(1);
+          JS
       - name: Sign, audit and upload TWO 1.0.0 (18) to TestFlight
         env:
           TWO_TEAM_ID: ${{ vars.TWO_TEAM_ID }}
