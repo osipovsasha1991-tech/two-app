@@ -21,11 +21,16 @@ function creationId(userId: string, requestId: string) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const user = await getCurrentUser();
     if (!user) return unauthenticated();
     return await calendarTransaction(async client => {
+      if (new URL(request.url).searchParams.get("count") === "1") {
+        // Same user and couple policies as the list, without loading vehicle or file details.
+        const result = await client.query<{ count: number }>("SELECT count(*)::int AS count FROM vehicles");
+        return reply({ count: result.rows[0].count });
+      }
       const result = await client.query<Vehicle>(`SELECT ${vehicleFields}, coalesce((SELECT json_agg(json_build_object(
         'id',f.id,'name',f.file_name,'kind',f.kind) ORDER BY f.created_at)
         FROM vehicle_files f WHERE f.vehicle_id=vehicles.id),'[]') AS files

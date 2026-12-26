@@ -19,6 +19,11 @@ const kinds = ["osago", "kasko", "service"] as const;
 const rubles = (value: number) => formatCurrencyAmount(value, "RUB");
 const dates = new Intl.DateTimeFormat("ru-RU", { timeZone: "UTC" });
 const relative = new Intl.RelativeTimeFormat("ru-RU", { numeric: "auto" });
+const plurals = new Intl.PluralRules("ru-RU");
+function vehicleCountLabel(count: number) {
+  const form = plurals.select(count);
+  return `${count} ${form === "one" ? "машина" : form === "few" ? "машины" : "машин"}`;
+}
 type Kind = typeof kinds[number];
 type Action = { mode: "add" } | { mode: "edit" | "delete"; vehicle: Vehicle };
 type Props = { hasCouple: boolean; initialOpen?: boolean; focusId?: string | null };
@@ -243,7 +248,9 @@ function VehicleDialog({ action, hasCouple, onClose, onSaved }: {
   </AppDialog>;
 }
 
-function VehicleList({ hasCouple, focusId, openAdd }: Props & { openAdd: boolean }) {
+function VehicleList({ hasCouple, focusId, openAdd, onCount }: Props & {
+  openAdd: boolean; onCount: (count: number | null) => void;
+}) {
   const [savedReminder, setSavedReminder] = useState(false);
   const [items, setItems] = useState<Vehicle[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -260,13 +267,16 @@ function VehicleList({ hasCouple, focusId, openAdd }: Props & { openAdd: boolean
         const response = await fetch(endpoint, { cache: "no-store" });
         if (!response.ok) throw Error();
         const { vehicles } = await response.json();
+        if (!Array.isArray(vehicles)) throw Error();
         if (sequence === version) {
           setItems(vehicles);
+          onCount(vehicles.length);
           setFailed(false);
         }
       } catch {
         if (sequence === version) {
           setItems(null);
+          onCount(null);
           setFailed(true);
         }
       }
@@ -277,7 +287,7 @@ function VehicleList({ hasCouple, focusId, openAdd }: Props & { openAdd: boolean
       sequence++;
       document.removeEventListener("visibilitychange", reload);
     };
-  }, [action, retry]);
+  }, [action, retry, onCount]);
 
   // Keep the car opened from a calendar deadline first even in a long list.
   const selected = items?.find(vehicle => vehicle.id === focusId);
@@ -309,21 +319,53 @@ function VehicleList({ hasCouple, focusId, openAdd }: Props & { openAdd: boolean
 export default function VehiclesPanel({ hasCouple, initialOpen = false, focusId }: Props) {
   const [open, setOpen] = useState(initialOpen);
   const [openAdd, setOpenAdd] = useState(false);
+  const [count, setCount] = useState<number | null>(null);
   const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // The expanded list supplies its own total after loading or editing.
+    if (open) return;
+    let request: AbortController | undefined;
+    async function refreshCount() {
+      request?.abort();
+      if (document.hidden) return;
+      request = new AbortController();
+      const { signal } = request;
+      try {
+        const response = await fetch(endpoint + "?count=1", { cache: "no-store", signal });
+        if (!response.ok) throw Error();
+        const { count } = await response.json();
+        if (!signal.aborted) setCount(Number.isSafeInteger(count) && count >= 0 ? count : null);
+      } catch {
+        if (!signal.aborted) setCount(null);
+      }
+    }
+    void refreshCount();
+    document.addEventListener("visibilitychange", refreshCount);
+    return () => {
+      request?.abort();
+      document.removeEventListener("visibilitychange", refreshCount);
+    };
+  }, [open]);
   useEffect(() => {
     if (initialOpen) panel.current?.scrollIntoView({ block: "start" });
   }, [initialOpen]);
   return <section ref={panel} id="vehicles" className={styles.panel} aria-label="Автомобиль">
     <div className={styles.banner}>
       <h3><button type="button" aria-expanded={open} aria-label="Автомобили" aria-controls="vehicle-list"
-        onClick={() => { setOpenAdd(false); setOpen(!open); }}>Автомобили
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d={open ? "M6 15l6-6 6 6" : "M9 5l7 7-7 7"}/>
-        </svg>
+        aria-describedby="vehicle-count" onClick={() => { setOpenAdd(false); setOpen(!open); }}>
+        <span>Автомобили</span>
+        <span className={styles.count} id="vehicle-count">
+          {count !== null ? vehicleCountLabel(count) : open ? "Свернуть список" : "Открыть список"}
+        </span>
+        <span className={styles.arrow} aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d={open ? "M6 15l6-6 6 6" : "M9 5l7 7-7 7"}/>
+          </svg>
+        </span>
       </button></h3>
       {!open && <button type="button" className={styles.quickAdd} aria-label="Добавить автомобиль"
         onClick={() => { setOpenAdd(true); setOpen(true); }}>+ Добавить</button>}
     </div>
-    <div hidden={!open} id="vehicle-list">{open && <VehicleList hasCouple={hasCouple} focusId={focusId} openAdd={openAdd}/>}</div>
+    <div hidden={!open} id="vehicle-list">{open && <VehicleList hasCouple={hasCouple} focusId={focusId} openAdd={openAdd} onCount={setCount}/>}</div>
   </section>;
 }

@@ -636,6 +636,8 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         { date: "2027-12-01", cost: 0 }])).rows[0].id;
       const fileId = randomUUID();
       const fileCount = () => affected("SELECT FROM vehicle_files WHERE id=$1",[fileId]);
+      const visibleVehicles = async () => (await garage.query("SELECT count(*)::int AS count FROM vehicles")).rows[0].count;
+      assert.equal(await visibleVehicles(), 1);
       await denied("UPDATE vehicles SET osago_days=31 WHERE id=$1",[car],"23514");
       await garage.query("UPDATE vehicles SET service_days=0,osago_days=30,nickname='Бусинка' WHERE id=$1",[car]);
       await garage.query("INSERT INTO vehicle_files(id,vehicle_id,kind,file_name,byte_size) VALUES($1,$2,'osago','test.pdf',42)",[fileId,car]);
@@ -646,6 +648,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await denied("UPDATE vehicles SET service=$2 WHERE id=$1", [car, { date:"2027-02-29" }], "23514");
       await denied("UPDATE vehicles SET service=$2 WHERE id=$1", [car, { date:"2028-02-29", cost:-1 }], "23514");
       await setContext(garage, partnerId, firstCoupleId);
+      assert.equal(await visibleVehicles(), 0, "private vehicle stays out of the partner's count");
       assert.equal(await fileCount(),0);
       assert.equal(await affected("DELETE FROM vehicle_files WHERE id=$1",[fileId]),0);
       assert.equal(await affected("DELETE FROM vehicles WHERE id=$1", [car]), 0);
@@ -654,8 +657,10 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       await setContext(garage, ownerId, firstCoupleId);
       assert.equal(await affected("UPDATE vehicles SET couple_id=$2 WHERE id=$1", [car, firstCoupleId]), 1);
       await setContext(garage, fixtureUsers[3], firstCoupleId); // stale or mismatched couple context
+      assert.equal(await visibleVehicles(), 0);
       assert.equal(await affected("SELECT FROM vehicles WHERE id=$1", [car]), 0);
       await setContext(garage, partnerId, firstCoupleId);
+      assert.equal(await visibleVehicles(), 1, "shared vehicle is counted once even with files");
       assert.equal(await fileCount(),1);
       await denied("UPDATE vehicles SET owner_user_id=$2 WHERE id=$1", [car, partnerId]);
       await denied("UPDATE vehicles SET couple_id=NULL WHERE id=$1", [car]);

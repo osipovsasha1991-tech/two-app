@@ -30,6 +30,7 @@ async function vehicleFixture(page: Page) {
         return json({ events: expandCalendarEvents(buildVehicleEvents(rows, from, to), from, to) });
       }
       case "/api/vehicles": {
+        if (request.method() === "GET" && searchParams.get("count") === "1") return json({ count: vehicles.length });
         if (request.method() === "GET") return json({ vehicles });
         const body = request.postDataJSON();
         const creating = request.method() === "POST";
@@ -48,6 +49,46 @@ async function vehicleFixture(page: Page) {
   return () => vehicles;
 }
 
+test("the entire garage card opens saved vehicles and the add button stays independent", async ({ page }) => {
+  const vehicles = await vehicleFixture(page);
+  const car = { make: "Honda", model: "Civic", isOwner: true, revision: 1, scope: "personal" as const,
+    osago: null, kasko: null, service: null };
+  vehicles().push({ ...car, id: "c180aa66-2480-482c-af79-b05ac1ff1912" },
+    { ...car, id: "6870cfa8-10b4-4d33-b4f3-aadd44957838", scope: "couple", isOwner: false, model: "Fit" });
+  let listRequests = 0;
+  page.on("request", r => { if (r.url().endsWith("/api/vehicles")) listRequests++; });
+  await page.goto("/space?tab=collection");
+  const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
+  const card = panel.getByRole("button", { name: "Автомобили", exact: true });
+  await expect(card).toHaveAccessibleDescription("2 машины");
+  await expect(card.getByText("2 машины")).toBeVisible();
+  await expect(card.locator("svg")).toBeVisible();
+  expect(listRequests).toBe(0);
+  const bounds = await card.boundingBox();
+  expect(bounds!.width).toBeGreaterThan(220);
+  // Tap the road image, away from the title, arrow and quick action.
+  await card.click({ position: { x: bounds!.width - 26, y: bounds!.height - 20 } });
+  await expect(panel.getByRole("article")).toHaveCount(2);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(card).toHaveAttribute("aria-expanded", "true");
+  await card.locator("svg").click();
+  await expect(card).toHaveAttribute("aria-expanded", "false");
+  await panel.getByRole("button", { name: "Добавить автомобиль" }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Toyota", exact: true })).toBeVisible();
+});
+
+test("missing vehicle count still allows opening the list without showing a false zero", async ({ page }) => {
+  await vehicleFixture(page);
+  await page.route("**/api/vehicles?count=1", route => route.fulfill({ status: 503, json: {} }));
+  const failed = page.waitForResponse(r => r.url().endsWith("/api/vehicles?count=1") && r.status() === 503);
+  await page.goto("/space?tab=collection");
+  await failed;
+  const card = page.getByRole("button", { name: "Автомобили", exact: true });
+  await expect(card).toHaveAccessibleDescription("Открыть список");
+  await card.press("Enter");
+  await expect(card).toHaveAccessibleDescription("0 машин");
+});
+
 test("the app link opens the vehicle list without a selected car", async ({ page }) => {
   await vehicleFixture(page);
   await page.goto("/space?tab=profile&vehicles=1");
@@ -64,6 +105,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
   await expect(panel).toHaveCount(0);
   await page.getByRole("navigation", {name:"Основная навигация"}).getByRole("button",{name:/Дела/}).click();
+  await expect(panel.getByText("0 машин", { exact: true })).toBeVisible();
   await panel.getByRole("button", { name: "Добавить автомобиль" }).click();
   const dialog = page.getByRole("dialog");
   const submit = (name = "Сохранить") => closeDialogAndWaitForHistory(page,
@@ -95,6 +137,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
     service: { date: "2027-01-04", cost: 12000 },
   }]);
   const car = panel.getByRole("article");
+  await expect(panel.getByText("1 машина", { exact: true })).toBeVisible();
   await expect(car.locator("img")).toHaveCount(0);
   await expect(car.getByText("Только мне", {exact:true})).toBeVisible();
   await expect(car.locator("details")).not.toHaveAttribute("open","");
@@ -137,6 +180,7 @@ test("vehicle deadlines open from upcoming events without arrows and follow edit
   expect(vehicles()).toHaveLength(1);
   await submit("Удалить");
   await expect(car).toHaveCount(0);
+  await expect(panel.getByText("0 машин", { exact: true })).toBeVisible();
   await calendar.click();
   await expect(upcoming.getByRole("button")).toHaveCount(0);
   await expect(selected).toHaveCount(0);

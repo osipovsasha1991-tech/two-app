@@ -39,6 +39,7 @@ test("API smoke: auth, couple and photo endpoints enforce origin and session bou
   const auth = await fetch(`${base}/api/auth/me`, { cache: "no-store" });
   assert.equal(auth.status, 401);
   assert.equal((await fetch(base + "/api/vehicles", { cache: "no-store" })).status, 401);
+  assert.equal((await fetch(base + "/api/vehicles?count=1", { cache: "no-store" })).status, 401);
   assert.equal((await fetch(base + "/api/vehicles/files")).status, 401);
   assert.equal((await fetch(base + "/api/vehicles/catalog-photo?make=Toyota&model=Camry")).status, 410);
   if (base === LOCAL_INTEGRATION_APP_URL) {
