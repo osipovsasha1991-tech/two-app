@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 const bundle = "ru.only-two.app.staging";
 const version = "1.0.0";
-const build = "18";
+const build = "19";
 const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 async function get(path, filters) {
@@ -46,7 +46,7 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     for(let i=0;i<30;i++){
       const state=await inspect();
-      console.log("App Store Connect iOS 1.0.0 (18) processing:",state);
+      console.log("App Store Connect iOS 1.0.0 (19) processing:",state);
       if(state==="VALID") break;
       if(["FAILED","INVALID","EXPIRED"].includes(state)) { process.exitCode=1; break; }
       if(i<29) await delay(30000);
