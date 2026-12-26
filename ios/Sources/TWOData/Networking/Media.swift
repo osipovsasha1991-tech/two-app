@@ -12,6 +12,30 @@ struct MediaFile: Identifiable {
     let type: String
 
     static let images = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]
+    static func portrait(_ path: String?, user: String, version: String?) -> String? {
+        guard let path, let version, UUID(uuidString:user) != nil,
+              path == "/api/profile/avatar" || path == "/api/profile/avatar?userId="+user,
+              version.range(of:"^[0-9a-f]{24}$",options:.regularExpression) != nil else { return path }
+        return "/api/profile/avatar?userId="+user+"&v="+version
+    }
+
+    static func photoCacheName(_ path:String, scope:Scope) -> String? {
+        if path.hasPrefix("/api/vehicles/files?id="),
+           let id=UUID(uuidString:String(path.dropFirst("/api/vehicles/files?id=".count))) {
+            return id.uuidString+".vehicle"
+        }
+        let prefix="/api/couples/photos/"
+        if path.hasPrefix(prefix), let id=UUID(uuidString:String(path.dropFirst(prefix.count).prefix(36))) {
+            let suffix=path.dropFirst(prefix.count+36)
+            guard suffix.isEmpty || suffix == "?variant=thumbnail" else { return nil }
+            return id.uuidString + (suffix.isEmpty ? ".photo" : ".preview")
+        }
+        guard let parts=URLComponents(string:path),let query=parts.queryItems,query.count==2,
+              let user=query[0].value, let version=query[1].value,
+              user == scope.user || scope.participants?.contains(user) == true,
+              portrait("/api/profile/avatar",user:user,version:version) == path else { return nil }
+        return user+"-"+version+".avatar"
+    }
     var suffix: String { type == "application/pdf" ? "pdf" : String(type.dropFirst(6)) }
 
     func validate(attachment: Bool) throws {
@@ -66,7 +90,8 @@ extension Client {
         return url
     }
 
-    func image(_ file: MediaFile, target: MediaTarget, caption: String = "", takenAt: Date? = nil) async throws {
+    func image(_ file: MediaFile, target: MediaTarget, caption: String = "", takenAt: Date? = nil,
+               uploadID: UUID? = nil) async throws {
         try Task.checkCancellation()
         try file.validate(attachment: false)
         #if TWO_MOCK || SWIFT_PACKAGE
@@ -82,11 +107,18 @@ extension Client {
         start["contentType"] = .s(file.type)
         if case .gallery(let metadata) = target {
             start.merge(metadata) { current, _ in current }
-            start["id"] = .s(UUID().uuidString.lowercased())
+            // An unconfirmed completion may already be committed. A retry of
+            // this same selection must ask for the same ticket.
+            start["id"] = .s((uploadID ?? UUID()).uuidString.lowercased())
         }
         let endpoint = target.endpoint
         guard let sessionBefore = try await session() else { throw Failure.unauthorized }
-        let ticket = try await write(endpoint, body: start, as: UploadTicket.self)
+        let ticket:UploadTicket
+        do {
+            ticket = try await write(endpoint, body: start, as: UploadTicket.self)
+        } catch Failure.invalid {
+            throw Failure.input("Не удалось получить ссылку для отправки фото. Повторите загрузку.")
+        }
         if ticket.alreadyCompleted == true { return }
         common["id"] = .s(ticket.id)
         do {
@@ -114,6 +146,9 @@ extension Client {
                 guard (try? await self.session()) == sessionBefore else { return }
                 _ = try? await self.write(endpoint, body:payload, as:Acknowledged.self)
             }.value
+            if error as? Failure == .invalid {
+                throw Failure.input("Хранилище не подтвердило передачу файла. Повторите загрузку.")
+            }
             throw error
         }
         guard try await session() == sessionBefore else { throw CancellationError() }
@@ -143,10 +178,14 @@ extension Client {
 
     func media(_ path: String) async throws -> MediaFile {
         guard let c = URLComponents(string: path), c.host == nil, c.scheme == nil, c.fragment == nil,
-              Self.isMediaPath(c.path) else { throw Failure.blocked }
+              Self.isMediaPath(c.path) || (c.path == "/api/vehicles/files" && c.queryItems?.count == 1 &&
+                c.queryItems?.first?.name == "id" && UUID(uuidString:c.queryItems?.first?.value ?? "") != nil)
+              else { throw Failure.blocked }
         var query = [String: String]()
         for item in c.queryItems ?? [] {
-            guard ["variant", "userId", "itemId", "download"].contains(item.name) else { throw Failure.invalid }
+            guard ["variant", "userId", "itemId", "download"].contains(item.name) ||
+                    (c.path == "/api/profile/avatar" && item.name == "v") ||
+                    (c.path == "/api/vehicles/files" && item.name == "id") else { throw Failure.invalid }
             guard query[item.name] == nil, let value = item.value else { throw Failure.invalid }
             query[item.name] = value
         }

@@ -66,12 +66,19 @@ struct TWOApp: App {
                     try? await Task.sleep(for:.seconds(300))
                 }
             }
+            .task(id:"\(scenePhase)-\(store.sessionID)-\(store.access == .ready)-\(store.offline)-\(connection.unmetered)") {
+                guard scenePhase == .active, store.access == .ready, !store.offline, store.environment != .mock else { return }
+                do { try await Task.sleep(for:.milliseconds(800)) } catch { return }
+                await store.repository.preloadPictures(includeLibrary:connection.unmetered)
+            }
+            .onChange(of:store.sessionID) { _,_ in Picture.reset() }
             .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
                 if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {
                     store.receive(link)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                Picture.reset()
                 Task {
                     await store.repository.purgePictures()
                     let bytes = await store.repository.mediaBytes
@@ -79,6 +86,7 @@ struct TWOApp: App {
                 }
             }
             .onChange(of: scenePhase) { old, new in
+                if new == .background { Picture.reset() }
                 if new == .background {
                     store.suspendRoutes()
                     let history = NavigationHistory(tab: navigator.selected, paths: navigator.paths, day: navigator.date)

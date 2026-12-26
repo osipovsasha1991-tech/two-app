@@ -24,6 +24,7 @@ actor Repository {
     private var media = [String: MediaFile]()
     private(set) var mediaBytes = 0
     private var imageGeneration = UUID()
+    private var libraryRefresh: Date?
 
     // A warning must not invalidate unrelated requests or erase offline snapshots.
     func purgePictures() {
@@ -36,6 +37,7 @@ actor Repository {
     init(client: Client, cache: OfflineCache) { self.client = client; self.cache = cache }
 
     func clear() async {
+        libraryRefresh = nil
         revision = UUID()
         workspace = nil
         purgePictures()
@@ -60,6 +62,7 @@ actor Repository {
             let next = Workspace(user: auth.user, membership: membership, messagingEnabled:auth.messagingEnabled, messengerPush:auth.messengerPush)
             guard try await client.session() == session, version == revision else { throw CancellationError() }
             if let previous = workspace, previous.scope != next.scope {
+                libraryRefresh = nil
                 workspace = nil
                 let token = UUID()
                 revision = token
@@ -189,6 +192,46 @@ actor Repository {
         revision = UUID()
         purgePictures()
         await cache.invalidate()
+    }
+
+    // Warm the cover and portraits first. On an unmetered connection walk
+    // the whole library, prioritizing thumbnails over full-size files.
+    func preloadPictures(includeLibrary:Bool) async {
+        guard let space=workspace else { return }
+        let version=revision, generation=imageGeneration
+        func current() -> Bool { !Task.isCancelled && version == revision && generation == imageGeneration }
+        let featured=space.membership.members.compactMap(\.portrait) + [space.membership.couple?.coverPhotoUrl].compactMap { $0 }
+        for path in featured where current() {
+            guard MediaFile.photoCacheName(path,scope:space.scope) != nil else { continue }
+            _ = try? await picture(path)
+        }
+        guard includeLibrary, current(), space.scope.pair != nil,
+              libraryRefresh.map({ Date().timeIntervalSince($0) > 900 }) ?? true else { return }
+        var originals=[String](), seen=Set<String>(), cursors=Set<String>()
+        var params=[String:String]()
+        var bytes=0
+        do {
+            repeat {
+                guard current() else { return }
+                let page:PhotoPage=try await get(.photos, query:params)
+                for photo in page.photos where photo.visibility == "shared" || (photo.visibility == "private" && photo.isMine) {
+                    if seen.insert(photo.url).inserted { originals.append(photo.url) }
+                    guard let path=photo.thumbnailUrl, path != photo.url,
+                          MediaFile.photoCacheName(path,scope:space.scope) != nil else { continue }
+                    guard current(), bytes < 450_000_000 else { return }
+                    do { bytes += try await picture(path).bytes.count } catch Failure.missing { continue }
+                }
+                guard let cursor=page.nextCursor, cursors.insert(cursor).inserted else { break }
+                params["cursor"]=cursor
+            } while current()
+            for path in originals {
+                guard current() else { return }
+                if bytes >= 450_000_000 { break }
+                guard MediaFile.photoCacheName(path,scope:space.scope) != nil else { continue }
+                do { bytes += try await picture(path).bytes.count } catch Failure.missing { continue }
+            }
+            if current() { libraryRefresh=Date() }
+        } catch { return } // A foreground request still reports errors to the user.
     }
 
     func picture(_ path: String) async throws -> MediaFile {

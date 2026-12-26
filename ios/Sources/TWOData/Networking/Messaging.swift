@@ -360,7 +360,7 @@ struct ChatAPI {
             guard after.id == id else { throw Failure.blocked }
             result = try await request("sync",query:["conversation":id,"cursor":after.cursor,"revision":after.revision])
         } else {
-            result = try await request(root(id)+"messages",query:before.map { ["before":$0] } ?? ["fromUnread":"1"])
+            result = try await request(root(id)+"messages",query:before.map { ["before":$0] } ?? [:])
         }
         guard result.id == id && result.hidden != true else { throw Failure.blocked }
         return result

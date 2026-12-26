@@ -476,7 +476,8 @@ actor Client {
     #endif
 
     func raw(_ path: String, method: Method = .get, query: [String: String] = [:],
-             body: Data? = nil, type: String? = nil, chatAccount: String? = nil) async throws -> Reply {
+             body: Data? = nil, type: String? = nil, chatAccount: String? = nil,
+             vehicleFile: (request:UUID,name:String)? = nil) async throws -> Reply {
         let version = epoch
         let resource = Resource(rawValue: String(path.dropFirst(5)))
         if environment == .staging && path == Resource.deletion.path { throw Failure.unavailable }
@@ -487,6 +488,14 @@ actor Client {
         guard version == epoch else { throw CancellationError() }
         var request = try Self.request(origin: environment, path: path, query: query, method: method,
                                        body: body, type: type, credentials: item)
+        if resource == .photos && method == .post { request.timeoutInterval = 120 }
+        if let file=vehicleFile {
+            guard path == "/api/vehicles/files", method == .post, let body, !body.isEmpty,
+                  body.count <= 20*1024*1024, let name=String(file.name.prefix(180))
+                    .addingPercentEncoding(withAllowedCharacters:.alphanumerics) else { throw Failure.blocked }
+            request.setValue(file.request.uuidString.lowercased(),forHTTPHeaderField:"X-Upload-Id")
+            request.setValue(name,forHTTPHeaderField:"X-File-Name")
+        }
         if path.hasPrefix("/api/messaging/") {
             guard let account = chatAccount, !account.isEmpty, account.utf8.count <= 64,
                   account.range(of:"^[A-Za-z0-9-]+$",options:.regularExpression) != nil else { throw Failure.blocked }

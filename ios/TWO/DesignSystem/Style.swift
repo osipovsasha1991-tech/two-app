@@ -247,6 +247,8 @@ struct Editor<Content: View>: View {
     var action = "Сохранить"
     var valid = true
     var cancellable = false
+    var sharingConsent: Binding<Bool>? = nil
+    @State private var confirmingShare = false
     var traceProfile = false
     @State private var pending: Task<Void, Never>?
     let save: () async throws -> Void
@@ -258,10 +260,17 @@ struct Editor<Content: View>: View {
                 content()
                 if let problem { Issue(message: problem) }
                 if action != "Сохранить" {
-                    Button(action: submit) {
+                    Button(action: {
+                        if sharingConsent?.wrappedValue == false { confirmingShare=true }
+                        else { submit() }
+                    }) {
                         if saving { ProgressView().tint(.white) } else { Text(action) }
                     }
                     .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
+                    .confirmationDialog("Показать выбранные фотографии партнёру?",isPresented:$confirmingShare,titleVisibility:.visible) {
+                        Button("Показать и загрузить") { sharingConsent?.wrappedValue=true; submit() }
+                        Button("Отмена",role:.cancel) {}
+                    } message: { Text("В этом альбоме или событии снимки будут видны вам обоим.") }
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }

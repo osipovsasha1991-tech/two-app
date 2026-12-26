@@ -216,7 +216,7 @@ struct Home: View {
                 VStack(spacing: 5) {
                     ZStack {
                         Circle().fill(member.id == people.first?.id ? Ink.forest : Color(red: 0.46, green: 0.38, blue: 0.28))
-                        if let path = member.avatar_url, !path.isEmpty {
+                        if let path = member.portrait, !path.isEmpty {
                             Picture(path: path, resolution: 300).id(path)
                         } else {
                             Text(String(name.prefix(1)).uppercased()).font(.system(size: 32, design: .serif).italic())
@@ -430,106 +430,3 @@ struct Home: View {
         }.scrollIndicators(.hidden)
     }
 }
-
-#if TWO_LIVE_BETA
-import WebKit
-
-// The optional full site shares only the current authenticated session. Keep
-// its website data in memory and discard it when the screen closes.
-@MainActor struct WebWorkspace: View {
-    var vehicles = false
-    @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var browser: WKWebView?
-    @State private var failed = false
-    @State private var retry = 0
-
-    var body: some View {
-        Group {
-            if failed {
-                RetryView(message:"Не удалось открыть пространство. Проверьте подключение.") {
-                    browser = nil
-                    failed = false
-                    retry += 1
-                }
-            } else if let browser {
-                WorkspacePage(browser:browser, vehicles:vehicles, failed:$failed) {
-                    dismiss()
-                    Task { await store.restore() }
-                }
-            } else { ProgressView("Открываем пространство…") }
-        }
-        .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden,for:.tabBar)
-        .task(id:retry) {
-            do {
-                guard store.access == .ready, store.environment == .production,
-                      let credentials = try await store.client.session(),
-                      let url = URL(string:vehicles ? "https://only-two.ru/space?tab=profile&vehicles=1" : "https://only-two.ru/space"),
-                      let cookie = HTTPCookie.cookies(withResponseHeaderFields:[
-                        "Set-Cookie":"two_session=\(credentials.value); Path=/; Secure; HttpOnly; SameSite=Lax"
-                      ],for:url).first, cookie.isHTTPOnly, cookie.isSecure, cookie.domain == url.host else {
-                    throw Failure.blocked
-                }
-                let config = WKWebViewConfiguration()
-                config.websiteDataStore = .nonPersistent()
-                // Seed only this isolated web session, leaving Safari preferences untouched.
-                if let account = UUID(uuidString: store.userID) {
-                    let key = "two:home-design:" + account.uuidString.lowercased()
-                    let seed = "if(location.origin==='https://only-two.ru' && !localStorage.getItem('\(key)')) localStorage.setItem('\(key)','night');"
-                    config.userContentController.addUserScript(WKUserScript(source: seed, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-                }
-                await config.websiteDataStore.httpCookieStore.setCookie(cookie)
-                try Task.checkCancellation()
-                guard store.access == .ready else { return }
-                browser = WKWebView(frame:.zero,configuration:config)
-            } catch { if !Task.isCancelled { failed = true } }
-        }
-        .onDisappear {
-            browser?.stopLoading()
-            browser = nil
-            Task { await store.repository.invalidate(); await store.restore(revalidating:true) }
-        }
-    }
-}
-
-private struct WorkspacePage: UIViewRepresentable {
-    let browser: WKWebView
-    let vehicles: Bool
-    @Binding var failed: Bool
-    var exit: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context:Context) -> WKWebView {
-        browser.navigationDelegate = context.coordinator
-        browser.allowsBackForwardNavigationGestures = true
-        browser.load(URLRequest(url:URL(string:vehicles ? "https://only-two.ru/space?tab=profile&vehicles=1" : "https://only-two.ru/space")!))
-        return browser
-    }
-    func updateUIView(_ uiView:WKWebView,context:Context) {}
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-        let page: WorkspacePage
-        init(_ page: WorkspacePage) { self.page = page }
-        func webView(_ webView:WKWebView, decidePolicyFor action:WKNavigationAction,
-                     decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
-            guard let url = action.request.url else { decisionHandler(.cancel); return }
-            if url.scheme == "https", url.host == "only-two.ru", url.port == nil {
-                if url.path == "/auth" || url.path.hasPrefix("/auth/") || url.path == "/login" {
-                    decisionHandler(.cancel)
-                    page.exit()
-                } else {
-                    decisionHandler(.allow)
-                }
-            } else {
-                decisionHandler(.cancel)
-                if action.navigationType == .linkActivated, url.scheme == "https" {
-                    UIApplication.shared.open(url)
-                }
-            }
-        }
-        func webView(_ webView:WKWebView, didFailProvisionalNavigation navigation:WKNavigation!, withError error:Error) {
-            if (error as NSError).code != NSURLErrorCancelled { page.failed = true }
-        }
-        func webViewWebContentProcessDidTerminate(_ webView:WKWebView) { page.failed = true }
-    }
-}
-#endif

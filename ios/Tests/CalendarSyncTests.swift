@@ -2,6 +2,20 @@ import XCTest
 @testable import TWOData
 
 final class CalendarSyncTests: XCTestCase {
+    func testAppleExportEndsOnLastIncludedLocalDayAndRoundTrips() throws {
+        for (start,end,last) in [("2026-03-08","2026-03-09","2026-03-08"),
+                                 ("2026-10-25","2026-10-26","2026-10-25"),
+                                 ("2026-12-30","2027-01-03","2027-01-02")] {
+            let event=SharedDate(key:"k",id:"e",kind:"shared",title:"Test",
+                start:start+"T00:00:00.000Z",end:end+"T00:00:00.000Z",timeZone:"UTC",allDay:true,location:nil,version:nil)
+            let finish=try XCTUnwrap(event.appleEnd)
+            XCTAssertEqual(Dates.day(finish),last)
+            XCTAssertEqual(AppleInput.allDayEnd(start:try XCTUnwrap(event.first),end:finish),event.last)
+        }
+        let timed=SharedDate(key:"t",id:"e",kind:"shared",title:"Test",start:"2026-03-08T22:00:00.000Z",
+            end:"2026-03-09T00:00:00.000Z",timeZone:"UTC",allDay:false,location:nil,version:nil)
+        XCTAssertEqual(timed.appleEnd,timed.last)
+    }
     let scope = Scope(user:"one",pair:"ours",participants:["one","two"])
     func testNoWriteWithoutExplicitDestinationAndConfirmation() {
         var config = CalendarConnection()

@@ -243,6 +243,8 @@ private struct ChatRoom: View {
     @State private var soundReady = false
     @State private var atEnd = true
     @State private var followLatest = false
+    @State private var opening = true
+    @State private var needsLatestPage = true
     @State private var lastCardsCheck = Date.distantPast
     @State private var cardRefs = [CardRef]()
 
@@ -273,7 +275,11 @@ private struct ChatRoom: View {
         }
         .paper().navigationTitle(history.page?.partner ?? "Чат пары")
         .toolbar { ToolbarItem(placement:.primaryAction) { menu } }
-        .onAppear { onScreen = true }
+        .onAppear {
+            onScreen = true
+            opening = true
+            position = history.rows.last?.id
+        }
         .onChange(of:store.offline) { _,offline in if !offline && watching { Task { await refresh() } } }
         .onDisappear { onScreen = false; stop(); cards = [:] }
         .onChange(of:phase) { _,value in if value == .background { audio = nil; group = nil; stop(); cards = [:] } }
@@ -282,7 +288,7 @@ private struct ChatRoom: View {
                let cached = await api.repo.cache.history(id,scope:api.scope),
                watching, !Task.isCancelled, history.page == nil {
                 history = cached
-                position = cached.firstUnread ?? cached.rows.last?.id
+                position = cached.rows.last?.id
             }
             while watching && !Task.isCancelled {
                 await refresh()
@@ -414,7 +420,24 @@ private struct ChatRoom: View {
                     Color.clear.frame(height:1).id("transcript-end")
                 }
                 .coordinateSpace(name:"transcript")
+                .defaultScrollAnchor(.bottom)
                 .scrollPosition(id:$position,anchor:.bottom)
+                .simultaneousGesture(DragGesture(minimumDistance:5).onChanged { _ in
+                    opening = false
+                    followLatest = false
+                })
+                // Reconcile lazy row heights, the composer and late attachments
+                // until the user chooses a different reading position.
+                .onChange(of:atEnd) { _,atBottom in
+                    if opening && !atBottom { reader.scrollTo("transcript-end",anchor:.bottom) }
+                }
+                .task(id:history.rows.last?.id) {
+                    guard opening, let last=history.rows.last?.id else { return }
+                    position=last
+                    await Task.yield()
+                    guard opening, !Task.isCancelled else { return }
+                    reader.scrollTo("transcript-end",anchor:.bottom)
+                }
                 .modifier(TranscriptVisibility(visible:$visible))
                 .accessibilityIdentifier("chat.transcript")
                 .onChange(of:writing) { _,focused in
@@ -734,11 +757,15 @@ private struct ChatRoom: View {
             let initial = history.page == nil
             let lastVisible = atEnd
             let old = history.rows.last?.id
-            let page = try await api.page(id,after:history.page)
+            let latest = needsLatestPage && opening
+            let page = try await api.page(id,after:latest ? nil : history.page)
             try Task.checkCancellation()
             guard watching else { return }
             if let previous = history.page, previous.archived != page.archived { throw ChatFault.archived }
             // An unchanged poll must not replace the message under an open context menu.
+            if latest && !opening && history.page != nil { return }
+            if latest && history.page != nil { history = ChatHistory() }
+            needsLatestPage = false
             if history.page != page {
                 try history.apply(page)
                 await api.repo.cache.saveRoom(history,scope:api.scope)
@@ -746,7 +773,7 @@ private struct ChatRoom: View {
             if let reply = draft.reply, let item = history.rows.first(where:{ $0.id == reply.id }) {
                 draft.reply = item.deleted || item.hidden ? nil : item
             }
-            if jump == nil && initial && position == nil { jump = history.firstUnread ?? history.rows.last?.id }
+            if jump == nil && (initial || opening) { jump = history.rows.last?.id }
             if followLatest {
                 position = history.rows.last?.id
                 followLatest = history.moreForward
@@ -784,6 +811,7 @@ private struct ChatRoom: View {
     }
 
     private func older() async {
+        opening = false
         guard let seq = history.rows.first?.seq, history.hasOlder, !working else { return }
         working = true
         defer { working = false }
@@ -795,6 +823,7 @@ private struct ChatRoom: View {
         } catch { await fail(error,reading:true) }
     }
     private func locate(_ target:String) async {
+        opening = false
         while history.hasOlder && !history.rows.contains(where:{ $0.id == target }) && onScreen && !Task.isCancelled {
             let old = history.rows.first?.id
             await older()

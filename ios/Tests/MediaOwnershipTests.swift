@@ -6,6 +6,20 @@ import XCTest
 @testable import TWOData
 
 final class MediaOwnershipTests: XCTestCase {
+    func testPortraitCacheIsVersionedAndLimitedToCurrentMembers() throws {
+        let me=UUID().uuidString, other=UUID().uuidString, version=String(repeating:"a",count:24)
+        let scope=Scope(user:me,pair:"space",participants:[me,other])
+        let path=try XCTUnwrap(MediaFile.portrait("/api/profile/avatar",user:me,version:version))
+        XCTAssertEqual(path,MediaFile.portrait("/api/profile/avatar?userId="+me,user:me,version:version))
+        let name=try XCTUnwrap(MediaFile.photoCacheName(path,scope:scope))
+        XCTAssertNotEqual(name,MediaFile.photoCacheName(path.replacingOccurrences(of:version,with:String(repeating:"b",count:24)),scope:scope))
+        XCTAssertNil(MediaFile.photoCacheName(path,scope:Scope(user:other,pair:nil)))
+        XCTAssertNil(MediaFile.photoCacheName("/api/profile/avatar",scope:scope))
+        XCTAssertNil(MediaFile.photoCacheName(path+"&download=1",scope:scope))
+        let photo="/api/couples/photos/"+UUID().uuidString
+        XCTAssertNotEqual(MediaFile.photoCacheName(photo,scope:scope),MediaFile.photoCacheName(photo+"?variant=thumbnail",scope:scope))
+        XCTAssertNil(MediaFile.photoCacheName(photo+"?download=1",scope:scope))
+    }
     func testSharedMediaWithUnknownOwnerDoesNotBreakOtherRows() throws {
         let data = Data("""
         {

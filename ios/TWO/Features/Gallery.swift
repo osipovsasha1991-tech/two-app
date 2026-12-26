@@ -5,19 +5,31 @@ import ImageIO
 import AVFoundation
 
 struct Picture: View {
+    @MainActor private static let rendered: NSCache<NSString,UIImage> = {
+        let result=NSCache<NSString,UIImage>()
+        result.totalCostLimit=40*1024*1024
+        return result
+    }()
+    @MainActor static func reset() { rendered.removeAllObjects() }
     @Environment(Store.self) var store
     let path: String
     @State private var image: UIImage?
+    @State private var loadedKey = ""
     @State private var failed = false
     @State private var retry = 0
     var resolution: Int = 1100
+    private var key:String { "\(store.sessionID)|\(path)|\(resolution)" }
+    private var canReuse:Bool {
+        guard let scope=store.workspace?.scope else { return false }
+        return MediaFile.photoCacheName(path,scope:scope) != nil
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 Ink.leaf.opacity(0.1)
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                if let shown = (loadedKey == key ? image : nil) ?? (canReuse ? Self.rendered.object(forKey:key as NSString) : nil) {
+                    Image(uiImage: shown).resizable().scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height).clipped()
                 } else if failed {
                     Button("Загрузить снова", systemImage: "arrow.clockwise") { retry += 1 }
@@ -25,13 +37,20 @@ struct Picture: View {
                 } else { ProgressView() }
             }
         }
-        .task(id: path + "|" + String(retry)) {
-            failed = false; image = nil
+        .task(id: key + "|" + String(retry)) {
+            let request=key
+            failed = false
+            if canReuse, let cached=Self.rendered.object(forKey:request as NSString) {
+                loadedKey=request; image=cached; return
+            }
             do {
                 let file = try await store.repository.picture(path)
                 let raster = try await ImageDecode.raster(file.bytes, limit: resolution)
                 try Task.checkCancellation()
-                image = UIImage(cgImage: raster)
+                guard key == request else { return }
+                let result=UIImage(cgImage:raster)
+                if canReuse { Self.rendered.setObject(result,forKey:request as NSString,cost:raster.bytesPerRow*raster.height) }
+                loadedKey=request; image=result
             } catch is CancellationError {
             } catch {
                 guard !Task.isCancelled else { return }
@@ -385,12 +404,15 @@ struct PhotoUploader: View {
     @State private var eventID = ""
     @State private var message = ""
     @State private var picking = false
+    @State private var selectionID = UUID()
+    @State private var preparation = ""
     @State private var total = 0
 
     private var publish: Bool { targetEvent != nil || (album.map { $0.visibility == "shared" } ?? shared) }
 
     var body: some View {
-        Editor(title: "Фотографии", action: "Загрузить", valid: !picking && !files.isEmpty && (!publish || consent), cancellable: true, save: save) {
+        Editor(title: "Фотографии", action: total > 0 ? "Повторить · \(files.count)" : "Загрузить",
+               valid: !picking && !files.isEmpty, cancellable: true, sharingConsent:publish ? $consent : nil, save: save) {
             Section {
                 PhotosPicker(selection: $selection, maxSelectionCount: 5, matching: .images, preferredItemEncoding: .current) {
                     Label("Выбрать в Фото", systemImage: "photo.stack")
@@ -406,6 +428,7 @@ struct PhotoUploader: View {
                     }
                 }
                 if picking { ProgressView("Получаем снимки") }
+                if !preparation.isEmpty { Text(preparation).foregroundStyle(Ink.danger) }
                 if !files.isEmpty { Text("Выбрано · \(files.count)") }
                 if total > 0 { ProgressView(value: Double(max(0, total - files.count)), total: Double(total)).accessibilityLabel("Загружено снимков") }
                 if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
@@ -418,25 +441,37 @@ struct PhotoUploader: View {
             else { Toggle("Общие с партнёром", isOn: $shared) }
             if publish {
                 Toggle("Разрешаю показать снимки партнёру", isOn: $consent)
+                if !consent { Text("Перед загрузкой подтвердите, что снимки можно показать партнёру.").font(.footnote) }
                 if targetEvent == nil { eventPicker }
             }
         }
-        .fullScreenCover(isPresented: $camera) { Camera { files = [$0]; total = 0; message = ""; consent = false }.ignoresSafeArea() }
+        .fullScreenCover(isPresented: $camera) { Camera {
+            selectionID=UUID(); selection=[]; picking=false; preparation=""
+            files = [$0]; total = 0; message = ""; consent = false
+        }.ignoresSafeArea() }
         .task(id: selection) {
             guard !selection.isEmpty else { return }
-            picking = true; files = []; message = ""; total = 0; consent = false
-            defer { picking = false }
-            do {
-                var next = [MediaFile]()
-                for item in selection {
-                    try Task.checkCancellation()
-                    guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.invalid }
+            let request=UUID()
+            selectionID=request
+            picking = true; files = []; message = ""; preparation=""; total = 0; consent = false
+            defer { if request == selectionID { picking = false } }
+            var next = [MediaFile](), skipped=[String]()
+            var size=0
+            for (index,item) in selection.enumerated() {
+                guard !Task.isCancelled, request == selectionID else { return }
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.http(415) }
                     let file = try MediaFile.photo(data)
+                    guard size+file.bytes.count <= 120*1024*1024 else { throw Failure.http(413) }
+                    size += file.bytes.count
                     next.append(file)
-                    if next.reduce(0, { $0 + $1.bytes.count }) > 120 * 1024 * 1024 { throw Failure.http(413) }
+                } catch {
+                    skipped.append("Фото \(index+1) · " + (error as? Failure == .http(413)
+                        ? "Превышен общий размер 120 МБ." : "Не удалось открыть. Проверьте формат, размер и доступ к оригиналу."))
                 }
-                if !Task.isCancelled { files = next }
-            } catch { message = Failure.message(error) }
+            }
+            guard !Task.isCancelled, request == selectionID else { return }
+            files=next; preparation=skipped.joined(separator:"\n")
         }
         .task(id: String(Dates.day(date).prefix(7)) + String(publish)) {
             eventID = ""; events = []
@@ -473,19 +508,38 @@ struct PhotoUploader: View {
             meta["calendarEventId"] = .s(event.id)
             if let rule = event.recurrence, rule.frequency != "none" { meta["occurrenceStart"] = .s(event.anchor) }
         }
+        guard caption.utf16.count <= 500 else { throw Failure.input("В подписи можно использовать до 500 символов.") }
+        var failures=[String]()
+        let pending=files
         try await store.mutation {
-            total = files.count
-            while let file = files.first {
+            if total == 0 { total = pending.count }
+            for (index,file) in pending.enumerated() {
                 try Task.checkCancellation()
-                message = "Осталось загрузить · \(files.count)"
-                do { try await store.client.image(file, target: .gallery(meta), caption: caption, takenAt: useDate ? date : nil) }
-                catch Failure.uncertain {
-                    files.removeFirst()
-                    throw Failure.uncertain
+                message = "Отправляем фото \(index+1) из \(pending.count)"
+                do {
+                    try await store.client.image(file, target: .gallery(meta), caption: caption,
+                                                 takenAt: useDate ? date : nil,uploadID:file.id)
+                    files.removeAll { $0.id == file.id }
+                } catch is CancellationError { message=""; throw CancellationError() }
+                catch {
+                    let problem=error as? Failure
+                    if problem == .unauthorized || problem == .blocked || problem == .stageAccess {
+                        message=""; throw error
+                    }
+                    let detail:String
+                    switch problem {
+                    case .rateLimit: detail="Достигнут лимит загрузки. Повторите позже."
+                    case .uncertain: detail="Нет подтверждения от TWO. Можно повторить без повторного добавления."
+                    case .http(410): detail="Срок ссылки истёк. Нажмите «Повторить»."
+                    default: detail=Failure.message(error)
+                    }
+                    failures.append("Фото \(index+1) · "+detail)
+                    if problem == .rateLimit || problem == .offline || problem == .busy { break }
                 }
-                files.removeFirst()
             }
+            message = files.isEmpty ? "" : "Загружено \(total-files.count) из \(total). Осталось \(files.count)."
         }
+        if !failures.isEmpty { throw Failure.input(failures.joined(separator:"\n")) }
     }
 }
 

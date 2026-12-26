@@ -68,6 +68,8 @@ struct Couple: Codable, Identifiable {
 struct Member: Codable, Identifiable {
     let user_id, role: String
     let display_name, avatar_url: String?
+    var avatarVersion: String?
+    var portrait: String? { MediaFile.portrait(avatar_url, user: id, version: avatarVersion) }
     var id: String { user_id }
 }
 struct Invite: Decodable { let code, link: String; let expiresInDays: Int? }
@@ -76,6 +78,8 @@ struct ProfileReply: Decodable { let profile: Profile }
 struct Profile: Decodable, Identifiable {
     let id, displayName: String
     let avatarUrl, birthday, birthdayVisibility, gender, city: String?
+    var avatarVersion: String?
+    var portrait: String? { MediaFile.portrait(avatarUrl, user: id, version: avatarVersion) }
 }
 struct DeletionTerms: Decodable { let available: Bool; let days: Int? }
 struct Receipt: Decodable { let accepted: Bool; let days: Int }

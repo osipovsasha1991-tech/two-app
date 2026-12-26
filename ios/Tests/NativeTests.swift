@@ -668,6 +668,7 @@ final class StageThreeTests: XCTestCase {
 }
 
 private actor UploadFixture: Transport {
+    private(set) var ticketIDs=[String]()
     let code: Int
     var actions = [String]()
     var leaked = false
@@ -684,6 +685,7 @@ private actor UploadFixture: Transport {
         let action = fields["action"]?.text ?? ""
         actions.append(action)
         if action == "upload" {
+            if let id=fields["id"]?.text { ticketIDs.append(id) }
             let ticket: Fields = ["id":"fixture","url":"https://s3.twcstorage.ru/fixture","fields":.object(["key":"fixture"])]
             return Reply(status:200,data:try JSONEncoder().encode(ticket))
         }
@@ -853,6 +855,19 @@ final class StageFourTests: XCTestCase {
         XCTAssertTrue(visible.photos.isEmpty)
         do { try await repo.change(.photos,.patch,fields:["id":.s(photo.id),"action":"album-link","albumId":.s(album),"operation":"add"]); XCTFail() } catch Failure.missing {}
         do { try await repo.change(.albums,.patch,fields:["id":.s(album),"coverPhotoId":.s(photo.id)]); XCTFail() } catch Failure.missing {}
+    }
+
+    func testGalleryRetryReusesOnlyItsOwnTicketAcrossFiveFiles() async throws {
+        let fixture=UploadFixture(503)
+        let client=await signed(fixture)
+        let files=(0..<5).map { _ in MediaFile(bytes:Data([1]),type:"image/jpeg") }
+        for file in files+[files[2]] {
+            do { try await client.image(file,target:.gallery(["visibility":"private"]),uploadID:file.id); XCTFail() }
+            catch Failure.uncertain {}
+        }
+        let tickets=await fixture.ticketIDs
+        XCTAssertEqual(Set(tickets).count,5)
+        XCTAssertEqual(tickets.last,files[2].id.uuidString.lowercased())
     }
 
     func testExpiredUploadAndUncertainCompletionNeverRetryOrLeakCookie() async throws {

@@ -402,6 +402,15 @@ final class SmokeTests: XCTestCase {
         tap(app,"home.chat")
         XCTAssertTrue(element(app,"chat.text").waitForExistence(timeout:15))
         capture("space-chat")
+        let newest=app.staticTexts["Идея на выходные · 85"].firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout:15),"Latest message missing on entry")
+        let compose=element(app,"chat.text")
+        let settled=Date().addingTimeInterval(6)
+        while Date()<settled && (!newest.isHittable || newest.frame.maxY > compose.frame.minY+1) {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+        }
+        XCTAssertTrue(newest.isHittable,"Entry should show the latest message without scrolling")
+        XCTAssertLessThanOrEqual(newest.frame.maxY,compose.frame.minY+1)
         tap(app,"chat.older")
         let input = element(app,"chat.text")
         focus(input,in:app)

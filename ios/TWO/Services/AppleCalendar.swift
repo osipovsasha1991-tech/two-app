@@ -15,6 +15,7 @@ private struct ImportedDate: Codable {
 
 private struct Mirror: Codable {
     let group, content, remote, day: String
+    var inclusiveEnd: Bool? = nil
 }
 
 private struct CalendarState: Codable {
@@ -243,7 +244,7 @@ final class AppleCalendar {
     private func write(_ item: SharedDate, to existing: EKEvent?, original: Bool = false) throws -> EKEvent {
         let target=try destination()
         guard config.accepts(item.kind,calendar:target.calendarIdentifier,kind:writableKind(target)),
-              let first=item.first, let last=item.last, last>first else { throw Failure.unavailable }
+              let first=item.first, let last=item.appleEnd, last>first else { throw Failure.unavailable }
         let event=existing ?? EKEvent(eventStore:events)
         if let existing {
             guard existing.calendar.calendarIdentifier == target.calendarIdentifier,
@@ -479,6 +480,15 @@ final class AppleCalendar {
             var action=MirrorAction.plan(known:known != nil,appleExists:copy != nil,
                 appleChanged:apple?.content != known?.content,twoChanged:item.content != known?.remote,
                 reversible:reversible,matches:apple?.content == item.content)
+            // Repair our own pre-17 copies once. Preserve edits to either side.
+            if item.allDay, let known, known.inclusiveEnd != true, let apple,
+               known.remote == item.content, apple.allDay, apple.start == item.start,
+               apple.title == item.title, apple.location == item.location, let last=item.last,
+               let next=Dates.calendar().date(byAdding:.day,value:1,to:last) {
+                if apple.content == item.content || (apple.content == known.content &&
+                    apple.end == Dates.day(next)+"T00:00:00.000Z") { action = .updateApple }
+                else if apple.end == Dates.day(next)+"T00:00:00.000Z" { action = .conflict }
+            }
             if action == .reviewDeletion || action == .conflict {
                 if individual || resolution?.0 == item.key && resolution?.1 == .two { action = .updateApple }
                 else if resolution?.0 == item.key && resolution?.1 == .apple {
@@ -494,7 +504,7 @@ final class AppleCalendar {
             case .updateApple:
                 let written=try write(item,to:copy)
                 state.mirrors[item.key]=Mirror(group:item.kind,content:input(written,uid:item.key).content,
-                                               remote:item.content,day:item.start)
+                                               remote:item.content,day:item.start,inclusiveEnd:item.allDay)
             case .updateTWO:
                 guard let version=item.version else { continue }
                 _ = try await store.repository.syncApple(CalendarMutation(scope,mode:.couple,id:item.id,version:version,edit:apple))
@@ -504,7 +514,7 @@ final class AppleCalendar {
                     state.mirrors[item.key]=Mirror(group:item.kind,content:apple.content,remote:apple.content,day:apple.start)
                 } else { state.mirrors[item.key]=nil }
             case .none:
-                state.mirrors[item.key]=Mirror(group:item.kind,content:item.content,remote:item.content,day:item.start)
+                state.mirrors[item.key]=Mirror(group:item.kind,content:item.content,remote:item.content,day:item.start,inclusiveEnd:item.allDay)
             default: break
             }
         }

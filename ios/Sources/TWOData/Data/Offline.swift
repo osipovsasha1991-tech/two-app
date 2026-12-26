@@ -57,6 +57,7 @@ actor OfflineCache {
             if let room = old.room, valid(room.date) { fresh.room = room }
         }
         if fresh.room == nil { purgeMedia() }
+        if snapshot?.identity.scope != identity.scope { purgePhotos() }
         snapshot = fresh
         persist()
     }
@@ -196,12 +197,16 @@ actor OfflineCache {
         #endif
     }
 
+    private func purgePhotos() {
+        guard let folder=file?.appendingPathExtension("photos") else { return }
+        try? FileManager.default.removeItem(at:folder)
+    }
+
     #if os(iOS)
     private func photoURL(_ path:String, scope:Scope) -> URL? {
         guard identity()?.value.scope == scope, let file,
-              path.range(of:#"^/api/couples/photos/[0-9a-fA-F-]{36}(\?variant=thumbnail)?$"#,options:.regularExpression) != nil,
-              let id = UUID(uuidString:String(path.dropFirst("/api/couples/photos/".count).prefix(36))) else { return nil }
-        return file.appendingPathExtension("chat-media").appendingPathComponent(id.uuidString + (path.hasSuffix("thumbnail") ? ".preview" : ".photo"))
+              let name=MediaFile.photoCacheName(path,scope:scope) else { return nil }
+        return file.appendingPathExtension("photos").appendingPathComponent(name)
     }
 
     func photo(_ path:String,scope:Scope) -> MediaFile? {
@@ -257,6 +262,7 @@ actor OfflineCache {
 
     func clear() {
         purgeMedia()
+        purgePhotos()
         snapshot = nil
         session = nil
         if let file { try? FileManager.default.removeItem(at: file) }

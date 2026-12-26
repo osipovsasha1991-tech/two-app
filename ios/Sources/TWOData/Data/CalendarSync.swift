@@ -104,6 +104,12 @@ struct SharedDate: Decodable, Identifiable {
     let location, version: String?
     var first: Date? { Dates.parse(allDay ? String(start.prefix(10)) : start) }
     var last: Date? { Dates.parse(allDay ? String(end.prefix(10)) : end) }
+    // TWO/ICS use an exclusive day boundary. Write an instant on the last
+    // included local day, including on 23/25-hour days.
+    var appleEnd: Date? {
+        guard let last, let first, last > first else { return nil }
+        return allDay ? last.addingTimeInterval(-1) : last
+    }
 }
 
 struct CalendarSnapshot: Decodable {

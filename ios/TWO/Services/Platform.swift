@@ -224,16 +224,18 @@ enum Platform {
     }
 }
 
-@MainActor
+@MainActor @Observable
 final class Connectivity {
-    private var monitor: NWPathMonitor?
+    private(set) var unmetered = false
+    @ObservationIgnored private var monitor: NWPathMonitor?
     func start(_ store: Store) {
         guard monitor == nil, store.environment != .mock else { return }
         let monitor = NWPathMonitor()
         self.monitor = monitor
-        monitor.pathUpdateHandler = { [weak store] path in
+        monitor.pathUpdateHandler = { [weak self, weak store] path in
             let online = path.status == .satisfied
             Task { @MainActor in
+                self?.unmetered = online && !path.isExpensive && !path.isConstrained
                 guard let store, [.ready, .unavailable, .setup].contains(store.access) else { return }
                 if !online { store.offline = true }
                 else if store.offline { await store.restore() }
