@@ -1,3 +1,4 @@
+import MailComposer from "nodemailer/lib/mail-composer";
 import {
   createCipheriv,
   createDecipheriv,
@@ -7,7 +8,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { db } from "@/lib/db";
-import { report, today } from "./reports";
+import { emailReport, report, today } from "./reports";
 import type { Task } from "./board";
 
 export type Settings = {
@@ -113,20 +114,15 @@ export async function delivery(req: Request, path: string) {
       (test ? "тестовый" : "ежедневный") +
       " отчёт за " +
       date.split("-").reverse().join(".");
-    const body =
-      (test ? "ТЕСТОВОЕ ПИСЬМО\n\n" : "") + report(tasks, "email", date);
-    const msg = [
-      "To: " + s.recipient,
-      "Subject: =?UTF-8?B?" + Buffer.from(subject).toString("base64") + "?=",
-      "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      Buffer.from(body)
-        .toString("base64")
-        .match(/.{1,76}/g)
-        ?.join("\r\n"),
-    ].join("\r\n");
+    const msg = await new MailComposer({
+      to: s.recipient,
+      subject,
+      ...emailReport(tasks, date, test),
+      disableFileAccess: true,
+      disableUrlAccess: true,
+    })
+      .compile()
+      .build();
     const access = await gmail(s);
     const sent = await fetch(
       "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",

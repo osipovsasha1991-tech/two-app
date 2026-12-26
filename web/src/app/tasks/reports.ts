@@ -7,11 +7,10 @@ export const today = () =>
 
 export function report(
   tasks: Task[],
-  mode: "email" | "daily" | "end-of-day",
+  mode: "daily" | "end-of-day",
   date = today(),
 ) {
-  const mail = mode === "email",
-    end = mode === "end-of-day";
+  const end = mode === "end-of-day";
   const groups: { done: boolean; text: string }[][] = [[], [], [], []];
   const titles = end
     ? ["Просроченные дела", "Срок сегодня"]
@@ -21,14 +20,13 @@ export function report(
     (a, b) =>
       (a.due_date ?? "z").localeCompare(b.due_date ?? "z") || a.id - b.id,
   )) {
-    if (mail && task.completed) continue;
     for (const item of [task, ...task.subtasks]) {
       if (!item.due_date) continue;
       const days = (Date.parse(item.due_date) - Date.parse(date)) / 86400000;
       if (
         days > 7 ||
         (end && days > 0) ||
-        (item.completed && (end || mail || days < 0))
+        (item.completed && (end || days < 0))
       )
         continue;
       const index = days < 0 ? 0 : days === 0 ? 1 : days === 1 ? 2 : 3;
@@ -38,22 +36,14 @@ export function report(
         ? "<s>" + esc(item.title) + "</s>"
         : esc(item.title);
       const due = fmt(item.due_date);
-      const text = mail
-        ? (item === task ? "• " : "  ↳ ") +
-          item.title +
-          parent +
-          " — " +
-          name +
-          " (срок: " +
-          due +
-          ")"
-        : (end && item !== task ? "↳ " : "📌 ") +
-          title +
-          esc(parent) +
-          " — <b>" +
-          esc(name) +
-          "</b>" +
-          (end && days === 0 ? "" : " (срок: <b>" + due + "</b>)");
+      const text =
+        (end && item !== task ? "↳ " : "📌 ") +
+        title +
+        esc(parent) +
+        " — <b>" +
+        esc(name) +
+        "</b>" +
+        (end && days === 0 ? "" : " (срок: <b>" + due + "</b>)");
       groups[index].push({ done: item.completed, text });
     }
   }
@@ -65,20 +55,53 @@ export function report(
         "Незакрытые дела на " + fmt(date) + ":",
         "",
       ]
-    : [mail ? heading : "<b>" + heading + "</b>", ""];
+    : ["<b>" + heading + "</b>", ""];
   titles.forEach((title, i) => {
     const items = groups[i].sort((a, b) => Number(a.done) - Number(b.done));
     if (end && !items.length) return;
     lines.push(
-      mail ? title + ":" : tokens[i] + " <b>" + title + "</b>",
+      tokens[i] + " <b>" + title + "</b>",
       ...items.map((t) => t.text),
     );
     if (!items.length) lines.push("Нет задач");
     lines.push("");
   });
-  if (!mail)
-    lines.push(
-      '🔗 <a href="https://only-two.ru/tasks">Открыть Task Tracker</a>',
-    );
+  lines.push('🔗 <a href="https://only-two.ru/tasks">Открыть Task Tracker</a>');
   return lines.join("\n");
+}
+
+// The daily report contains only escaped user text and our own Telegram HTML tags.
+export function emailReport(tasks: Task[], date = today(), test = false) {
+  const daily = report(tasks, "daily", date)!;
+  const lines = daily.split("\n");
+  const heading = lines.shift();
+  const link = lines.pop();
+  const sections = lines
+    .map((line) => {
+      if (!line) return "";
+      const section = /^(🔴|🟠|🟡|🟢) <b>/.test(line);
+      const style = section
+        ? "margin:22px 0 6px;font-size:17px"
+        : line === "Нет задач"
+          ? "margin:0;color:#63788a"
+          : "margin:0 0 9px";
+      return '<p style="' + style + '">' + line + "</p>";
+    })
+    .join("");
+  const html = `<!doctype html><html lang="ru"><body style="margin:0;background:#e8f1f7;color:#152637;font:15px/1.5 Arial,sans-serif">
+  <div style="max-width:570px;margin:16px auto;padding:20px;background:white;border-radius:16px;overflow-wrap:anywhere">
+    ${test ? "<b>ТЕСТОВОЕ ПИСЬМО</b>" : ""}
+    <div style="font-size:19px">${heading}</div>${sections}
+    <div style="border-top:1px solid #dce5ec;padding-top:14px;margin-top:22px">${link}</div>
+  </div></body></html>`;
+  const text =
+    (test ? "ТЕСТОВОЕ ПИСЬМО\n\n" : "") +
+    daily
+      .replace(/<a href="([^"]+)">([^<]+)<\/a>/g, "$2 $1")
+      .replaceAll("<s>", "✓ ")
+      .replace(/<\/?[bs]>/g, "")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&amp;", "&");
+  return { text, html };
 }
