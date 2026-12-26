@@ -35,10 +35,10 @@ enum SectionID: String, CaseIterable, Codable, Hashable {
     case home, calendar, memories, collection, profile
     var title: String {
         switch self {
-        case .home: return "Главная"
+        case .home: return "Сегодня"
         case .calendar: return "Календарь"
-        case .memories: return "Истории"
-        case .collection: return "Коллекция"
+        case .memories: return "Фото"
+        case .collection: return "Дела"
         case .profile: return "Профиль"
         }
     }
@@ -46,9 +46,9 @@ enum SectionID: String, CaseIterable, Codable, Hashable {
         switch self {
         case .home: return "house"
         case .calendar: return "calendar"
-        case .memories: return "heart"
-        case .collection: return "diamond"
-        case .profile: return "infinity"
+        case .memories: return "photo.on.rectangle"
+        case .collection: return "square.grid.2x2"
+        case .profile: return "person.crop.circle"
         }
     }
 }

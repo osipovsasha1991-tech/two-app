@@ -358,10 +358,14 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(element(app, "home.environment").exists)
         XCTAssertTrue(element(app, "home.chat").waitForExistence(timeout: 8))
         for section in ["calendar", "memories", "collection", "profile"] {
-            XCTAssertTrue(app.buttons["home.tile." + section].waitForExistence(timeout: 8), section)
+            XCTAssertTrue(element(app, "space.tab." + section).waitForExistence(timeout: 8), section)
+        }
+        for module in ["shopping", "finance", "trips", "recipe"] {
+            let shortcut = element(app, "home.shortcut." + module)
+            XCTAssertTrue(shortcut.waitForExistence(timeout: 8) && shortcut.isHittable, module)
         }
         capture("store-home")
-        app.buttons["home.tile.calendar"].tap()
+        app.buttons["space.tab.calendar"].tap()
         XCTAssertTrue(element(app,"calendar.picker").waitForExistence(timeout: 10))
         capture("store-calendar")
         app.buttons["space.tab.memories"].tap()
@@ -377,8 +381,10 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         XCTAssertTrue(app.buttons["space.tab.home"].waitForExistence(timeout:15))
         capture("space-home")
-        let controls = ["space.tab.home", "space.tab.calendar", "space.tab.memories",
-                        "space.tab.collection", "home.chat", "space.tab.profile"]
+        XCTAssertTrue(element(app, "space.tab.profile").isHittable)
+        XCTAssertTrue(element(app, "home.shortcut.shopping").exists)
+        let controls = ["space.tab.home", "space.tab.calendar", "home.chat",
+                        "space.tab.memories", "space.tab.collection"]
         var end: CGFloat = 0
         for key in controls {
             let item = element(app,key)

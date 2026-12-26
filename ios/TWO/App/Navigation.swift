@@ -97,10 +97,15 @@ struct SpaceTabs: View {
         }
     }
 
+    // Keep the profile stack and saved routes, even when its button is in the home header.
+    private var barSections: [SectionID] {
+        store.chat == nil ? SectionID.allCases : [.home, .calendar, .memories, .collection]
+    }
+
     private var spaceBar: some View {
         HStack(spacing:0) {
-            ForEach(SectionID.allCases, id: \.self) { section in
-                if section == .profile, let api = store.chat {
+            ForEach(barSections, id: \.self) { section in
+                if section == .memories, let api = store.chat {
                     ChatEntry(api:api)
                 }
                 Button {

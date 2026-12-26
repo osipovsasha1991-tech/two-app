@@ -12,7 +12,7 @@ struct ChatEntry: View {
         NavigationLink(value:Destination.chats(nil,nil)) {
             VStack(spacing:4) {
                 Image(systemName:"text.bubble").font(.system(size:20)).frame(height:23)
-                Text("Чаты").font(.caption2).lineLimit(1)
+                Text("Чат").font(.caption2).lineLimit(1)
             }.foregroundStyle(Ink.detail)
                 .frame(maxWidth:.infinity,minHeight:52).contentShape(Rectangle())
                 .overlay(alignment:.topTrailing) {

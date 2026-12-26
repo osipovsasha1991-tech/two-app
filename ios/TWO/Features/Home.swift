@@ -139,11 +139,11 @@ struct Home: View {
                     if backgroundSaved {
                         Text("Фон счётчика обновлён").font(.footnote).accessibilityIdentifier("home.background.saved")
                     }
-                    portraits
-                    photoGrid
+                    quickActions
                     TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
                     if !store.offline { ShoppingLists(home:true) }
                     NotificationDevice(banner:true)
+                    portraits
                     extras(result.value)
                     if result.value.errors?.isEmpty == false {
                         Button("Часть данных недоступна · Обновить") { Task { await store.restore() } }
@@ -160,7 +160,15 @@ struct Home: View {
                     .accessibilityIdentifier("home.title").accessibilityLabel(store.membership.display)
                     .accessibilityAddTraits(.isHeader)
             }
-            ToolbarItem(placement:.topBarLeading) {
+            if store.chat != nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { nav.selected = .profile } label: {
+                        Label("Профиль", systemImage: "person.crop.circle")
+                            .foregroundStyle(Ink.gold).minimumTapTarget()
+                    }.accessibilityIdentifier("space.tab.profile")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Событие", systemImage:"calendar.badge.plus") { nav.go(SpaceRoute(tab:.calendar,newEvent:true)) }
                     Button("План", systemImage:"checklist") { adding = true }
@@ -207,6 +215,33 @@ struct Home: View {
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 38
 
+    private var quickActions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Под рукой").editorial()
+                Spacer()
+                Button("Все дела") { nav.go(SpaceRoute(tab: .collection)) }
+                    .font(.subheadline).foregroundStyle(Ink.gold).minimumTapTarget()
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                                     count: type.isAccessibilitySize ? 2 : 4), spacing: 12) {
+                ForEach([Module.shopping, .finance, .trips, .recipe]) { module in
+                    NavigationLink(value: Destination.module(module)) {
+                        VStack(spacing: 6) {
+                            Image(systemName: module.symbol).font(.title3).foregroundStyle(Ink.gold)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(Ink.wash, in: RoundedRectangle(cornerRadius: 14))
+                                .accessibilityHidden(true)
+                            Text(module == .trips ? "Поездки" : module.title)
+                                .font(.caption).foregroundStyle(Ink.text)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("home.shortcut." + module.id)
+                }
+            }
+        }
+    }
+
     private var portraits: some View {
         let people = Array(store.membership.members.prefix(2))
         return HStack(alignment: .top, spacing: 52) {
@@ -239,41 +274,12 @@ struct Home: View {
         }
     }
 
-    private func tile(_ section: SectionID, _ title: String, _ symbol: String) -> some View {
-        Button { nav.go(SpaceRoute(tab: section)) } label: {
-            VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 21)).accessibilityHidden(true)
-                Spacer(minLength: 8)
-                Text(title).font(.system(.body, design: .serif))
-                    .minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12).frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
-            .foregroundStyle(Ink.text)
-            .background {
-                EveningImage(section.rawValue)
-                LinearGradient(colors: [.black.opacity(0.46), .black.opacity(0.1), Ink.paper.opacity(0.96)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.22)) }
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("home.tile." + section.rawValue)
-    }
-
-    private var photoGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
-            tile(.calendar, "Календарь", "calendar")
-            tile(.memories, "Воспоминания", "photo")
-            tile(.collection, "Коллекция", "diamond")
-            tile(.profile, "Профиль", "person")
-        }
-    }
-
-
     private func hero(_ data: Summary,now: Date) -> some View {
         let expandable = data.relationshipStartDate != nil || data.daysFromRelationshipStart == true || (data.relationshipDuration?.years ?? 0) > 0
         return Button { datesExpanded.toggle() } label: {
             VStack(alignment: .leading, spacing: 6) {
+                Text(store.membership.display).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white).lineLimit(2)
                 if let count = data.count(at:now) {
                     Text(String(count) + " " + Self.days(count) + (data.daysFromRelationshipStart == true ? " вместе" : " в TWO"))
                         .font(.system(size: counterSize, design: .serif).italic())
