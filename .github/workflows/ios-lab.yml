@@ -10,7 +10,7 @@ defaults:
 jobs:
   archive:
     name: ${{ matrix.scheme }} • app and widgets
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -46,7 +46,7 @@ jobs:
             python3 -IB Tools/verify-staging-archive.py "$archive"
           fi
   navigation:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -60,6 +60,7 @@ jobs:
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
+          xcrun simctl listapps "$device" >/dev/null
           xcodebuild -quiet -project TWO.xcodeproj -scheme TWO-Mock -configuration Mock \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 2 OTHER_SWIFT_FLAGS='$(inherited) -DTWO_LAB' \
