@@ -7,7 +7,7 @@ import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
 import { buildAutomaticCalendarEvents, expandCalendarEvents, normalizeDateOnlyValue, daysInclusive } from "@/lib/calendar-core.mjs";
 import { dateLabel } from "@/lib/notification-core.mjs";
-import { collectHomeSections, homeEventLimit, relationshipDuration, selectHomeEvents } from "@/lib/home-summary-core.mjs";
+import { collectHomeSections, currentHomeEvent, homeEventLimit, relationshipDuration, selectHomeEvents } from "@/lib/home-summary-core.mjs";
 import { dateInTimeZone, normalizeTimeZone } from "@/lib/notification-time-core.mjs";
 import { safeDatabaseDiagnostic } from "@/lib/db-diagnostics-core.mjs";
 
@@ -55,15 +55,19 @@ export async function GET(request: Request) {
     const rangeEnd = new Date(now.getTime() + 120 * 86400000);
     const sections = await collectHomeSections({
       nextEvents: async () => {
-        const nowDate = now.toISOString();
+        const calendarStart = new Date(todayDate + "T00:00:00Z");
+        // Include today's all-day entries in either hemisphere and overnight occurrences.
+        const lower = new Date(Math.min(calendarStart.getTime(), now.getTime() - 86400000));
         const [events, birthdays, relationshipDates, children, vehicles] = await Promise.all([
           queryAtStage("load_events", `SELECT id, couple_id, trip_id, title, description, category, starts_at, ends_at, all_day,
               location, url, recurrence, reminders, time_zone, visibility
-            FROM calendar_events
-            WHERE starts_at < $2::timestamptz AND ((all_day AND COALESCE(ends_at, starts_at) >= date_trunc('day', $1::timestamptz))
-              OR COALESCE(ends_at, starts_at) >= $1::timestamptz
-              OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date)))
-            ORDER BY starts_at LIMIT 500`, [nowDate, rangeEnd]),
+            FROM calendar_events AS event
+            WHERE (starts_at < $2::timestamptz AND (COALESCE(ends_at, starts_at) >= $1::timestamptz
+              OR (recurrence->>'frequency' <> 'none' AND (recurrence->>'until' IS NULL OR (recurrence->>'until')::date >= $1::date))))
+              OR EXISTS (SELECT 1 FROM calendar_event_exceptions ex WHERE ex.event_id = event.id
+                AND ex.override IS NOT NULL AND (ex.override->>'startsAt')::timestamptz < $2::timestamptz
+                AND COALESCE(ex.override->>'endsAt', ex.override->>'startsAt')::timestamptz >= $1::timestamptz)
+            ORDER BY starts_at LIMIT 500`, [lower, rangeEnd]),
           queryAtStage("load_birthdays", `SELECT p.user_id, p.display_name, p.birthday, p.birthday_visibility FROM profiles p
             WHERE p.birthday IS NOT NULL AND (p.user_id=$1 OR (p.birthday_visibility = 'partner' AND p.user_id IN (
               SELECT cm.user_id FROM couple_members cm WHERE cm.couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
@@ -73,27 +77,36 @@ export async function GET(request: Request) {
           queryAtStage("load_vehicles", vehicleSelect),
         ]);
         const exceptions = events.rows.length
-          ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])
-          : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string }> };
+          ? await queryAtStage("load_event_exceptions", "SELECT event_id, occurrence_start, override FROM calendar_event_exceptions WHERE event_id=ANY($1::uuid[])", [events.rows.map((row) => row.id)])
+          : { rows: [] as Array<{ event_id: string; occurrence_start: Date | string; override: unknown }> };
         const exceptionsByEvent = new Map<string, string[]>();
+        const overridesByEvent = new Map<string, Array<{ occurrenceStart: string; override: Record<string, unknown> }>>();
         for (const row of exceptions.rows) {
           const key = String(row.event_id);
-          exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), new Date(row.occurrence_start).toISOString()]);
+          const occurrenceStart = new Date(row.occurrence_start).toISOString();
+          if (row.override && typeof row.override === "object" && !Array.isArray(row.override)) {
+            overridesByEvent.set(key, [...(overridesByEvent.get(key) ?? []), { occurrenceStart, override: row.override }]);
+          } else {
+            exceptionsByEvent.set(key, [...(exceptionsByEvent.get(key) ?? []), occurrenceStart]);
+          }
         }
         const regular = events.rows.map((row) => ({
           id: row.id, tripId: row.trip_id ?? null, title: row.title, description: row.description, category: row.category,
           startsAt: row.starts_at, endsAt: row.ends_at, allDay: row.all_day, location: row.location, url: row.url,
           recurrence: row.recurrence, reminders: row.reminders, timeZone: row.time_zone, scope: row.couple_id ? "couple" : "personal",
-          exceptions: exceptionsByEvent.get(String(row.id)) ?? [],
+          exceptions: exceptionsByEvent.get(String(row.id)) ?? [], overrides: overridesByEvent.get(String(row.id)) ?? [],
         }));
-        const calendarStart = new Date(todayDate + "T00:00:00Z");
         const automatic = buildAutomaticCalendarEvents({ birthdays: birthdays.rows, relationshipDates: relationshipDates.rows, children: children.rows }, calendarStart, rangeEnd, "home");
         const vehicleEvents = buildVehicleEvents(vehicles.rows, calendarStart, rangeEnd);
-        return [...expandCalendarEvents(regular, now, rangeEnd), ...expandCalendarEvents([...automatic, ...vehicleEvents], calendarStart, rangeEnd)]
+        return [...expandCalendarEvents(regular, lower, rangeEnd), ...expandCalendarEvents([...automatic, ...vehicleEvents], calendarStart, rangeEnd)]
+          .filter(event => currentHomeEvent({
+            startsAt: event.occurrenceStart, endsAt: event.occurrenceEnd, allDay: event.allDay,
+          }, now.getTime(), todayDate))
           .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))
           // Keep a spare candidate until the independently loaded relationship counter is available.
           .slice(0, homeEventLimit + 1)
-          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, allDay: event.allDay, category: event.category,
+          .map((event) => ({ id: event.id, title: event.title, startsAt: event.occurrenceStart, endsAt: event.occurrenceEnd ?? null,
+            seriesOccurrenceStart: event.seriesOccurrenceStart, allDay: event.allDay, category: event.category,
             relativeDate: dateLabel(event.allDay ? event.occurrenceStart.slice(0,10) : dateInTimeZone(event.occurrenceStart,timeZone) ?? event.occurrenceStart.slice(0,10), todayDate) }));
       },
       relationship: async () => {

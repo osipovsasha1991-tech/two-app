@@ -61,9 +61,9 @@ function Summary({item}:{item:Card}){
  </span>;
 }
 
-function target({ref:{type,id},date}:Card){
+function target({ref:{type,id,anchor},date}:Card){
  const p=new URLSearchParams({tab:"collection"});
- if(type==="event"){p.set("tab","calendar");p.set("event",id);if(date)p.set("eventDate",date);}
+ if(type==="event"){p.set("tab","calendar");p.set("event",id);if(date)p.set("eventDate",date);if(anchor)p.set("instance",anchor);}
  else if(type==="wish"){p.set("tab","profile");p.set("wish",id);}
  else if(type==="photo"||type==="album"){p.set("tab","memories");p.set(type,id);}
  else if(type==="trip")p.set("trip",id);
@@ -159,7 +159,7 @@ export function CardFeed({account,chat,children}:{account:string;chat:string;chi
      }
      return copy;
    }),{root,rootMargin:"480px 0px"});
-   const watch=(el:Element,add:boolean)=>el.querySelectorAll<HTMLElement>("[data-card]").forEach(node=>{
+   const watch=(el:Element,add:boolean)=>(el instanceof HTMLElement && el.matches("[data-card]") ? [el] : Array.from(el.querySelectorAll<HTMLElement>("[data-card]"))).forEach(node=>{
      if(add)observer.observe(node);
      else{observer.unobserve(node);set(prev=>{const next={...prev};delete next[node.id];return next;});}
    });
@@ -168,19 +168,25 @@ export function CardFeed({account,chat,children}:{account:string;chat:string;chi
      r.addedNodes.forEach(n=>{if(n instanceof Element)watch(n,true);});
      r.removedNodes.forEach(n=>{if(n instanceof Element)watch(n,false);});
    }));
-   changes.observe(root,{childList:true});
+   changes.observe(root,{childList:true,subtree:true});
    return ()=>{observer.disconnect();changes.disconnect();};
  },[chat]);
  useEffect(()=>{
-   const refs=Object.values(visible).slice(0,40);
+   const refs=Array.from(new Map(Object.values(visible).map(ref=>[key(ref),ref])).values());
    if(!chat||!refs.length)return;
    let req:AbortController|undefined;
    const reload=async()=>{
      if(document.hidden||req)return;
      req=new AbortController();
      try{
-       const result=await chatApi<ResponseData>(account,"conversations/"+chat+"/cards",{refs},req.signal);
-       if(!req.signal.aborted){save(Object.fromEntries(refs.map((ref,i)=>[key(ref),result.items[i]])));warn(false);}
+       const next: Live["data"]={};
+       for(let start=0;start<refs.length;start+=40){
+         const batch=refs.slice(start,start+40);
+         const result=await chatApi<ResponseData>(account,"conversations/"+chat+"/cards",{refs:batch},req.signal);
+         if(req.signal.aborted)return;
+         batch.forEach((ref,i)=>{next[key(ref)]=result.items[i];});
+       }
+       if(!req.signal.aborted){save(next);warn(false);}
      }catch{if(!req.signal.aborted){save({});warn(true);}}
      finally{req=undefined;}
    };

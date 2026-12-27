@@ -48,13 +48,16 @@ export function present(row,ref,now=Date.now()){
   switch(ref.type){
     case "event":{
       const repeat=row.recurrence?.frequency && row.recurrence.frequency!=="none";
-      if(!repeat && ref.anchor)return null;
-      const base=Date.parse(row.startsAt);
+      // pg supplies Date objects. Date.parse(Date) drops the milliseconds, missing
+      // the entire two-millisecond lookup window for otherwise valid shared events.
+      const base=new Date(row.startsAt).getTime();
+      if(!Number.isFinite(base))return null;
+      if(!repeat && ref.anchor && base!==Date.parse(ref.anchor))return null;
       const moved=row.overrides?.find(o=>o.occurrenceStart===ref.anchor)?.override.startsAt;
       const start=ref.anchor?Date.parse(moved||ref.anchor)-1:repeat?Math.max(base-1,now-1):base-1;
       const end=ref.anchor?start+2:repeat?start+370*86400000:start+2;
       const events=expandCalendarEvents([row],new Date(start),new Date(end),ref.anchor?500:1);
-      const event=ref.anchor?events.find(e=>e.seriesOccurrenceStart===ref.anchor):
+      const event=ref.anchor?events.find(e=>(e.seriesOccurrenceStart??e.occurrenceStart)===ref.anchor):
         events.sort((a,b)=>a.occurrenceStart.localeCompare(b.occurrenceStart))[0];
       if(!event)return null;
       if(repeat)ref={...ref,anchor:event.seriesOccurrenceStart};
@@ -63,7 +66,7 @@ export function present(row,ref,now=Date.now()){
       const zone=event.allDay?"UTC":event.timeZone||"UTC";
       const fmt=s=>new Date(s).toLocaleString("ru-RU",{timeZone:zone,dateStyle:"short",...(event.allDay?{}:{timeStyle:"short"})});
       const finish=event.occurrenceEnd;
-      const status=Date.parse(date)>now?"Предстоит":Date.parse(finish||date)<now?"Завершено":"Сейчас";
+      const status=Date.parse(date)>now?"Предстоит":Date.parse(finish||date)<=now?"Завершено":"Сейчас";
       const finishText=finish&&!event.allDay?fmt(finish):"";
       const until=finishText&&finishText.split(",")[0]===fmt(date).split(",")[0]?finishText.split(", ").at(-1):finishText;
       info=join(fmt(date)+(until?" — "+until:""),event.allDay?"Весь день":calendarTimeZoneLabel(zone,new Date(date)),

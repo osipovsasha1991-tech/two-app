@@ -44,3 +44,20 @@ test("recurring calendar anchor survives an override, cancelled instance disappe
   assert.match(card.info,/14:00/);
   assert.equal(present({...row,exceptions:[startsAt]},ref),null);
 });
+
+test("a shared visit with PostgreSQL millisecond precision resolves before, during and after its end", () => {
+  const ref = { type: "event", id, v: 1 };
+  const start = "2026-12-27T16:00:00.756Z";
+  const end = "2026-12-27T17:00:00.756Z";
+  const row = { type:"event", id, title:"Приём", startsAt:new Date(start), endsAt:new Date(end),
+    recurrence:{frequency:"none"}, timeZone:"Europe/Moscow" };
+  for (const instant of ["2026-12-26T14:00Z", "2026-12-27T16:15Z", end, "2027-01-10T18:00Z"]) {
+    const card = present(row,ref,Date.parse(instant));
+    assert.equal(card?.date,start);
+    assert.equal(card?.title,row.title);
+    if (Date.parse(instant) >= Date.parse(end)) assert.match(card.info,/Завершено/);
+  }
+  assert.equal(present(null,ref),null);
+  assert.equal(present({...row, exceptions:[start]},ref),null);
+  assert.equal(present({...row, endsAt:null},ref)?.date,start);
+});

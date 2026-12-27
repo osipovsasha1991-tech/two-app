@@ -20,7 +20,8 @@ test("milestone, child and profile birthday changes refresh local calendar and h
 
 test("automatic milestones remain virtual, date-based and honor explicit privacy settings", () => {
   assert.match(homeApi, /buildAutomaticCalendarEvents\(/u);
-  assert.match(homeApi, /all_day AND COALESCE\(ends_at, starts_at\) >= date_trunc\('day', \$1::timestamptz\)/u);
+  assert.match(homeApi, /currentHomeEvent\([\s\S]*now\.getTime\(\), todayDate/u);
+  assert.match(homeApi, /calendarStart = new Date\(todayDate/u);
   assert.match(notifications, /relationship_dates WHERE show_in_calendar=TRUE/u);
   assert.doesNotMatch(notifications, /sensitive=FALSE/u);
   assert.doesNotMatch(profilePanels, /INSERT INTO calendar_events/u);

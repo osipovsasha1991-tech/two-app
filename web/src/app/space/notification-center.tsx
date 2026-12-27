@@ -312,7 +312,7 @@ export default function NotificationCenter() {
         <h3 className="font-serif text-lg">Последние уведомления</h3>
         {loading ? <p className="py-4 text-sm text-[var(--muted)]">Загружаем…</p> : items.length ? <ul className="grid gap-2" aria-label="Список уведомлений">
           {items.map((item) => <li key={item.id}>
-            <article className={`rounded-2xl border p-4 ${item.read_at ? "border-[var(--line)] bg-[var(--paper)]" : "border-[var(--gold)]/50 bg-[var(--ivory)]"}`}>
+            <article className={`rounded-2xl border px-3 py-2 ${item.read_at ? "border-[var(--line)] bg-[var(--paper)]" : "border-[var(--gold)]/50 bg-[var(--ivory)]"}`}>
               <button type="button" onClick={() => { if (!item.read_at) void markRead(item.id); openTarget(item); }} className="block w-full text-left">
                 <span className="flex items-start gap-2"><span aria-hidden="true" className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.read_at ? "bg-transparent" : "bg-[var(--gold)]"}`} /><span className="min-w-0"><span className="block break-words text-sm font-medium text-[var(--ink)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--muted)]">{formatNotificationBody(item.body, item.target_date, settings.timeZone, relativeNow)}{item.target_date ? ` · ${formatTripDate(item.target_date, "short")}` : ""}</span></span></span>
               </button>

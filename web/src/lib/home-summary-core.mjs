@@ -20,6 +20,19 @@ export async function collectHomeSections(sections, onError = () => {}) {
 
 export const homeEventLimit = 3;
 
+// All-day dates are calendar labels. Timed events are instants, independent of the browser's zone.
+/** @param {{ startsAt: string, endsAt?: string | null, allDay: boolean }} event */
+export function currentHomeEvent(event, now, today) {
+  const { startsAt, endsAt, allDay } = event;
+  if (allDay) {
+    if (startsAt.slice(0, 10) >= today) return true;
+    return Boolean(endsAt && Date.parse(endsAt) > Date.parse(today + "T00:00:00Z"));
+  }
+  const start = Date.parse(startsAt);
+  const end = Date.parse(endsAt);
+  return end > start ? end > now : start >= now;
+}
+
 /** Match the generated day milestone by its source, count and local date, never by title. */
 export function selectHomeEvents(events, counter, todayDate) {
   const duplicateId = counter?.daysFromRelationshipStart && counter.sourceId

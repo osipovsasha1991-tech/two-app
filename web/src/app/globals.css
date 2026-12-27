@@ -695,9 +695,32 @@ a:focus-visible:not([data-button-variant="primary"]) {
 }
 
 .collection-workspace .module-card {
-  min-height: 128px;
-  padding: 14px;
+  min-height: 100px;
+  padding: 12px;
 }
+.collection-workspace .module-card > h3 { margin-top: 6px; }
+@media (max-width: 639px) {
+  .collection-workspace .module-card {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 60px;
+    padding: 7px 12px;
+    border-radius: 16px;
+    box-shadow: none;
+  }
+  .collection-workspace .module-card > div { display: contents; }
+  .collection-workspace .module-card > div > span:last-child { grid-column: 3; grid-row: 1; }
+  .collection-workspace .module-card > h3 { grid-column: 2; grid-row: 1; margin: 0; overflow-wrap: anywhere; }
+  .collection-workspace .module-card > p.module-card-description { display: none; }
+}
+.collection-workspace li[id^="collection-entry-"] { overflow-wrap: anywhere; }
+.collection-workspace .entry-actions button { min-width: 44px; min-height: 44px; }
+.collection-workspace .entry-actions summary { display: grid; place-items: center; min-width: 44px; min-height: 44px; cursor: pointer; list-style: none; }
+.collection-workspace .entry-actions summary::-webkit-details-marker { display:none; }
+.collection-workspace .entry-actions details[open] { width:100%; }
+.collection-workspace .entry-actions details[open] summary { margin-left:auto; width:44px; }
 
 .collection-workspace .module-card-description {
   display: -webkit-box;
@@ -2072,7 +2095,8 @@ body:has(.chat-room) > [role="status"].fixed button {pointer-events:auto}
 .two-share {display:inline-flex;align-items:center;padding:0 10px;border-radius:16px;background:var(--paper);color:var(--forest);font-size:12px;text-decoration:underline;text-underline-offset:3px}
 .chat-history article:has(.two-card) {width:min(86%,380px)}
 .two-card {display:block;text-align:left;background:var(--ivory);color:var(--forest);border-radius:14px;padding:12px;min-width:0;overflow-wrap:anywhere;border:1px solid var(--line)}
-.chat-history .two-card {min-height:166px}
+.chat-history .two-card {min-height:72px;padding:8px 10px}
+.chat-history .two-card a {display:inline-flex;align-items:center;min-height:44px}
 .chat-history .two-card.unavailable {min-height:0;font-size:14px;color:var(--muted)}
 /* The transcript restores its own anchor when older pages arrive. */
 .chat-history {overflow-anchor:none;padding-bottom:10px}

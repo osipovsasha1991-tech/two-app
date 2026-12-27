@@ -52,11 +52,11 @@
   line-height: 1.45;
 }
 .list { margin-top: .75rem }
-.card { border: 1px solid var(--line); border-radius: 1rem; padding: 1rem 1rem .25rem }
+.card { border: 1px solid var(--line); border-radius: 1rem; padding: .75rem .75rem .2rem }
 .scope, .legend { color: var(--gold); font-weight: 600 }
 .scope { font-size: .7rem; letter-spacing: .12em; text-transform: uppercase }
 .legend { margin-top: .25rem }
-.card h4 { font: 1.5rem/1.2 Georgia, serif; margin: .25rem 0 .75rem; color:var(--color-link, var(--forest)) }
+.card h4 { font: 1.25rem/1.2 Georgia, serif; margin: .125rem 0 .5rem; color:var(--color-link, var(--forest)) }
 .plan { border-top: 1px solid var(--line); padding: .7rem 0; font-variant-numeric: tabular-nums }
 .plan p, .note { color: var(--muted); font-size: .8rem }
 .line, .total, .actions { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .75rem }

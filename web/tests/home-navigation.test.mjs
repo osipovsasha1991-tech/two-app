@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { russianEntryNoun, selectHomeEvents } from "../src/lib/home-summary-core.mjs";
+import { currentHomeEvent, russianEntryNoun, selectHomeEvents } from "../src/lib/home-summary-core.mjs";
 import { daysInclusive, relationshipDay, buildAutomaticCalendarEvents } from "../src/lib/calendar-core.mjs";
 import { dateInTimeZone } from "../src/lib/notification-time-core.mjs";
 import { buildNotificationCandidates, formatNotificationBody } from "../src/lib/notification-core.mjs";
@@ -213,4 +213,18 @@ test("home calendar navigation opens the exact event day and selected occurrence
   assert.match(calendar, /event\.occurrenceStart === focusEventDate[\s\S]*eventDateKey\(target, target\.occurrenceStart\)/u);
   assert.match(calendar, /if \(selectedDay !== targetDay\) setSelectedDay\(targetDay\)/u);
   assert.match(calendar, /onCreateEventHandled\?\.\(\)/u);
+});
+
+test("home drops timed events at the exact end and preserves local all-day entries", () => {
+  const event={startsAt:"2026-12-27T19:00:00+03:00",endsAt:"2026-12-27T20:00:00+03:00",allDay:false};
+  const today="2026-12-27";
+  const current=(row,time)=>currentHomeEvent(row,Date.parse(today+"T"+time+"+03:00"),today);
+  assert.equal(current(event,"19:59:59"),true);
+  assert.equal(current(event,"20:00:00"),false);
+  assert.equal(current(event,"21:00:00"),false);
+  assert.equal(current({...event,endsAt:null},"19:01:00"),false);
+  assert.equal(current({...event,endsAt:"2026-12-28T00:15:00+03:00"},"23:59:00"),true);
+  assert.equal(current({allDay:true,startsAt:today},"23:59:59"),true);
+  assert.equal(current({allDay:true,startsAt:"2026-12-26",endsAt:today+"T00:00:00Z"},"00:01:00"),false);
+  assert.equal(current({allDay:true,startsAt:"2026-12-26",endsAt:today+"T23:59:59.999Z"},"23:29:00"),true);
 });

@@ -259,3 +259,60 @@ test("Поля дат помещаются в форму, событие на в
     allDay: true, startsAt: "2028-01-02T00:00:00.000Z", endsAt: "2028-01-07T23:59:59.999Z",
   });
 });
+
+test("Ближайшее событие меняется в момент окончания приёма на открытой главной", async ({page}) => {
+  await page.clock.install({time: new Date("2026-12-27T19:58:00+03:00")});
+  await mockSpace(page, () => "person-a");
+  await page.route("**/api/home/summary", route => route.fulfill({json: {
+    nextEvents:[
+      {id:"old", title:"Прошедшая встреча",startsAt:"2026-12-27T15:00:00Z",endsAt:"2026-12-27T16:00:00Z",allDay:false},
+      {id:"now", title:"Приём у врача",startsAt:"2026-12-27T16:00:00Z",endsAt:"2026-12-27T17:00:00Z",allDay:false},
+      {id:"next",title:"Вечерняя прогулка",startsAt:"2026-12-27T19:00:00Z",endsAt:null,allDay:false}
+    ],
+  }}));
+  await page.goto("/space");
+  await expect(page.getByText("Приём у врача",{exact:true})).toBeVisible();
+  await page.clock.fastForward(125000);
+  await expect(page.getByText("Вечерняя прогулка",{exact:true})).toBeVisible();
+  await expect(page.getByText("Приём у врача",{exact:true})).toHaveCount(0);
+});
+
+test("Компактный багаж можно отмечать и дополнять без потери фокуса", async ({page}, testInfo) => {
+  await mockSpace(page, () => "person-a");
+  const tripId = "79080b14-c30b-4a12-a153-e67c84fd1244";
+  const trip = {id:tripId,title:"К морю",country:"Россия",cities:["Сочи"],startsOn:"2027-03-05",endsOn:"2027-03-10",
+    description:"",status:"planned",itineraryCount:0,bookingCount:0,packingCount:6,completedTaskCount:0,taskCount:0};
+  const items = ["Паспорт","Синие брюки","Футболки","Книга","Кроссовки","Купальник"].map((title,i) =>
+    ({id:String(i),tripId,title,quantity:i===2?"3.00":"1.00",category:"Прочее",ready:false}));
+  await page.route("**/api/couples/trips", route => route.fulfill({json:{trips:[trip],packing:items,bookings:[],itinerary:[],tasks:[]}}));
+  await page.route("**/api/couples/trips/items", route => {
+    const body = route.request().postDataJSON();
+    if (route.request().method()==="POST") items.push({...body,id:"added",ready:false});
+    else if (route.request().method()==="PATCH") Object.assign(items.find(row => row.id===body.id)!,body);
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.goto("/space?tab=collection&trip="+tripId);
+  await page.getByText("Список вещей",{exact:true}).first().click();
+  const row=page.getByRole("listitem").filter({hasText:"Синие брюки"});
+  await expect(row).toBeVisible();
+  expect((await row.boundingBox())!.height).toBeLessThanOrEqual(64);
+  await expect(row).not.toContainText("1.00");
+  await row.getByRole("checkbox").click();
+  await expect(row.getByRole("checkbox")).toBeChecked();
+  await expect(row.getByRole("checkbox")).toBeEnabled();
+  await expect(page.getByText("Собрано 1 из 6")).toBeVisible();
+  const input=page.getByLabel("Название вещи");
+  await input.fill("Панама");
+  await input.press("Enter");
+  await expect(page.getByText("Панама",{exact:true})).toBeVisible();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await expect(page.getByText("× 3",{exact:true})).toBeVisible();
+  await input.evaluate(node => node.scrollIntoView({block:"nearest"}));
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath("packing.png")});
+  await page.getByRole("button",{name:"Изменить · Панама"}).click();
+  await page.getByLabel("Количество",{exact:true}).fill("2");
+  await page.getByRole("button",{name:"Сохранить вещь"}).click();
+  await expect(page.getByText("× 2",{exact:true})).toBeVisible();
+});

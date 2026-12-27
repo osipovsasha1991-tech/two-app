@@ -842,7 +842,7 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
             const categoryEntries = kind === "collection" ? entries.filter((item) => (item.collectionCategory ?? "date_idea") === (entry.collectionCategory ?? "date_idea")) : entries;
             const categoryIndex = categoryEntries.findIndex((item) => item.id === entry.id);
             return (
-              <li id={`collection-entry-${entry.id}`} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className={`rounded-xl bg-[var(--color-background)] ${compactPlans ? "p-3" : "p-4"} outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]`}>
+              <li id={`collection-entry-${entry.id}`} key={entry.id} tabIndex={kind === "collection" ? -1 : undefined} className={`rounded-xl bg-[var(--color-background)] ${compactPlans ? "px-3 py-2" : "p-3"} outline-none focus-visible:ring-2 focus-visible:ring-[var(--gold)]`}>
                 {editing === entry.id ? (
                   <div className="grid gap-3">
                     <label className="grid gap-1 text-sm">Название<input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} className="rounded-lg border border-[var(--color-control-border)] bg-white px-3 py-2" /></label>
@@ -854,10 +854,10 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
                     <div className="flex gap-2"><button data-button-variant="primary" type="button" disabled={busy} onClick={() => void saveEdit(entry)} className="rounded-lg bg-[var(--color-primary)] px-3 py-2 text-sm text-white">Сохранить</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-[var(--color-control-border)] px-3 py-2 text-sm">Отмена</button></div>
                   </div>
                 ) : (
-                  <div className={compactPlans ? "flex flex-wrap items-center justify-between gap-2" : "flex items-start justify-between gap-3"}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <h3 className={`font-medium text-[var(--color-text-primary)] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
-                      {kind==="collection"? !["shopping","travel"].includes(entry.collectionCategory??"")&&<ShareButton id={entry.id} type={["task","goal","recipe","place","link","media"].includes(entry.collectionCategory??"")?entry.collectionCategory!:"collection"}/>:["note","habit","goal"].includes(kind)&&<ShareButton id={entry.id} type={kind}/>}
+                      <div className="flex items-center gap-1"><h3 className={`font-medium text-[var(--color-text-primary)] ${entry.completedAt ? "line-through opacity-60" : ""}`}>{entry.title}</h3>
+                      {kind==="collection"? !["shopping","travel"].includes(entry.collectionCategory??"")&&<ShareButton compact id={entry.id} type={["task","goal","recipe","place","link","media"].includes(entry.collectionCategory??"")?entry.collectionCategory!:"collection"}/>:["note","habit","goal"].includes(kind)&&<ShareButton compact id={entry.id} type={kind}/>}</div>
                       {(entry.collectionCategory === "recipe" || entry.collectionCategory === "place") && entry.recipePhotoId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "memories", photoId: entry.recipePhotoId } }))} aria-label={`Открыть фотографию: ${entry.title}`} className="mt-3 block w-full"><Image src={`/api/couples/photos/${entry.recipePhotoId}`} alt={`Фотография: ${entry.title}`} width={960} height={640} unoptimized loading="lazy" className="max-h-64 w-full rounded-xl object-cover" /></button>}
                       {categoryLabel && <p className="mt-1 text-xs font-medium text-[var(--color-accent)]">{categoryLabel}</p>}
                       {entry.description && <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--color-text-secondary)]">{entry.description}</p>}
@@ -866,12 +866,12 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
                       {kind === "note" && entry.updatedAt && <p className="mt-2 text-xs text-[var(--color-text-secondary)]">Изменено {new Date(entry.updatedAt).toLocaleString("ru-RU")}</p>}
                       {entry.startsAt && <p className="mt-2 text-xs text-[var(--color-text-secondary)]">{new Date(entry.startsAt).toLocaleString("ru-RU")}</p>}
                       {entry.url && <a href={entry.url} target="_blank" rel="noreferrer" className="mt-2 inline-block break-all text-sm text-[var(--color-primary)] underline">Открыть ссылку</a>}
-                      {kind === "collection" && <div className="mt-3 flex flex-wrap gap-3">
+                      {kind === "collection" && <div className="mt-1 flex flex-wrap gap-2">
                         {entry.calendarEventId && <button type="button" className="text-sm text-[var(--color-primary)] underline" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", eventId: entry.calendarEventId, eventDate: entry.calendarEventStartsAt } }))}>Открыть в календаре</button>}
                         <button type="button" className="text-sm text-[var(--color-primary)] underline" disabled={busy} onClick={() => openCalendarEditor(entry)}>{entry.calendarEventId ? "Изменить дату" : "Запланировать в календаре"}</button>
                       </div>}
                     </div>
-                    <div className={compactPlans ? "flex max-w-full flex-wrap gap-1" : "flex shrink-0 flex-wrap justify-end gap-2"}>
+                    <div className="entry-actions flex max-w-full flex-wrap items-start justify-end gap-1">
                       {kind === "collection" && <>
                         <button type="button" disabled={busy || categoryIndex === 0} onClick={() => void move(entry, "up")} aria-label="Переместить выше" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↑</button>
                         <button type="button" disabled={busy || categoryIndex === categoryEntries.length - 1} onClick={() => void move(entry, "down")} aria-label="Переместить ниже" className="rounded-lg border border-[var(--color-control-border)] px-2 py-1 text-sm disabled:opacity-40">↓</button>

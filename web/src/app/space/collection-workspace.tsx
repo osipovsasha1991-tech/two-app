@@ -199,10 +199,10 @@ export default function CollectionWorkspace({
     </section>}
     {groups.filter(group => (group === groups[0] && vehiclesMatch) || matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title}>
       <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
       {matches.filter(item => group.ids.includes(item.id)).map((module) => {
         const count = loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
-        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-32 rounded-[1.5rem] border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
+        return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-[60px] rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>
             <span className="flex items-center gap-2 text-xs text-[var(--muted)]">

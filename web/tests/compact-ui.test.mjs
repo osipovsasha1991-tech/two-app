@@ -19,8 +19,9 @@ test("memories and collection use compact headings and denser module cards", () 
   assert.match(photos, /Фото и альбомы/u);
   assert.match(photos, /className="memories-workspace mt-8/u);
   assert.match(collection, /className="collection-workspace mt-8/u);
-  assert.match(collection, /module-card group min-h-32/u);
-  assert.match(css, /\.collection-workspace \.module-card\s*\{[^}]*min-height:\s*128px/isu);
+  assert.match(collection, /module-card group min-h-\[60px\]/u);
+  assert.match(css, /\.collection-workspace \.module-card\s*\{[^}]*min-height:\s*100px/isu);
+  assert.match(css, /@media \(max-width: 639px\)\s*\{\s*\.collection-workspace \.module-card\s*\{[^}]*min-height:\s*60px/isu);
   assert.match(css, /@media \(min-width:\s*440px\)[\s\S]*?@media \(min-width:\s*1024px\)/u);
 });
 

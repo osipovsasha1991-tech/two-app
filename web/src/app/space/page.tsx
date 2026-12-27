@@ -25,7 +25,7 @@ import { NotificationDeviceProvider } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
-import { russianDayCount, russianDayNoun, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
+import { currentHomeEvent, russianDayCount, russianDayNoun, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 
 const tabs = [
@@ -67,7 +67,7 @@ export type HomeSummary = {
   daysFromRelationshipStart?: boolean;
   relationshipDuration?: { years: number; months: number; days: number } | null;
   relationshipStartDate?: string | null;
-  nextEvents?: Array<{ id: string; title: string; startsAt: string; allDay: boolean; category: string; relativeDate?: string }>;
+  nextEvents?: Array<{ id: string; title: string; startsAt: string; endsAt?: string | null; allDay: boolean; category: string; relativeDate?: string }>;
   nextTrip?: { id: string; tripId: string; calendarEventId: string | null; title: string; startsAt: string; allDay: boolean; category: string; daysUntil: number } | null;
   nextTasks?: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
   partnerWishlist?: Array<{ id: string; title: string; category: string; priority: number }>;
@@ -136,7 +136,12 @@ export default function Home() {
   const [blockTarget, setBlockTarget] = useState("");
   const partnerToBlock = profileId && members.length === 2 && members.some(m => m.user_id === profileId)
     ? members.find(m => m.user_id !== profileId)?.user_id : undefined;
-  const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null);
+  const [savedSummary, setHomeSummary] = useState<HomeSummary | null>(null);
+  const [homeTime, setHomeTime] = useState(() => Date.now());
+  const homeToday = new Date(homeTime - new Date(homeTime).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const homeSummary = savedSummary?.nextEvents ? { ...savedSummary,
+    nextEvents: savedSummary.nextEvents.filter(event => currentHomeEvent(event, homeTime, homeToday)),
+  } : savedSummary;
   const homeSummaryRef = useRef<HomeSummary | null>(null);
   const [homeSummaryLoadError, setHomeSummaryLoadError] = useState(false);
   const [homeSummaryRetryCount, setHomeSummaryRetryCount] = useState(0);
@@ -626,13 +631,17 @@ export default function Home() {
   useEffect(() => {
     if (checkingAuth) return;
     let active = true;
+    let request = 0;
     const refresh = async () => {
+      const current = ++request;
+      setHomeTime(Date.now());
       try {
         const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
         const response = await fetch("/api/home/summary", { cache: "no-store", headers: { "X-Two-Time-Zone": timeZone } });
         const result = await response.json();
         if (!response.ok) throw new Error("home_summary_unavailable");
-        if (active) {
+        if (active && current === request) {
+          setHomeTime(Date.now());
           const summary = result as HomeSummary;
           homeSummaryRef.current = summary;
           setHomeSummary(summary);
@@ -644,10 +653,22 @@ export default function Home() {
     };
     void refresh();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 60000);
+    const resume = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener("visibilitychange", resume);
     window.addEventListener("focus", refresh);
     window.addEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh); };
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", resume); window.removeEventListener("focus", refresh); window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh); };
   }, [checkingAuth, couple?.id, homeSummaryRetryCount]);
+
+  const firstEvent = homeSummary?.nextEvents?.[0];
+  useEffect(() => {
+    if (!firstEvent || firstEvent.allDay) return;
+    const deadline = Math.max(Date.parse(firstEvent.endsAt || firstEvent.startsAt), Date.parse(firstEvent.startsAt));
+    const delay = deadline - Date.now() + 1;
+    if (!Number.isFinite(delay) || delay > 86_400_000) return;
+    const timer = window.setTimeout(() => setHomeTime(Date.now()), Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [firstEvent]);
 
   useEffect(() => () => { if (avatarPreview?.startsWith("blob:")) URL.revokeObjectURL(avatarPreview); }, [avatarPreview]);
 
