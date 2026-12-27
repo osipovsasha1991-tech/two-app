@@ -1303,7 +1303,7 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
     await page.locator(".two-confirmation").getByRole("button",{name:"Удалить файл"}).click();
     await expect(link(pdf.name)).toHaveCount(0);
     await api(partner,"GET",src,undefined,404);
-    await page.getByRole("button",{name:"← Все путешествия"}).click();
+    await page.getByRole("button",{name:/^(?:← )?Все путешествия$/}).click();
     await expect(page.getByRole("button",{name:/Тест билетов/})).toBeVisible();
   } finally { await partner.close(); await third.close(); }
 });

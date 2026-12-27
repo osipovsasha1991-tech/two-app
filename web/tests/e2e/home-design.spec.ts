@@ -315,4 +315,6 @@ test("Компактный багаж можно отмечать и допол�
   await page.getByLabel("Количество",{exact:true}).fill("2");
   await page.getByRole("button",{name:"Сохранить вещь"}).click();
   await expect(page.getByText("× 2",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:/^(?:← )?Все путешествия$/}).click();
+  await expect(page.getByRole("button",{name:/К морю/})).toBeVisible();
 });
