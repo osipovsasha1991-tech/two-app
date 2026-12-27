@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 50
     defaults:
       run:
@@ -29,7 +29,7 @@ jobs:
           swift test -Xswiftc -DTWO_LIVE_BETA --filter 'LiveBetaTests|GalleryUploadTests'
           swift test --filter ChatTests
   layout:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 90
     defaults:
       run:

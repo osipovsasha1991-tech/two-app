@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
+import { closeDialogAndWaitForHistory } from "./dialog-history";
 
 const appOrigin = process.env.TWO_E2E_APP_URL;
 const mailpitOrigin = process.env.TWO_E2E_MAILPIT_URL;
@@ -539,10 +540,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await markAllRead.click();
     await expect(markAllRead).toBeDisabled();
     await expect.poll(async () => Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
-    await notificationDialog.getByRole("button", { name: "Закрыть уведомления" }).click();
+    await closeDialogAndWaitForHistory(page, () => closeNotifications.click());
     await expect(notificationDialog).toHaveCount(0);
-    // AppDialog pops its history entry asynchronously after the close animation.
-    await page.waitForFunction(() => !window.history.state?.__twoDialogStack?.length);
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
     expect(Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
