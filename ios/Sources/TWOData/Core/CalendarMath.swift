@@ -244,6 +244,18 @@ extension Summary {
 }
 
 extension Summary.Moment {
+    func isCurrentOrUpcoming(at now: Date) -> Bool {
+        if allDay == true {
+            let today = Dates.day(now)
+            let first = String(startsAt.prefix(10))
+            // Calendar end dates for multi-day all-day events are exclusive.
+            return first >= today || (endsAt.map { String($0.prefix(10)) > today } ?? false)
+        }
+        guard let start = Dates.parse(startsAt) else { return false }
+        if let end = Dates.parse(endsAt), end > start { return now < end }
+        return now <= start
+    }
+
     func label(at now: Date) -> String {
         let key = allDay == true ? String(startsAt.prefix(10)) : startsAt
         let date = Dates.label(key, time:allDay != true)

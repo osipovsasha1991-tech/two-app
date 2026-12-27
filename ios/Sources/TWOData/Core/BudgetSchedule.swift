@@ -94,7 +94,33 @@ struct BudgetSchedule: Codable, Equatable {
     }
     var first: Int { max(0, Self.serial(Dates.day(Date())) - Self.serial(start)) }
 
+    enum Source: Equatable {
+        case income(Int)
+        case debt(Int)
+        case bill(Int)
+        case meter(Int)
+        case goal
+    }
+
     struct Entry {
+        let source: Source
+        let month: String
+        var date: String { month + String(format: "-%02d", day) }
+        var canRecord: Bool {
+            switch source {
+            case .bill, .debt: return value < 0
+            default: return false
+            }
+        }
+
+        // A visible reference in a shared expense, never inferred from an unrelated purchase.
+        var reference: String? {
+            guard canRecord else { return nil }
+            let kind = if case .debt = source { "Долг" } else { "Платёж" }
+            let suffix = occurrence > 1 ? " · №\(occurrence)" : ""
+            return "\(kind) по плану · \(date) · \(title)\(suffix)"
+        }
+        var occurrence = 1
         let day: Int
         let title: String
         let owner: Int
@@ -132,29 +158,37 @@ struct BudgetSchedule: Codable, Equatable {
         let calendar = Calendar(identifier:.gregorian)
         let date = Dates.parse(key+"-01") ?? Date()
         let last = calendar.range(of:.day,in:.month,for:date)?.count ?? 31
-        func add(_ day: Int, _ title: String, _ owner: Int, _ value: Int) {
-            m.entries.append(Entry(day:min(day,last),title:title,owner:owner,value:value))
+        var counts: [String: Int] = [:]
+        func add(_ source: Source, _ day: Int, _ title: String, _ owner: Int, _ value: Int) {
+            var entry = Entry(source: source, month: key, day: min(day, last), title: title, owner: owner, value: value)
+            if let reference = entry.reference {
+                counts[reference, default: 0] += 1
+                entry.occurrence = counts[reference, default: 1]
+            }
+            m.entries.append(entry)
         }
         for (person, pay) in income.enumerated() where !pay.skipped {
             m.income += pay.total
             for (p, value) in zip(pay.parts,pay.payments) where value > 0 {
-                add(p.day,"Зарплата · \(p.pct)%",person,value)
+                add(.income(person), p.day, "Зарплата · \(p.pct)%", person, value)
             }
-            if pay.extra.units > 0 { add(pay.extraDay,"Другой доход",person,pay.extra.units) }
+            if pay.extra.units > 0 { add(.income(person), pay.extraDay, "Другой доход", person, pay.extra.units) }
         }
-        for d in debts where String(d.next.prefix(7)) <= key && String(d.end.prefix(7)) >= key {
+        for (i, d) in debts.enumerated() where String(d.next.prefix(7)) <= key && String(d.end.prefix(7)) >= key {
             let final = d.end.hasPrefix(key)
             m.debts += d.sum.units
-            add(Int((final ? d.end : d.next).suffix(2)) ?? 1,d.name + (final ? " · последний платёж" : ""),d.owner,-d.sum.units)
+            add(
+                .debt(i), Int((final ? d.end : d.next).suffix(2)) ?? 1, d.name + (final ? " · последний платёж" : ""),
+                d.owner, -d.sum.units)
         }
-        for b in bills {
+        for (i, b) in bills.enumerated() {
             m.bills += b.sum.units
-            add(b.day,(b.approx ? "≈ " : "") + b.name,b.owner,-b.sum.units)
-            if b.meter > 0 { add(b.meter,"Передать показания · " + b.name,b.owner,0) }
+            add(.bill(i), b.day, (b.approx ? "≈ " : "") + b.name, b.owner, -b.sum.units)
+            if b.meter > 0 { add(.meter(i), b.meter, "Передать показания · " + b.name, b.owner, 0) }
         }
         if let g = goal, g.payment(i) > 0 {
             m.savings = g.payment(i)
-            add(g.day,g.name,income.count == 1 ? 0 : 2,-m.savings)
+            add(.goal, g.day, g.name, income.count == 1 ? 0 : 2, -m.savings)
         }
         m.entries.sort { a,b in a.day == b.day ? a.value > b.value : a.day < b.day }
         var balance = m.opening
@@ -165,6 +199,52 @@ struct BudgetSchedule: Codable, Equatable {
             if balance < m.low { m.low = balance; m.gap = m.entries[n].day }
         }
         return m
+    }
+
+    func overview(on day: String, offset: Int = 0) -> Month {
+        project(max(0, Self.serial(day) - Self.serial(start)) + offset)
+    }
+
+    func nextPayment(on day: String, recorded: Set<String>) -> Entry? {
+        // Search across month/year boundaries, including payments starting later.
+        for offset in 0..<12 {
+            let month = overview(on: day, offset: offset)
+            let upcoming = month.upcoming(on: day, recorded: recorded)
+            if let first = upcoming.first(where: { $0.canRecord }) ?? upcoming.first(where: { $0.value < 0 }) {
+                return first
+            }
+        }
+        return nil
+    }
+}
+
+extension BudgetSchedule.Month {
+    func upcoming(on day: String, recorded: Set<String>) -> [BudgetSchedule.Entry] {
+        entries.filter { $0.date >= day && !recorded.contains($0.reference ?? "") }
+    }
+}
+
+extension Summary.Moment {
+    // All-day schedule events include the amount in their title, even for personal plans.
+    func homeTitle(hideAmounts: Bool) -> String {
+        guard title.contains("₽") else { return title }
+        if hideAmounts {
+            return title.replacingOccurrences(
+                of: #"\d[\d\s.,]*₽"#, with: "••• ₽", options: .regularExpression)
+        }
+        guard allDay == true && category == "other" else { return title }
+        return title.replacingOccurrences(
+            of: #"\s+·\s+\d[\d\s.,]*₽$"#, with: "", options: .regularExpression)
+    }
+}
+
+extension Ledger {
+    var planReferences: Set<String> {
+        Set(
+            expenses.compactMap { payment in
+                guard payment.currency == "RUB", let note = payment.comment, !note.isEmpty else { return nil }
+                return note
+            })
     }
 }
 
@@ -197,4 +277,28 @@ struct BudgetRequest: Encodable {
     let viewer, scope: String
     let association, revision: String?
     let plan: BudgetSchedule?
+}
+
+// The existing expense API accepts a comment but has no schedule-occurrence foreign key.
+// Only a user-confirmed expense from the shared schedule carries the visible reference.
+struct PlannedExpense {
+    let entry: BudgetSchedule.Entry
+    let revision: String
+
+    func validate(plans: BudgetReply, ledger: Ledger, viewer: String, today: String, paidOn: String) throws {
+        guard plans.viewer == viewer, plans.association != nil, let shared = plans.couple,
+            ledger.members.count == 2, ledger.members.contains(where: { $0.id == viewer }),
+            shared.revision == revision, let reference = entry.reference,
+            entry.month == String(today.prefix(7)), paidOn.hasPrefix(entry.month + "-"),
+            shared.plan.overview(on: today).entries.contains(where: {
+                $0.reference == reference && $0.value == entry.value && $0.source == entry.source
+            })
+        else { throw Failure.conflict }
+        if ledger.planReferences.contains(reference) {
+            throw Failure.input("Этот платёж уже записан. Проверьте расходы пары.")
+        }
+        guard ledger.expenses.count < 200 else {
+            throw Failure.input("Видны только последние 200 расходов. Проверьте историю перед добавлением вручную.")
+        }
+    }
 }

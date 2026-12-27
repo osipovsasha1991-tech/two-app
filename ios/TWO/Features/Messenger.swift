@@ -364,8 +364,8 @@ private struct ChatRoom: View {
             position = history.rows.last?.id
         }
         .onChange(of:store.offline) { _,offline in if !offline && watching { Task { await refresh() } } }
-        .onDisappear { onScreen = false; stop(); cards = [:] }
-        .onChange(of:phase) { _,value in if value == .background { audio = nil; group = nil; stop(); cards = [:] } }
+        .onDisappear { onScreen = false; stop(); cards = [:]; cardRefs = [] }
+        .onChange(of:phase) { _,value in if value == .background { audio = nil; group = nil; stop(); cards = [:]; cardRefs = [] } }
         .task(id:watching) {
             if watching, history.page == nil,
                let cached = await api.repo.cache.history(id,scope:api.scope),
@@ -698,16 +698,28 @@ private struct ChatRoom: View {
             if item.external != nil && store.environment == .production {
                 Button("Открыть ссылку") { open(ref,message:message,external:true) }.minimumTapTarget()
             }
-        } else {
+        } else if archive || cardRefs.contains(ref) {
             Text("Объект больше недоступен").font(.callout).foregroundStyle(Ink.detail)
+        } else if store.offline || issue != nil {
+            Button("Загрузить карточку", systemImage: "arrow.clockwise") {
+                Task { await refresh() }
+            }.minimumTapTarget().disabled(store.offline)
+        } else {
+            Label("Загружаем карточку…", systemImage: "clock").font(.callout).foregroundStyle(Ink.detail)
         }
     }
 
     private func open(_ ref:CardRef,message:String,external:Bool = false) {
         perform {
-            cards[ref] = nil
-            guard let item = try await api.resolve(id,[ref],archived:archive)[ref],
-                  let target = item.target, watching else { throw Failure.missing }
+            let resolved = try await api.resolve(id, [ref], archived: archive)
+            guard watching, store.chat?.scope == api.scope, !archive else { return }
+            guard let item = resolved[ref], let target = item.target else {
+                cards[ref] = nil
+                lastCardsCheck = .distantPast
+                await refresh()
+                return
+            }
+            cards[ref] = item
             if external, let url = item.external, store.environment == .production { openURL(url) }
             else {
                 position = message
@@ -819,7 +831,7 @@ private struct ChatRoom: View {
     private func fail(_ error:Error,reading:Bool = false) async {
         if error is CancellationError { return }
         issue = Failure.message(error)
-        cards = [:]
+        cards = [:]; cardRefs = []
         switch error {
         case ChatFault.resync:
             await api.repo.cache.forgetChats(api.scope)
@@ -889,7 +901,7 @@ private struct ChatRoom: View {
 
     private func resolveCards() async throws {
         let refs = history.rows.compactMap(\.card)
-        if refs == cardRefs && !cards.isEmpty && Date().timeIntervalSince(lastCardsCheck) < 30 { return }
+        if refs == cardRefs && Date().timeIntervalSince(lastCardsCheck) < 30 { return }
         let items = try await api.resolve(id,refs,archived:archive)
         guard watching, !Task.isCancelled else { return }
         lastCardsCheck = Date()

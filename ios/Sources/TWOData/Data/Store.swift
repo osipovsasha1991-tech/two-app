@@ -47,7 +47,12 @@ final class Store {
         return ChatAPI(repo:repository,scope:workspace.scope)
     }
     private(set) var access: AccessState = .starting {
-        didSet { if access != .ready { issuedInvite = nil } }
+        didSet {
+            if access != .ready {
+                issuedInvite = nil
+                finance.clear()
+            }
+        }
     }
     private(set) var workspace: Workspace?
     var membership: Membership { workspace?.membership ?? Membership(couple: nil, members: []) }
@@ -96,8 +101,17 @@ final class Store {
     private var activeScope:Scope?
     var draft = ChatDraft()
     var editors = Set<UUID>()
+    private(set) var finance = FinanceFeed()
     var sessionID = UUID() {
-        didSet { draft.reset(); draft = ChatDraft(); editors.removeAll(); activeScope = nil; issuedInvite = nil }
+        didSet {
+            finance.clear()
+            finance = FinanceFeed()
+            draft.reset()
+            draft = ChatDraft()
+            editors.removeAll()
+            activeScope = nil
+            issuedInvite = nil
+        }
     }
     private(set) var routesSuspended = false
     var canNavigate: Bool { access == .ready && editors.isEmpty && !busy && !offline && !routesSuspended }

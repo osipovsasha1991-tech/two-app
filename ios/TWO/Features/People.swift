@@ -500,10 +500,12 @@ struct Wishes: View {
     }
 
     private func wish(_ item: Wish, planned: Bool) -> some View {
-        VStack(alignment: .leading,spacing: 12) {
-            if item.visibility == "partner" { ChatShare(CardRef(.wish,item.id)) }
+        VStack(alignment: .leading,spacing: 6) {
             if let path = item.imageUrl { Picture(path:path).frame(height: 190).clipShape(RoundedRectangle(cornerRadius: 16)) }
-            Row(icon: item.visibility == "private" ? "lock" : "gift", title: item.title, detail: item.description ?? "")
+            HStack(spacing: 4) {
+                Row(icon: item.visibility == "private" ? "lock" : "gift", title: item.title, detail: item.description ?? "")
+                if item.visibility == "partner" { ChatShare(CardRef(.wish,item.id), compact: true) }
+            }
             Text([item.category == "other" ? "Разное" : item.category, item.priority == 1 ? "Очень хочу" : item.priority == 2 ? "Хочу" : "Было бы приятно"].joined(separator:" · ")).font(.subheadline).foregroundStyle(Ink.detail)
             if let price = item.price, !price.text.isEmpty { Text(ExpenseBreakdown.display(price,currency:item.currency ?? "")) }
             if let url = safeURL(item.url) { Link("Открыть ссылку",destination:url) }

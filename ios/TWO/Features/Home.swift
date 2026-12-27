@@ -112,6 +112,8 @@ struct Home: View {
     @State private var adding = false
     @State private var choosingBackground = false
     @State private var backgroundSaved = false
+    @Environment(\.scenePhase) private var phase
+    @State private var summaryRefresh = 0
     @State private var datesExpanded = false
     @State private var milestone: Milestone?
 
@@ -123,11 +125,11 @@ struct Home: View {
     }
 
     var body: some View {
-        Loaded(fetch: { try await store.repository.home() }) { result in
+        Loaded(refreshToken: summaryRefresh, fetch: { try await store.repository.home() }) { result in
             // The summary is bounded. Keep its dynamic sections mounted while scrolling
             // so that a changing list height cannot repeatedly restart a lazy child's load.
             ScrollView {
-                VStack(alignment:.leading,spacing:20) {
+                VStack(alignment: .leading, spacing: 14) {
                     CachedLabel(saved: result.saved)
                     if showEnvironment {
                         Text(store.environment == .mock ? "Демо" : "Стенд")
@@ -152,6 +154,10 @@ struct Home: View {
                 .padding(.horizontal,Ink.gutter).padding(.top,12).padding(.bottom,40)
                 .frame(maxWidth:720).frame(maxWidth:.infinity)
             }.scrollDismissesKeyboard(.interactively).paper()
+        }
+        .modifier(FinanceLoader())
+        .onChange(of: phase) { _, value in
+            if value == .active && !store.offline { summaryRefresh += 1 }
         }
         .navigationTitle("TWO").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -216,7 +222,7 @@ struct Home: View {
     @ScaledMetric(relativeTo: .largeTitle) private var counterSize = 38
 
     private var quickActions: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Под рукой").editorial()
                 Spacer()
@@ -299,7 +305,7 @@ struct Home: View {
                 }
             }
             .padding(16).padding(.trailing, expandable ? 26 : 0)
-            .frame(maxWidth: .infinity, minHeight: 170, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, minHeight: 145, alignment: .bottomLeading)
             .overlay(alignment: .trailing) {
                 if expandable { Image(systemName: datesExpanded ? "chevron.up" : "chevron.down").padding().accessibilityHidden(true) }
             }.foregroundStyle(.white)
@@ -328,13 +334,25 @@ struct Home: View {
     static func days(_ n: Int) -> String { CivilDay.noun(n) }
 
     @ViewBuilder private func agenda(_ data: Summary,now:Date) -> some View {
-        if let event = data.nextEvents?.first {
+        VStack(alignment: .leading, spacing: 0) {
+            nextEvent(data, now: now)
+            HomeFinance(spending: data.financeOverview ?? [])
+                .onChange(of: data.nextEvents?.first?.isCurrentOrUpcoming(at: now)) { was, current in
+                    if was == true && current == false && !store.offline { summaryRefresh += 1 }
+                }
+        }
+        remainingAgenda(data)
+    }
+
+    @ViewBuilder private func nextEvent(_ data: Summary, now: Date) -> some View {
+        if let event = data.nextEvents?.first(where: { $0.isCurrentOrUpcoming(at: now) }) {
             Button { nav.go(event.calendarRoute) } label: {
-                HStack(alignment: .bottom, spacing: 12) {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         Kicker("Ближайшее событие")
-                        Text(event.title).font(.system(.title2, design: .serif))
-                        Text(event.label(at: now)).font(.subheadline)
+                        Text(event.homeTitle(hideAmounts: store.finance.hidden))
+                            .font(.system(.title2, design: .serif))
+                        Label(event.label(at: now), systemImage: "calendar").font(.subheadline)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "arrow.right").frame(width: 34, height: 34)
@@ -347,12 +365,14 @@ struct Home: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16)).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("home.event." + event.id)
-        }
-        if data.nextEvents != nil {
+        } else if data.nextEvents != nil {
             Button("Создать событие", systemImage: "plus") {
                 nav.go(SpaceRoute(tab: .calendar, newEvent: true))
             }.buttonStyle(SoftButton()).disabled(store.offline)
         }
+    }
+
+    @ViewBuilder private func remainingAgenda(_ data: Summary) -> some View {
         if let trip = data.nextTrip, let id = trip.tripId {
             VStack(alignment:.leading,spacing:10) {
                 Text("Поездка").editorial(.title2)
@@ -404,17 +424,6 @@ struct Home: View {
         }
         ForEach(Array((data.suggestions ?? []).enumerated()),id:\.offset) { _, hint in
             NavigationLink(value: Destination.preferences) { Row(icon: "sparkles", title: hint.answer, detail: "От партнёра · " + hint.category).card() }
-        }
-        if let spending = data.financeOverview, !spending.isEmpty {
-            Kicker("Расходы с начала месяца")
-            NavigationLink(value: Destination.finance(nil)) {
-                VStack(spacing:12) {
-                    ForEach(spending,id:\.currency) { amount in
-                        Row(icon: "creditcard", title: ExpenseBreakdown.display(amount.amount, currency: amount.currency),
-                            detail: amount.expenseCount.map { "Покупок · \($0)" } ?? "")
-                    }
-                }.card()
-            }
         }
         if milestone == nil { NavigationLink(value: Destination.dates) { Row(icon: "heart", title: "Памятные даты").card() } }
     }

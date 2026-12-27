@@ -6,6 +6,8 @@ import FoundationNetworking
 
 // In-memory fixture backend. It has no reference to HTTPS, a shared cookie store or a real account.
 actor MockServer: Transport {
+    private var sharedBudget: BudgetReply.Record?
+    private var personalBudget: BudgetReply.Record?
     private var offline: Bool
     var chatFixture: MockConversation?
     private var solo = false
@@ -48,9 +50,31 @@ actor MockServer: Transport {
         self.slowHome = slowHome
         self.offline = offline
         self.paired = paired
+        if populated && paired {
+            let today = Dates.day(Date())
+            let day = Int(today.suffix(2)) ?? 1
+            var plan = BudgetSchedule(shared: true, start: String(today.prefix(7)))
+            plan.income[0] = .init(amount: "80000", parts: [.init(day: 1, pct: 100)], skipped: false)
+            plan.income[1] = .init(amount: "60000", parts: [.init(day: 1, pct: 100)], skipped: false)
+            plan.bills = [
+                .init(cat: 4, name: "Аренда", owner: 2, sum: "54000", day: 1),
+                .init(cat: 1, name: "Интернет", sum: "900", day: day),
+            ]
+            plan.debts = [
+                .init(
+                    name: "Автокредит", owner: 1, amount: "165000", sum: "16500",
+                    next: plan.start + "-01", end: BudgetSchedule.month(plan.start, 9) + "-01")
+            ]
+            plan.goal = .init(name: "Отпуск у моря", sum: "20000", target: "120000", saved: "60000", day: 31)
+            sharedBudget = .init(revision: UUID().uuidString, plan: plan)
+            var personal = BudgetSchedule(shared: false, start: plan.start)
+            personal.income[0] = plan.income[0]
+            personal.bills = [.init(cat: 5, name: "Фитнес", sum: "3500", day: day)]
+            personalBudget = .init(revision: UUID().uuidString, plan: personal)
+        }
         if !owner { couple["role"] = "member" }
         demoImage = image
-        let date = Dates.instant(Dates.calendar().date(bySettingHour: 20, minute: 30, second: 0, of: Date()) ?? Date())
+        let date = Dates.instant(Dates.calendar().nextDate(after: Date(), matching: DateComponents(hour: 20, minute: 30), matchingPolicy: .nextTime) ?? Date())
         tables["events"] = [["id":.s(event), "title":"Ужин на набережной", "occurrenceStart":.s(date),
                               "startsAt":.s(date), "canEdit":.flag(true), "scope":"couple", "visibility":"partner",
                               "recurrence":.object(["frequency":"none"]), "category":"date", "location":"Казань"]]
@@ -360,6 +384,32 @@ actor MockServer: Transport {
             guard signedIn && paired && !isolatedGuest && !solo, let chatFixture,
                   request.value(forHTTPHeaderField:"X-Two-Account") == "me" else { return try answer([:],403) }
             return try chatFixture.answer(request,params:params,fields:body,tables:&tables)
+        }
+        if path == "/api/finance/schedule" {
+            guard signedIn && !isolatedGuest && request.value(forHTTPHeaderField: "Cookie") != nil else {
+                return try answer([:], 401)
+            }
+            let association = paired && !solo ? "mock-pair" : nil
+            if method != "GET" {
+                let shared = body["scope"]?.text == "couple"
+                let old = shared ? sharedBudget : personalBudget
+                guard body["viewer"]?.text == "me", old?.revision == body["revision"]?.text,
+                    !shared || (association != nil && body["association"]?.text == association)
+                else { return try answer([:], 409) }
+                var replacement: BudgetReply.Record?
+                if method == "PUT" {
+                    let bytes = try JSONEncoder().encode(body["plan"])
+                    replacement = .init(
+                        revision: uuid, plan: try JSONDecoder().decode(BudgetSchedule.self, from: bytes))
+                } else if method != "DELETE" {
+                    return try answer([:], 400)
+                }
+                if shared { sharedBudget = replacement } else { personalBudget = replacement }
+            }
+            let result = BudgetReply(
+                viewer: "me", association: association, partner: association == nil ? nil : "Миша",
+                personal: personalBudget, couple: association == nil ? nil : sharedBudget)
+            return Reply(status: 200, data: try JSONEncoder().encode(result))
         }
         guard let r = Resource(rawValue: String(path.dropFirst(5))) else { return try answer([:], 404) }
         if r == .check { return try answer(["accountExists":.flag(body["email"] == "anna@example.invalid")]) }

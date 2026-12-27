@@ -14,7 +14,7 @@ enum Ink {
     static let wash = Color(red: 34/255, green: 63/255, blue: 50/255)
     static let gutter: CGFloat = 20
     static let radius: CGFloat = 18
-    static let gap: CGFloat = 16
+    static let gap: CGFloat = 10
 }
 
 struct EveningImage: View {
@@ -42,7 +42,7 @@ extension View {
     }
 
     func card() -> some View {
-        padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
             .background(Ink.surface, in: RoundedRectangle(cornerRadius: Ink.radius, style: .continuous))
             .tint(Ink.leaf)
     }
@@ -227,8 +227,8 @@ struct Row: View {
     let title: String
     var detail = ""
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).foregroundStyle(Ink.leaf).frame(width: 36, height: 36).background(Ink.wash, in: Circle()).accessibilityHidden(true)
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Ink.leaf).frame(width: 32, height: 32).background(Ink.wash, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
                 if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Ink.detail) }
@@ -246,6 +246,8 @@ struct Editor<Content: View>: View {
     @State private var problem: String?
     let title: String
     var action = "Сохранить"
+    var pinnedAction = false
+    private var showsPinnedAction: Bool { pinnedAction && sharingConsent == nil && action != "Сохранить" }
     var valid = true
     var cancellable = false
     var sharingConsent: Binding<Bool>? = nil
@@ -260,8 +262,8 @@ struct Editor<Content: View>: View {
         NavigationStack {
             Form {
                 content()
-                if let problem { Issue(message: problem) }
-                if action != "Сохранить" {
+                if !showsPinnedAction, let problem { Issue(message: problem) }
+                if action != "Сохранить" && !showsPinnedAction {
                     Button(action: {
                         if sharingConsent?.wrappedValue == false { confirmingShare=true }
                         else { submit() }
@@ -283,14 +285,44 @@ struct Editor<Content: View>: View {
             }
             .disabled(saving).paper().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(saving && cancellable ? "Остановить" : "Отмена") {
-                        if saving { pending?.cancel() } else {
-                            if traceProfile { NativeTrace.record(.cancelEdit) }
-                            close()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsPinnedAction {
+                    VStack(spacing: 8) {
+                        if let problem { Issue(message: problem) }
+                        Button(action: submit) {
+                            Group {
+                                if saving {
+                                    ProgressView().tint(Ink.paper)
+                                } else {
+                                    Text(action).font(.headline).foregroundStyle(Ink.paper)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(Ink.champagne, in: RoundedRectangle(cornerRadius: 16))
                         }
-                    }.disabled(saving && !cancellable).accessibilityIdentifier("editor.cancel")
+                        .buttonStyle(.plain).disabled(!valid || saving).accessibilityIdentifier("editor.save")
+                    }
+                    .padding(.horizontal, Ink.gutter).padding(.vertical, 10).background(Ink.surface)
+                }
+            }
+            .toolbar {
+                if showsPinnedAction {
+                    ToolbarItem(placement: .principal) { Text(title).editorial(.title3) }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Закрыть", systemImage: "xmark", action: close)
+                            .disabled(saving).accessibilityIdentifier("editor.cancel")
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(saving && cancellable ? "Остановить" : "Отмена") {
+                            if saving {
+                                pending?.cancel()
+                            } else {
+                                if traceProfile { NativeTrace.record(.cancelEdit) }
+                                close()
+                            }
+                        }.disabled(saving && !cancellable).accessibilityIdentifier("editor.cancel")
+                    }
                 }
                 if action == "Сохранить" {
                     ToolbarItem(placement: .confirmationAction) {

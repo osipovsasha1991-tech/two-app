@@ -15,6 +15,8 @@ private enum TransactionType: String, CaseIterable, Identifiable {
 private struct PaymentSelection: Identifiable {
     let kind: TransactionType
     var payment: Payment?
+    var quick = false
+    var planned: PlannedExpense?
     let id = UUID()
 }
 
@@ -22,8 +24,10 @@ struct Finance: View {
     @Environment(Store.self) private var store
     let tripID: String?
     var focus: String?
+    let report: Bool
     @State private var period = "month"
-    init(tripID:String?,focus:String? = nil) {
+    init(tripID: String?, focus: String? = nil, report: Bool = false) {
+        self.report = report
         self.tripID = tripID
         self.focus = focus
         _period = State(initialValue:focus == nil ? "month" : "all")
@@ -38,15 +42,11 @@ struct Finance: View {
     }
 
     var body: some View {
-        #if TWO_LIVE_BETA || TWO_PRODUCTION
-        if store.membership.couple == nil && tripID == nil {
-            Page { FinancePlanner() }.navigationTitle("Финансы")
+        if tripID == nil && focus == nil && !report {
+            FinancePlanner()
         } else {
             accounting
         }
-        #else
-        accounting
-        #endif
     }
 
     private var accounting: some View {
@@ -60,12 +60,6 @@ struct Finance: View {
                 (currency.isEmpty || currency == $0.currency)
             }
             Page {
-                #if TWO_LIVE_BETA || TWO_PRODUCTION
-                if tripID == nil && focus == nil {
-                    FinancePlanner()
-                    Text("Расходы и взаиморасчёты").editorial()
-                }
-                #endif
                 if let focus {
                     if let payment = book.expenses.first(where:{ $0.id == focus }) {
                         Kicker("Выбранный расход")
@@ -103,7 +97,37 @@ struct Finance: View {
                     EmptyPanel(icon: "wallet.bifold", title: "Расходы за период", message: "Добавьте первую покупку. Здесь появятся суммы каждого участника, категории и баланс по валютам.",
                                button: store.offline ? nil : "Добавить расход") { selection = PaymentSelection(kind: .expense) }
                 } else if let groups = try? ExpenseBreakdown.group(rows) {
-                    ForEach(groups) { group in breakdown(group, book) }
+                    if report {
+                        reportSummary(groups, book)
+                        Button("Записать расход", systemImage: "plus") {
+                            selection = PaymentSelection(kind: .expense, quick: true)
+                        }.buttonStyle(ForestButton()).disabled(store.offline)
+                        if !rows.isEmpty {
+                            Text("Покупки").editorial()
+                            ForEach(rows) { payment in
+                                DisclosureGroup {
+                                    row(payment, .expense, book)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(payment.title ?? payment.category ?? "Расход").font(
+                                                .body.weight(.medium))
+                                            Text(Dates.label(payment.paidOn) + " · " + name(payment.paidBy, book))
+                                                .font(.footnote).foregroundStyle(Ink.detail)
+                                        }
+                                        Spacer()
+                                        Text(ExpenseBreakdown.display(payment.amount, currency: payment.currency))
+                                            .font(.subheadline.monospacedDigit())
+                                    }.frame(minHeight: 48).foregroundStyle(Ink.text)
+                                }
+                                Divider()
+                            }
+                        } else {
+                            Text("Нет покупок с такими фильтрами.").font(.subheadline)
+                        }
+                    } else {
+                        ForEach(groups) { group in breakdown(group, book) }
+                    }
                 } else {
                     Issue(message: "Не удалось рассчитать итог. Проверьте суммы в истории.")
                 }
@@ -119,7 +143,7 @@ struct Finance: View {
                 if !book.budgets.isEmpty { Kicker("Бюджеты") }
                 if book.budgets.count >= 100 { Text("Показано до 100 бюджетов.").font(.footnote) }
                 ForEach(book.budgets) { row($0, .budget, book) }
-                if !rows.isEmpty {
+                if !report && !rows.isEmpty {
                     Text("История").editorial()
                     ForEach(rows) { row($0, .expense, book) }
                 }
@@ -152,10 +176,31 @@ struct Finance: View {
                 }.disabled(store.offline).accessibilityIdentifier("finance.new")
             }
             .sheet(item: $selection) { PaymentEditor(selection: $0, ledger: book, tripID: tripID, payer: store.userID) }
-        }.navigationTitle("Финансы")
+        }.navigationTitle(report ? (store.membership.solo ? "Расходы" : "Расходы пары") : "Финансы")
     }
 
     private func reset() { filter = ""; currency = ""; participant = "" }
+
+    private func reportSummary(_ groups: [ExpenseBreakdown], _ book: Ledger) -> some View {
+        VStack(spacing: 12) {
+            ForEach(groups) { group in
+                Text(group.display(group.total)).editorial(.largeTitle).monospacedDigit()
+                    .accessibilityIdentifier("finance.total")
+            }
+            Text("Покупки за период · Отдельно от плана").font(.footnote).foregroundStyle(Ink.detail)
+            DisclosureGroup("По категориям и участникам") {
+                ForEach(groups) { group in
+                    ForEach(book.members) { member in
+                        LabeledContent(name(member.id, book), value: group.display(group.paid[member.id] ?? 0))
+                    }
+                    Divider()
+                    ForEach(group.categories.keys.sorted(), id: \.self) { category in
+                        LabeledContent(category, value: group.display(group.categories[category] ?? 0))
+                    }
+                }
+            }.font(.subheadline)
+        }.card()
+    }
 
     private func breakdown(_ group: ExpenseBreakdown, _ book: Ledger) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -218,6 +263,20 @@ struct Finance: View {
     }
 }
 
+struct QuickExpense: View {
+    let ledger: Ledger
+    let payer: String
+    var planned: BudgetSchedule.Entry?
+    var planRevision: String?
+
+    var body: some View {
+        let linked = planned.flatMap { entry in planRevision.map { PlannedExpense(entry: entry, revision: $0) } }
+        PaymentEditor(
+            selection: PaymentSelection(kind: .expense, quick: true, planned: linked),
+            ledger: ledger, tripID: nil, payer: payer)
+    }
+}
+
 private struct PaymentEditor: View {
     let selection: PaymentSelection
     let ledger: Ledger
@@ -259,10 +318,112 @@ private struct PaymentEditor: View {
             fields["fromUserId"] = .s(payer)
             fields["settledOn"] = .s(today)
         }
+        if selection.quick {
+            fields["category"] = selection.planned == nil ? "Продукты" : "Дом"
+            if let planned = selection.planned {
+                let entry = planned.entry
+                fields["amount"] = .s(NSDecimalNumber(decimal: Decimal(-entry.value) / 100).stringValue)
+                fields["title"] = .s(entry.title)
+                fields["comment"] = .optional(entry.reference)
+            }
+        }
         _data = State(initialValue: fields)
     }
 
+    @State private var details = false
+    @Environment(\.dynamicTypeSize) private var type
+    private let categories = [
+        ("Продукты", "basket"), ("Кафе", "cup.and.saucer"), ("Такси", "car"),
+        ("Дом", "house"), ("Другое", "ellipsis.circle"),
+    ]
+
+    private var quickForm: some View {
+        let f = FieldsForm(data: $data)
+        let members = ledger.members.map { ($0.id, $0.id == store.userID ? "Вы" : $0.displayName ?? "Партнёр") }
+        let amount = f.value("amount")
+        let category = f.value("category")
+        let layout =
+            type >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+        return Editor(title: "Новый расход", action: "Записать расход", pinnedAction: true, save: save) {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Сумма, ₽").font(.subheadline).foregroundStyle(Ink.detail)
+                    TextField("0", text: amount).font(.largeTitle).monospacedDigit().keyboardType(.decimalPad)
+                        .accessibilityLabel("Сумма в рублях").accessibilityIdentifier("expense.amount")
+                }
+            }
+            Section("Категория") {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 170 : 96), spacing: 8)],
+                    alignment: .leading, spacing: 8
+                ) {
+                    ForEach(categories.indices, id: \.self) { i in
+                        let option = categories[i]
+                        let active = category.wrappedValue == option.0
+                        Button {
+                            category.wrappedValue = option.0
+                        } label: {
+                            Label(option.0, systemImage: option.1)
+                                .font(.footnote.weight(.medium)).minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(active ? Ink.paper : Ink.text)
+                                .background(active ? Ink.gold : Ink.wash, in: RoundedRectangle(cornerRadius: 13))
+                        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                if let custom = ledger.categories?.filter({ name in !categories.contains { $0.0 == name } }),
+                    !custom.isEmpty
+                {
+                    Menu {
+                        ForEach(custom, id: \.self) { name in Button(name) { category.wrappedValue = name } }
+                    } label: {
+                        Text(
+                            categories.contains { $0.0 == category.wrappedValue }
+                                ? "Другие категории" : category.wrappedValue)
+                    }
+                }
+            }
+            Section {
+                layout {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Кто платил").font(.footnote).foregroundStyle(Ink.detail)
+                        f.choice("paidBy", "Кто платил", members).labelsHidden().pickerStyle(.menu)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Как делить").font(.footnote).foregroundStyle(Ink.detail)
+                        f.choice("splitMethod", "Как делить", [("equal", "Поровну"), ("payer", "На плательщика")])
+                            .labelsHidden().pickerStyle(.menu)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                DisclosureGroup(isExpanded: $details) {
+                    f.text("title", "На что потратили")
+                    DatePicker(
+                        "Дата покупки",
+                        selection: Binding(
+                            get: { Dates.parse(data["paidOn"]?.text) ?? Date() },
+                            set: { data["paidOn"] = .s(Dates.day($0)) }), displayedComponents: .date)
+                } label: {
+                    Text("Название и дата")
+                }
+                if let reference = selection.planned?.entry.reference {
+                    Text("Комментарий для двоих\n" + reference).font(.footnote).foregroundStyle(Ink.detail)
+                }
+            } footer: {
+                Text(
+                    ledger.members.count == 1
+                        ? "Расход сохранится отдельно от плана." : "Расход увидите оба. План останется прежним.")
+            }
+        }
+        .onAppear { if selection.planned != nil { details = true } }
+    }
+
     var body: some View {
+        if selection.quick { quickForm } else { fullForm }
+    }
+
+    @ViewBuilder private var fullForm: some View {
         let f = FieldsForm(data: $data)
         let members = ledger.members.map { ($0.id, $0.displayName ?? "Участник") }
         Editor(title: selection.kind.name, save: save) {
@@ -326,6 +487,22 @@ private struct PaymentEditor: View {
         guard let amount = request["amount"]?.text, amount.range(of: #"^\d{1,14}(\.\d{1,4})?$"#, options: .regularExpression) != nil,
               let decimal = Decimal(string: amount), decimal > 0 else {
             throw Failure.input("Введите положительную сумму с точностью до четырёх знаков.")
+        }
+        if selection.quick && (request["title"]?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request["title"] = request["category"]
+        }
+        if let planned = selection.planned {
+            guard request["paidOn"]?.text.hasPrefix(planned.entry.month + "-") == true else {
+                throw Failure.input("Дата покупки должна быть в месяце платежа.")
+            }
+            let session = store.sessionID
+            let response = try await store.client.raw(FinanceFeed.path)
+            let plans = try JSONDecoder().decode(BudgetReply.self, from: response.data)
+            let ledger: Ledger = try await store.repository.get(.finance, query: ["period": "month"])
+            guard store.sessionID == session else { throw CancellationError() }
+            try planned.validate(
+                plans: plans, ledger: ledger, viewer: store.userID, today: Dates.day(Date()),
+                paidOn: request["paidOn"]?.text ?? "")
         }
         if selection.kind == .settlement {
             request["toUserId"] = .optional(ledger.members.first { $0.id != data["fromUserId"]?.text }?.id)

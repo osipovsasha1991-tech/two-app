@@ -2,6 +2,22 @@ import XCTest
 @testable import TWOData
 
 final class BudgetScheduleTests: XCTestCase {
+    func testHomeExpiresAtEndRatherThanMidnight() throws {
+        let start = "2026-12-27T19:00:00+03:00"
+        let end = "2026-12-27T20:00:00+03:00"
+        var event = Summary.Moment(id: "visit", title: "Приём", startsAt: start, tripId: nil, category: nil,
+            calendarEventId: nil, daysUntil: 0, endsAt: end, allDay: false)
+        XCTAssertTrue(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-27T16:30:00Z"))))
+        XCTAssertFalse(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse(end))))
+        XCTAssertFalse(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-27T21:00:00+03:00"))))
+        event.endsAt = nil
+        XCTAssertFalse(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse(end))))
+        let day = Summary.Moment(id: "day", title: "День", startsAt: "2026-12-27", tripId: nil, category: nil,
+            calendarEventId: nil, daysUntil: 0, endsAt: "2026-12-29", allDay: true)
+        XCTAssertTrue(day.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-28"))))
+        XCTAssertFalse(day.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-29"))))
+    }
+
     func testSplit() {
         for n in 1...6 {
             let pay = BudgetSchedule.Income(amount:"8 550,23",parts:BudgetSchedule.Income.split(n),skipped:false)
@@ -44,5 +60,142 @@ final class BudgetScheduleTests: XCTestCase {
             running += p.project(i).total
         }
         XCTAssertEqual(try JSONDecoder().decode(BudgetSchedule.self,from:JSONEncoder().encode(p)),p)
+    }
+
+    func testHomeMasksCalendarAmountsWithoutChangingEvent() {
+        let title = "Зарплата · Анна · 80 000,75 ₽"
+        let event = Summary.Moment(
+            id: "1", title: title, startsAt: "2026-12-27", tripId: nil, category: "other",
+            calendarEventId: nil, daysUntil: 0, allDay: true)
+        XCTAssertEqual(event.homeTitle(hideAmounts: false), "Зарплата · Анна")
+        XCTAssertEqual(event.homeTitle(hideAmounts: true), "Зарплата · Анна · ••• ₽")
+        XCTAssertEqual(event.title, title)
+        let dinner = Summary.Moment(
+            id: "2", title: "Ужин в 20:30", startsAt: "2026-12-27", tripId: nil, category: "other",
+            calendarEventId: nil, daysUntil: 0, allDay: false)
+        XCTAssertEqual(dinner.homeTitle(hideAmounts: true), "Ужин в 20:30")
+    }
+
+    func testCompactForecastAndRecordedPayment() throws {
+        var p = BudgetSchedule(shared: true, start: "2026-12")
+        p.income[0] = .init(amount: "80000", skipped: false)
+        p.income[1] = .init(amount: "60000", skipped: false)
+        p.bills = [
+            .init(name: "Аренда", sum: "54000", day: 5),
+            .init(name: "Интернет", sum: "900", day: 28, meter: 27),
+        ]
+        p.debts = [.init(name: "Кредит", sum: "16500", next: "2026-12-14", end: "2027-01-14")]
+        p.goal = .init(name: "Отпуск", sum: "20000", target: "120000", saved: "60000", day: 30)
+        let day = "2026-12-27"
+        XCTAssertEqual(p.overview(on: day).total, 4_860_000)
+        let bill = try XCTUnwrap(p.nextPayment(on: day, recorded: []))
+        XCTAssertEqual(bill.source, .bill(1))
+        XCTAssertEqual(bill.date, "2026-12-28")
+        let ref = try XCTUnwrap(bill.reference)
+        let recorded: Set<String> = [ref]
+        XCTAssertEqual(p.nextPayment(on: day, recorded: recorded)?.source, .goal)
+        XCTAssertEqual(p.nextPayment(on: "2026-12-31", recorded: recorded)?.date, "2027-01-05")
+        XCTAssertEqual(p.nextPayment(on: "2027-01-25", recorded: recorded)?.date, "2027-01-28")
+        XCTAssertEqual(p.overview(on: day).total, 4_860_000)
+        p.bills[1].sum = "1500"
+        XCTAssertEqual(p.overview(on: day).total, 4_800_000)
+        XCTAssertEqual(p.overview(on: day, offset: 2).total, 6_450_000)
+        XCTAssertEqual(p.overview(on: "2026-11-30").key, "2026-12")
+    }
+
+    func testDistinctIdenticalPaymentsAndMonthEnd() throws {
+        var p = BudgetSchedule(shared: true, start: "2028-02")
+        let bill = BudgetSchedule.Bill(name: "Телефон", sum: "700", day: 31)
+        p.bills = [bill, bill]
+        let one = try XCTUnwrap(p.nextPayment(on: "2028-01-31", recorded: []))
+        XCTAssertEqual(one.date, "2028-02-29")
+        let ref = try XCTUnwrap(one.reference)
+        let two = try XCTUnwrap(p.nextPayment(on: "2028-02-29", recorded: [ref]))
+        XCTAssertEqual(two.source, .bill(1))
+        XCTAssertNotEqual(one.reference, two.reference)
+        XCTAssertEqual(
+            p.nextPayment(on: "2028-02-29", recorded: [ref, try XCTUnwrap(two.reference)])?.date, "2028-03-31")
+        XCTAssertNil(BudgetSchedule(shared: false).nextPayment(on: "2028-02-01", recorded: []))
+    }
+
+    @MainActor func testSharedFeedIsScopedToOneSession() async throws {
+        let client = Client(environment: .mock, transport: MockServer(populated: true), vault: MemoryVault())
+        let repo = Repository(client: client, cache: OfflineCache())
+        _ = try await client.write(
+            .login, body: Login(email: "example@example.invalid", password: UUID().uuidString), as: Acknowledged.self)
+        let store = Store(repository: repo)
+        await store.restore()
+        let feed = store.finance
+        let now = Dates.day(Date())
+        await feed.refresh(store, day: now)
+        XCTAssertEqual(feed.plans?.couple?.plan.overview(on: now).total, 4_860_000)
+        XCTAssertNotNil(feed.ledger)
+        XCTAssertNotNil(feed.plans?.personal)
+        let payment = try XCTUnwrap(feed.plans?.couple?.plan.nextPayment(on: now, recorded: []))
+        let marker = try XCTUnwrap(payment.reference)
+        let plans = try XCTUnwrap(feed.plans)
+        let before = try XCTUnwrap(feed.ledger)
+        let draft = PlannedExpense(entry: payment, revision: try XCTUnwrap(plans.couple?.revision))
+        XCTAssertNoThrow(
+            try draft.validate(plans: plans, ledger: before, viewer: store.userID, today: now, paidOn: now))
+        XCTAssertThrowsError(try draft.validate(plans: plans, ledger: before, viewer: "other", today: now, paidOn: now))
+        XCTAssertThrowsError(
+            try draft.validate(plans: plans, ledger: before, viewer: store.userID, today: now, paidOn: "2000-01-01"))
+        let stale = PlannedExpense(entry: payment, revision: "old")
+        XCTAssertThrowsError(
+            try stale.validate(plans: plans, ledger: before, viewer: store.userID, today: now, paidOn: now))
+        try await store.change(
+            .finance, .post,
+            [
+                "kind": "expense", "title": .s(payment.title), "currency": "RUB",
+                "amount": "900", "paidOn": .s(now), "comment": .s(marker), "paidBy": "me", "category": "Дом",
+                "splitMethod": "equal",
+            ])
+        await feed.refresh(store, day: now)
+        XCTAssertTrue(feed.recorded.contains(marker))
+        let after = try XCTUnwrap(feed.ledger)
+        XCTAssertThrowsError(
+            try draft.validate(plans: plans, ledger: after, viewer: store.userID, today: now, paidOn: now))
+        XCTAssertEqual(feed.plans?.couple?.plan.overview(on: now).total, 4_860_000)
+        feed.hidden = true
+        store.sessionID = UUID()
+        XCTAssertFalse(store.finance.hidden)
+        XCTAssertNil(store.finance.plans)
+        XCTAssertNil(store.finance.ledger)
+        await feed.refresh(store, day: now)
+        XCTAssertNil(feed.plans)
+    }
+
+    @MainActor func testPersonalPlanInSoloSpaceAndOfflineClearing() async throws {
+        let client = Client(environment: .mock, transport: MockServer(paired: false), vault: MemoryVault())
+        let repo = Repository(client: client, cache: OfflineCache())
+        _ = try await client.write(
+            .login, body: Login(email: "example@example.invalid", password: UUID().uuidString), as: Acknowledged.self)
+        let store = Store(repository: repo)
+        await store.restore()
+        let now = Dates.day(Date())
+        XCTAssertEqual(store.access, .setup)
+        await store.finance.refresh(store, day: now)
+        XCTAssertNil(store.finance.plans)
+        try await store.change(.create, .post, ["name": "Дом"])
+        await store.restore()
+        XCTAssertTrue(store.membership.solo)
+        let feed = store.finance
+        await feed.refresh(store, day: now)
+        XCTAssertNotNil(feed.plans)
+        XCTAssertNil(feed.plans?.couple)
+        XCTAssertNil(feed.plans?.association)
+        let plan = BudgetSchedule(shared: false)
+        let request = BudgetRequest(
+            viewer: store.userID, scope: "personal", association: nil, revision: nil, plan: plan)
+        let payload = try JSONEncoder().encode(request)
+        try await store.mutation { _ = try await client.raw(FinanceFeed.path, method: .put, body: payload) }
+        await feed.refresh(store, day: now)
+        XCTAssertEqual(feed.plans?.personal?.plan, plan)
+        XCTAssertTrue(feed.personal)
+        store.offline = true
+        await feed.refresh(store, day: now)
+        XCTAssertNil(feed.plans)
+        XCTAssertNil(feed.ledger)
     }
 }

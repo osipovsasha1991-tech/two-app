@@ -90,6 +90,7 @@ struct Summary: Codable {
         let tripId, category, calendarEventId: String?
         let daysUntil: Int?
         var relativeDate: String?
+        var endsAt: String?
         let allDay: Bool?
         var seriesOccurrenceStart: String?
 

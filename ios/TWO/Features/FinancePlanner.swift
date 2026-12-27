@@ -1,80 +1,8 @@
 import SwiftUI
 
-#if TWO_LIVE_BETA || TWO_PRODUCTION
-private let budgetEndpoint = "/api/finance/schedule"
 private typealias Plan = BudgetSchedule
 
-private func roubles(_ value: Int) -> String {
-    (Decimal(value) / 100).formatted(.currency(code:"RUB").precision(.fractionLength(0...2)).locale(Locale(identifier:"ru_RU")))
-}
-
-private func monthTitle(_ key: String) -> String {
-    guard let date = Dates.parse(key + "-01") else { return key }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier:"ru_RU")
-    formatter.dateFormat = "LLLL yyyy"
-    return formatter.string(from: date).capitalized
-}
-
-struct FinancePlanner: View {
-    @Environment(Store.self) private var store
-    @State private var response: BudgetReply?
-    @State private var issue: String?
-    @State private var opened: Opening?
-    private enum Opening: String, Identifiable {
-        case choose, personal, couple
-        var id: String { rawValue }
-    }
-
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text("План на месяц").editorial()
-            if let data = response, data.viewer == store.userID {
-                if data.couple != nil {
-                    Button { opened = .couple } label: {
-                        Row(icon:"person.2", title:"Общий бюджет", detail:"Доходы и платежи двоих")
-                    }
-                }
-                if data.personal != nil {
-                    Button { opened = .personal } label: {
-                        Row(icon:"lock", title:"Личный бюджет", detail:"Только мне")
-                    }
-                }
-                if data.personal == nil || (data.association != nil && data.couple == nil) {
-                    Button("Настроить бюджет") { opened = .choose }
-                        .buttonStyle(SoftButton()).accessibilityIdentifier("finance.setup")
-                }
-                Text("Плановые платежи не меняют фактические расходы. Отдельные графики из календаря сюда не входят.")
-                    .font(.footnote).foregroundStyle(Ink.detail)
-            } else if let issue {
-                Text(issue).font(.footnote)
-                Button("Повторить") { Task { await load() } }
-            } else { ProgressView() }
-        }
-        .card().disabled(store.offline)
-        .task(id:store.revision) { if opened == nil { await load() } }
-        .sheet(item:$opened,onDismiss:{ Task { await load() } }) { entry in
-            if let data = response {
-                BudgetWizard(data:data, shared:entry == .couple, choosing:entry == .choose)
-            }
-        }
-    }
-
-    private func load() async {
-        let session = store.sessionID
-        issue = nil
-        do {
-            let result = try await store.client.raw(budgetEndpoint)
-            let data = try JSONDecoder().decode(BudgetReply.self,from:result.data)
-            guard !Task.isCancelled, store.sessionID == session, data.viewer == store.userID else { return }
-            response = data
-        } catch {
-            if !Task.isCancelled && store.sessionID == session { response = nil; issue = Failure.message(error) }
-        }
-    }
-}
-
-private struct BudgetWizard: View {
+struct BudgetWizard: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var data: BudgetReply
@@ -93,6 +21,7 @@ private struct BudgetWizard: View {
     @State private var conflict = false
     @State private var offset = 0
     @State private var daily = false
+    @State private var editingEntry: Plan.Entry?
 
     private enum Question: String, Identifiable {
         case remove = "Удалить план и его события из календаря?"
@@ -101,12 +30,28 @@ private struct BudgetWizard: View {
         var id: String { rawValue }
     }
 
-    init(data:BudgetReply, shared:Bool, choosing:Bool) {
+    init(selection: PlanSelection) {
+        let data = selection.data
+        let shared = selection.shared
         _data = State(initialValue:data)
         _shared = State(initialValue:shared)
         let record = shared ? data.couple : data.personal
         _plan = State(initialValue:record?.plan ?? Plan(shared:shared))
-        _step = State(initialValue:choosing ? 0 : 6)
+        _offset = State(initialValue: selection.offset)
+        switch selection.mode {
+        case .choose:
+            let preselected = data.couple != nil || data.personal != nil || data.association == nil
+            _chosen = State(initialValue: preselected)
+            _step = State(initialValue: preselected ? 1 : 0)
+        case .edit: _step = State(initialValue: 5)
+        case .change(let e):
+            _step = State(initialValue: 5)
+            _editingEntry = State(initialValue: e)
+        case .days:
+            _step = State(initialValue: 6)
+            _daily = State(initialValue: true)
+        default: _step = State(initialValue: 6)
+        }
     }
 
     private var names: [String] { shared ? ["Вы",data.partner ?? "Партнёр","Вместе"] : ["Вы"] }
@@ -126,7 +71,7 @@ private struct BudgetWizard: View {
     var body: some View {
         NavigationStack {
             Form {
-                if step < 6 { progress }
+                if step < 6 && record == nil { progress }
                 switch step {
                 case 0: scope
                 case 1: salary
@@ -138,15 +83,25 @@ private struct BudgetWizard: View {
                 }
             }
             .id(step*10+person)
+            .onAppear {
+                if let entry = editingEntry {
+                    editingEntry = nil
+                    edit(entry)
+                }
+            }
             .paper()
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge:.bottom) { actions }
-            .navigationTitle(step == 0 ? "Финансы" : shared ? "Общий бюджет" : "Личный бюджет")
+            .navigationTitle(
+                step == 6
+                    ? (daily ? "По дням" : "Состав плана")
+                    : step == 0 ? "Финансы" : shared ? "Общий бюджет" : "Личный бюджет"
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if step > 0 && step < 6 {
-                    ToolbarItem(placement:.topBarLeading) {
-                        Button("Назад",systemImage:"chevron.left") { back() }.disabled(pending)
+                if step > 0 && step < 6 && (record == nil || step != 5) {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Назад", systemImage: "chevron.left") { back() }.disabled(pending)
                     }
                 }
                 ToolbarItem(placement:.topBarTrailing) {
@@ -368,7 +323,7 @@ private struct BudgetWizard: View {
     }
 
     @ViewBuilder private var review: some View {
-        let m = plan.project(plan.first)
+        let m = selectedMonth
         Text(monthTitle(m.key)).editorial().listRowBackground(Color.clear)
         hero(m)
         Section {
@@ -408,9 +363,8 @@ private struct BudgetWizard: View {
             Button("Следующий месяц",systemImage:"chevron.right") { offset += 1 }
                 .labelStyle(.iconOnly).minimumTapTarget().disabled(offset == 11)
         }.buttonStyle(.borderless).listRowBackground(Color.clear)
-        hero(m)
         Picker("Показать",selection:$daily) {
-            Text("Обзор").tag(false)
+            Text("Состав плана").tag(false)
             Text("По дням").tag(true)
         }.pickerStyle(.segmented)
         if m.low < 0 {
@@ -422,14 +376,22 @@ private struct BudgetWizard: View {
                 LabeledContent("В начале месяца",value:roubles(m.opening))
                 ForEach(m.entries.indices,id:\.self) { i in
                     let e = m.entries[i]
-                    VStack(alignment:.leading,spacing:5) {
-                        LabeledContent("\(e.day) · \(e.title)",value:e.value == 0 ? "" : roubles(e.value))
-                        Text(names[e.owner]).font(.caption).foregroundStyle(Ink.detail)
-                        if i + 1 == m.entries.count || m.entries[i+1].day != e.day {
-                            Text("Остаток к вечеру · "+roubles(e.after)).font(.footnote)
-                                .foregroundStyle(e.after < 0 ? Ink.danger : Ink.detail)
+                    Button {
+                        edit(e)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            LabeledContent("\(e.day) · \(e.title)", value: e.value == 0 ? "" : roubles(e.value))
+                            Text(names[e.owner]).font(.caption).foregroundStyle(Ink.detail)
+                            if shared && store.finance.recorded.contains(e.reference ?? "") {
+                                Label("Расход записан", systemImage: "checkmark.circle")
+                                    .font(.caption).foregroundStyle(Ink.gold)
+                            }
+                            if i + 1 == m.entries.count || m.entries[i + 1].day != e.day {
+                                Text("Остаток к вечеру · " + roubles(e.after)).font(.footnote)
+                                    .foregroundStyle(e.after < 0 ? Ink.danger : Ink.detail)
+                            }
                         }
-                    }
+                    }.buttonStyle(.plain)
                 }
             } footer: { Text("Прогноз учитывает только указанные поступления и платежи. Повседневные покупки не вычитаются.") }
         } else {
@@ -438,6 +400,23 @@ private struct BudgetWizard: View {
                 LabeledContent("Долги",value:roubles(m.debts))
                 LabeledContent("Ежемесячные траты",value:roubles(m.bills))
                 LabeledContent("Накопления",value:roubles(m.savings))
+                LabeledContent(
+                    m.total < 0 ? "Не хватает по плану" : "Останется по плану",
+                    value: plannedAmount(m, plan: plan, hidden: false)
+                )
+                .foregroundStyle(Ink.gold)
+            } footer: {
+                Text("Покупки и деньги на начало месяца в эту сумму не входят.")
+            }
+            Section("Состав плана") {
+                ForEach(m.entries.indices, id: \.self) { i in
+                    let e = m.entries[i]
+                    Button {
+                        edit(e)
+                    } label: {
+                        LabeledContent(e.title, value: e.value == 0 ? "" : roubles(e.value))
+                    }
+                }
             }
             if let g = plan.goal, g.target.units > 0 {
                 let amount = min(g.target.units,g.saved.units+(plan.first+offset+1)*g.sum.units)
@@ -448,6 +427,19 @@ private struct BudgetWizard: View {
             }
         }
         Button("Удалить план",role:.destructive) { confirm = .remove }.disabled(pending || conflict)
+    }
+
+    private func edit(_ entry: Plan.Entry) {
+        switch entry.source {
+        case .income(let i): go(1, who: i, edit: true)
+        case .debt(let i):
+            go(5)
+            item = .debt(i, plan.debts[i])
+        case .bill(let i), .meter(let i):
+            go(5)
+            item = .bill(i, plan.bills[i])
+        case .goal: go(4, edit: true)
+        }
     }
 
     private func go(_ page:Int,who:Int = 0,edit:Bool = false) {
@@ -521,17 +513,15 @@ private struct BudgetWizard: View {
         do {
             let payload = try JSONEncoder().encode(request)
             try await store.mutation {
-                let result = try await store.client.raw(budgetEndpoint,method:removing ? .delete : .put,body:payload)
+                let result = try await store.client.raw(
+                    FinanceFeed.path, method: removing ? .delete : .put, body: payload)
                 let updated = try JSONDecoder().decode(BudgetReply.self,from:result.data)
                 guard session == store.sessionID && updated.viewer == store.userID else { throw CancellationError() }
                 data = updated
             }
-            if removing { dismiss() }
-            else {
-                if let record { plan = record.plan }
-                offset = 0
-                go(6)
-            }
+            guard store.sessionID == session else { return }
+            store.finance.saved(data, shared: shared, removed: removing, in: store)
+            dismiss()
         } catch Failure.conflict {
             conflict = true
             problem = "Данные изменились. Закройте окно и откройте план заново."
@@ -664,4 +654,3 @@ private struct ScheduleEditor: View {
         dismiss()
     }
 }
-#endif

@@ -574,12 +574,75 @@ final class SmokeTests: XCTestCase {
         capture("album-empty")
     }
 
+    @MainActor func testCompactPacking() {
+        let app = launch(["--rich"])
+        signIn(app)
+        home(app)
+        tap(app, "home.shortcut.trips")
+        tap(app, "trip.79080b14-c30b-4a12-a153-e67c84fd1244")
+        let packing = app.segmentedControls.buttons["Багаж"].firstMatch
+        XCTAssertTrue(packing.waitForExistence(timeout: 8))
+        if !packing.isHittable { app.swipeUp() }
+        packing.tap()
+        let box = element(app, "trip.toggle.bag")
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(box.frame.height, 44)
+        let second = element(app, "trip.toggle.bag2")
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertLessThan(abs(second.frame.midY - box.frame.midY), 70)
+        capture("compact-packing")
+        tap(app, "trip.toggle.bag2")
+        XCTAssertTrue(app.staticTexts["Собрано 2 из 2"].waitForExistence(timeout: 8))
+        let input = element(app, "trip.quick")
+        focus(input, in: app)
+        input.typeText("Book\n")
+        XCTAssertTrue(app.staticTexts["Собрано 2 из 3"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testHomeBudgetAndFinanceOverview() {
+        let app = launch(["--rich"])
+        signIn(app)
+        home(app)
+        let keys = [
+            "home.days", "home.shortcut.finance", "home.event.0b4b12b1-e0f3-490c-ac72-739198c24a34",
+            "home.finance.plan",
+        ]
+        let rows = keys.map { element(app, $0) }
+        for item in rows { XCTAssertTrue(item.waitForExistence(timeout: 8)) }
+        for (top, bottom) in zip(rows, rows.dropFirst()) { XCTAssertLessThan(top.frame.midY, bottom.frame.midY) }
+        XCTAssertGreaterThanOrEqual(rows[3].frame.height, 44)
+        XCTAssertLessThan(rows[3].frame.height, 70)
+        capture("today-compact-finance")
+        tap(app, "home.finance.next")
+        XCTAssertTrue(element(app, "finance.record").waitForExistence(timeout: 6))
+        tap(app, "finance.record")
+        XCTAssertTrue(element(app, "expense.amount").waitForExistence(timeout: 6))
+        capture("expense-from-plan")
+        tap(app, "editor.cancel")
+        app.buttons["Закрыть"].firstMatch.tap()
+        tap(app, "home.finance.plan")
+        XCTAssertTrue(element(app, "finance.breakdown").waitForExistence(timeout: 6))
+        capture("finance-overview")
+        tap(app, "finance.personal")
+        XCTAssertTrue(app.staticTexts["Личный план видите только вы"].waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "finance.quick").exists)
+        tap(app, "finance.shared")
+        XCTAssertTrue(element(app, "finance.quick").waitForExistence(timeout: 5))
+        tap(app, "finance.visibility")
+        XCTAssertEqual(element(app, "finance.breakdown").value as? String, "•••")
+        tap(app, "finance.visibility")
+        tap(app, "finance.days")
+        XCTAssertTrue(app.staticTexts["В начале месяца"].waitForExistence(timeout: 6))
+    }
+
     @MainActor func testCurrencyGroupsAndCollectionEnd() {
         let app = launch(["--rich"])
         signIn(app)
         home(app)
         app.buttons["space.tab.collection"].tap()
         tap(app,"module.finance")
+        XCTAssertTrue(element(app, "finance.breakdown").waitForExistence(timeout: 8))
+        tap(app, "finance.report")
         XCTAssertTrue(element(app,"finance.total").waitForExistence(timeout: 8))
         XCTAssertTrue(element(app,"finance.total").label.contains("EUR"))
         capture("finance-filled")
@@ -590,6 +653,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(element(app,"expense.amount").waitForExistence(timeout: 8))
         capture("expense")
         tap(app,"editor.cancel")
+        back(app)
         back(app)
         tap(app,"collection.end")
         app.swipeUp()

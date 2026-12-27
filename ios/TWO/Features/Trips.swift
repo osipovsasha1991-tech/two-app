@@ -139,6 +139,11 @@ struct TripDetail: View {
     @State private var add = false
     @State private var item: TripItem?
     @State private var documents: TripItem?
+    @State private var removing: TripItem?
+    @State private var packingDraft = ""
+    @State private var taskDraft = ""
+    @State private var submitting = false
+    @FocusState private var composing: Bool
 
     var body: some View {
         Loaded(fetch: { try await store.repository.get(.trips, as: TripsList.self) }) { data in
@@ -169,19 +174,55 @@ struct TripDetail: View {
                         ForEach(Part.allCases) { Text($0.name).tag($0) }
                     }.pickerStyle(.segmented)
                     let rows = part.items(data, trip: id)
-                    if rows.isEmpty {
+                    if part == .packing || part == .task {
+                        quickEntry
+                        if !rows.isEmpty {
+                            let count = rows.filter { $0.ready == true || $0.completedAt != nil || $0.completed == true }.count
+                            Text((part == .packing ? "Собрано " : "Выполнено ") + "\(count) из \(rows.count)")
+                                .font(.footnote).foregroundStyle(Ink.detail).monospacedDigit()
+                        }
+                    }
+                    if rows.isEmpty && (part == .packing || part == .task) {
+                        Text(hint).font(.subheadline).foregroundStyle(Ink.detail)
+                    } else if rows.isEmpty {
                         EmptyPanel(icon: part == .booking ? "ticket" : "suitcase", title: part.name, message: hint,
                                    button: store.offline ? nil : "Добавить") { add = true }
                     } else {
-                        ForEach(rows) { row in line(row) }
-                        Button("Добавить", systemImage: "plus") { add = true }.buttonStyle(SoftButton()).disabled(store.offline)
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows) { row in
+                                line(row)
+                                if row.id != rows.last?.id { Divider().padding(.leading, 50) }
+                            }
+                        }
+                        .background(Ink.surface, in: RoundedRectangle(cornerRadius: Ink.radius))
+                        if part == .booking || part == .itinerary {
+                            Button("Добавить", systemImage: "plus") { add = true }.buttonStyle(SoftButton()).disabled(store.offline)
+                        }
                     }
                     if part == .task { taskLinks(data) }
                     management(trip)
                 }
+                .confirmationDialog("Убрать «" + (removing?.title ?? "") + "» из поездки?",
+                    isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                    titleVisibility: .visible, presenting: removing
+                ) { row in
+                    Button(part == .task ? "Отвязать задачу" : "Удалить", role: .destructive) {
+                        let kind = part.id
+                        Task { await store.perform {
+                            try await store.remove(.tripItems, id: row.id, extra: ["type": kind, "tripId": id])
+                        } }
+                    }
+                    Button("Отмена", role: .cancel) {}
+                }
                 .sheet(isPresented: $edit) { TripEditor(trip: trip) }
                 .sheet(isPresented: $album) { AlbumEditor(album: nil, calendarEventID: trip.calendarEventId) }
-                .sheet(isPresented: $add) { ItemEditor(trip: trip, part: part, row: nil) }
+                .sheet(isPresented: $add) {
+                    ItemEditor(trip: trip, part: part, row: nil,
+                        draft: part == .packing ? packingDraft : part == .task ? taskDraft : "") {
+                        if part == .packing { packingDraft = "" }
+                        if part == .task { taskDraft = "" }
+                    }
+                }
                 .sheet(item: $item) { ItemEditor(trip: trip, part: part, row: $0) }
                 .sheet(item: $documents) { BookingFiles(id: $0.id) }
             } else { ContentUnavailableView("Поездка не найдена", systemImage: "map") }
@@ -273,35 +314,108 @@ struct TripDetail: View {
         Task { await store.perform { try await store.change(.tripItems, .patch, data) } }
     }
 
-    private func line(_ row: TripItem) -> some View {
-        let done = row.completed ?? row.ready ?? (row.completedAt != nil)
+    private var quickEntry: some View {
+        let packing = part == .packing
+        let draft = packing ? $packingDraft : $taskDraft
+        let title = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: 4) {
+            TextField(packing ? "Добавить вещь" : "Новая задача", text: draft)
+                .focused($composing).submitLabel(.done).onSubmit { submit(title, kind: part) }
+                .frame(minHeight: 44).disabled(submitting).accessibilityIdentifier("trip.quick")
+            Button("Добавить", systemImage: "plus.circle.fill") { submit(title, kind: part) }
+                .labelStyle(.iconOnly).font(.title2).minimumTapTarget()
+                .disabled(title.isEmpty || submitting || store.busy).accessibilityIdentifier("trip.quick.add")
+            Button("Добавить с подробностями", systemImage: "slider.horizontal.3") {
+                composing = false
+                add = true
+            }.labelStyle(.iconOnly).minimumTapTarget().disabled(submitting)
+        }
+        .padding(.leading, 14).padding(.trailing, 4)
+        .background(Ink.wash, in: RoundedRectangle(cornerRadius: 14))
+        .disabled(store.offline)
+    }
+
+    private func submit(_ title: String, kind: Part) {
+        guard !title.isEmpty, !submitting, !store.busy, !store.offline else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            await store.perform {
+                var fields: Fields = ["title": .s(title), "tripId": .s(id), "type": .s(kind.id)]
+                if kind == .packing {
+                    fields["quantity"] = "1"
+                    fields["category"] = "Прочее"
+                } else {
+                    fields["mode"] = "create"
+                }
+                try await store.change(.tripItems, .post, fields)
+                if kind == .packing { packingDraft = "" } else { taskDraft = "" }
+                if part == kind { composing = true }
+            }
+        }
+    }
+
+    private func details(_ row: TripItem) -> String {
+        if part == .packing {
+            let category = row.category == "Прочее" ? nil : row.category
+            let person = store.membership.members.first { $0.id == row.assigneeId }?.display_name
+            return [category, person].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         let start = (row.startsAt?.count ?? 0) <= 8 ? row.startsAt.map { String($0.prefix(5)) } : Dates.label(row.startsAt, time: true)
         let cost = row.amount.map { $0.text + " " + (row.currency ?? "") }
-        let info = [Dates.label(row.tripDate), start, Dates.label(row.dueDate), row.description, row.address,
-                    row.location, row.reference, row.quantity?.text, cost, row.comment]
+        return [Dates.label(row.tripDate), start, Dates.label(row.dueDate), row.description, row.address,
+                row.location, row.reference, cost, row.comment]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: 10) {
-            Button { item = row } label: { Row(icon: "pencil", title: row.title, detail: info) }
-            if let address = row.address ?? row.location, !address.isEmpty { MapButton(place: address) }
-            if let url = safeURL(row.url) { Link("Открыть ссылку", destination: url) }
+    }
+
+    private func line(_ row: TripItem) -> some View {
+        let done = row.completed ?? row.ready ?? (row.completedAt != nil)
+        let info = details(row)
+        return HStack(spacing: 3) {
             if part == .booking {
                 Button("Билеты и документы", systemImage: "paperclip") { documents = row }
+                    .labelStyle(.iconOnly).minimumTapTarget()
             } else {
-                Button(done ? "Вернуть" : "Готово", systemImage: done ? "checkmark.circle.fill" : "circle") {
+                Button {
                     patch(row, part == .packing ? "ready" : "completed", .flag(!done))
+                } label: {
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(done ? Ink.gold : Ink.detail).minimumTapTarget()
                 }
+                .accessibilityLabel((done ? "Вернуть · " : "Готово · ") + row.title)
+                .accessibilityIdentifier("trip.toggle." + row.id).disabled(store.offline || store.busy)
             }
-            HStack {
+            Button { item = row } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title).font(.body.weight(.medium)).strikethrough(done)
+                        .foregroundStyle(done ? Ink.detail : Ink.text).multilineTextAlignment(.leading)
+                    if !info.isEmpty {
+                        Text(info).font(.footnote).foregroundStyle(Ink.detail).lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.accessibilityHint("Изменить").accessibilityIdentifier("trip.item." + row.id)
+            if let quantity = row.quantity?.text, let number = Decimal(string: quantity), number != 1 {
+                Text("×" + number.formatted(.number.locale(Locale(identifier: "ru_RU"))))
+                    .font(.subheadline).monospacedDigit().foregroundStyle(Ink.detail)
+            }
+            Menu {
+                Button("Изменить", systemImage: "pencil") { item = row }
+                if part == .booking { Button("Билеты и документы") { documents = row } }
+                if let address = row.address ?? row.location, !address.isEmpty { MapButton(place: address) }
+                if let url = safeURL(row.url) { Link("Открыть ссылку", destination: url) }
                 if part == .itinerary {
-                    Button("Выше") { patch(row,"move","up") }.buttonStyle(TextAction())
-                    Button("Ниже") { patch(row,"move","down") }.buttonStyle(TextAction())
+                    Button("Выше") { patch(row,"move","up") }
+                    Button("Ниже") { patch(row,"move","down") }
                 }
-                Spacer()
-                DeleteButton(title: part == .task ? "Убрать задачу из поездки" : "Удалить", context: "«" + row.title + "» исчезнет из общей поездки.") {
-                    try await store.remove(.tripItems, id: row.id, extra: ["type":part.id, "tripId":id])
-                }
-            }.font(.subheadline)
-        }.card()
+                Button(part == .task ? "Отвязать задачу" : "Удалить", systemImage: "trash", role: .destructive) {
+                    removing = row
+                }.disabled(store.offline || store.busy)
+            } label: {
+                Image(systemName: "ellipsis").minimumTapTarget()
+            }.accessibilityLabel("Действия · " + row.title)
+        }
+        .buttonStyle(.plain).padding(.horizontal, 4).padding(.vertical, 3)
     }
 }
 
@@ -311,12 +425,14 @@ private struct ItemEditor: View {
     let row: TripItem?
     @Environment(Store.self) private var store
     @State private var data: Fields
-    init(trip: Trip, part: Part, row: TripItem?) {
+    private let saved: () -> Void
+    init(trip: Trip, part: Part, row: TripItem?, draft: String = "", saved: @escaping () -> Void = {}) {
+        self.saved = saved
         self.trip = trip
         self.part = part
         self.row = row
         var fields: Fields = ["id":.optional(row?.id), "tripId":.s(trip.id), "type":.s(part.id),
-                              "title":.s(row?.title ?? ""), "description":.s(row?.description ?? "")]
+                              "title":.s(row?.title ?? draft), "description":.s(row?.description ?? "")]
         if part == .itinerary {
             fields["placeEntryId"] = .optional(row?.placeEntryId)
             fields["tripDate"] = .optional(row?.tripDate ?? trip.startsOn)
@@ -367,6 +483,7 @@ private struct ItemEditor: View {
             if part == .packing { fields["assigneeId"] = .optional(fields["assigneeId"]?.text) }
             if part == .task { fields["reminderDaysBefore"] = .number(Double(fields["reminderDaysBefore"]?.text ?? "") ?? 0) }
             try await store.change(.tripItems, row == nil ? .post : .patch, fields)
+            saved()
         }) {
             f.text("title","Название")
             switch part {

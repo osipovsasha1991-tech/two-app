@@ -200,6 +200,7 @@ struct Entries: View {
     @State private var filter = EntryFilter()
     @State private var listID = ""
     @State private var editing: Entry?
+    @State private var removing: Entry?
     @State private var adding = false
     @State private var lists = false
     @State private var schedule: Entry?
@@ -282,6 +283,15 @@ struct Entries: View {
                     }
                 }
             }
+        }
+        .confirmationDialog("Удалить «" + (removing?.title ?? "") + "» из коллекции?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible, presenting: removing
+        ) { entry in
+            Button("Удалить", role: .destructive) {
+                Task { await store.perform { try await store.remove(.entries, id: entry.id, extra: ["kind":entry.kind]) } }
+            }
+            Button("Отмена", role: .cancel) {}
         }
         .navigationTitle(shoppingList?.name ?? module.title).searchable(text: $search, prompt: "Поиск")
         .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.offline).accessibilityIdentifier("entry.new") }
@@ -460,11 +470,35 @@ struct Entries: View {
             }
             Divider()
         } else {
-            VStack(alignment: .leading, spacing: 12) {
-                if let kind = CardKind.entry(item.module ?? module) { ChatShare(CardRef(kind,item.id)) }
-                Button { editing = item } label: {
-                    Row(icon: !item.finished ? module.symbol : "checkmark.circle.fill", title: item.title,
-                        detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 2) {
+                    Button { editing = item } label: {
+                        Row(icon: !item.finished ? module.symbol : "checkmark.circle.fill", title: item.title,
+                            detail: info.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    }.buttonStyle(.plain)
+                    if let kind = CardKind.entry(item.module ?? module) { ChatShare(CardRef(kind,item.id), compact: true) }
+                    Menu {
+                        Button("Изменить") { editing = item }
+                        if module != .shopping && module.kind == "collection" && filter.order.isEmpty && filter.group.isEmpty {
+                            Button("Выше") { patch(item, "move", ["direction": "up"]) }
+                            Button("Ниже") { patch(item, "move", ["direction": "down"]) }
+                        }
+                        if module.kind == "collection" {
+                            Button("Запланировать") { schedule = item }
+                            if item.calendarEventId != nil { Button("Отвязать событие") { patch(item, "unlink-calendar") } }
+                        }
+                        if module == .media {
+                            Menu("Оценить") {
+                                ForEach(1...5, id: \.self) { i in
+                                    Button("\(i) ★") { patch(item, "rate-media", ["rating": .number(Double(i))]) }
+                                }
+                                Button("Убрать оценку") { patch(item, "rate-media", ["rating": .null]) }
+                            }
+                        }
+                        Button("Удалить", systemImage: "trash", role: .destructive) { removing = item }
+                    } label: {
+                        Image(systemName: "ellipsis").minimumTapTarget()
+                    }.accessibilityLabel("Действия").disabled(store.offline || store.busy)
                 }
                 metadata(item)
                 if module == .note, details["pinned"] == .flag(true) {
@@ -527,29 +561,6 @@ struct Entries: View {
                         patch(item, "toggle-habit-completion", ["completionDate": .s(Dates.day(date)), "timeZone": .s(TimeZone.current.identifier)])
                     }
                 }
-                HStack {
-                    if module == .media {
-                        Menu("Оценить") {
-                            ForEach(1...5, id: \.self) { i in
-                                Button("\(i) ★") { patch(item, "rate-media", ["rating": .number(Double(i))]) }
-                            }
-                            Button("Убрать оценку") { patch(item, "rate-media", ["rating": .null]) }
-                        }
-                    }
-                    Menu("Действия") {
-                        Button("Изменить") { editing = item }
-                        if module != .shopping && module.kind == "collection" && filter.order.isEmpty && filter.group.isEmpty {
-                            Button("Выше") { patch(item, "move", ["direction": "up"]) }
-                            Button("Ниже") { patch(item, "move", ["direction": "down"]) }
-                        }
-                        if module.kind == "collection" {
-                            Button("Запланировать") { schedule = item }
-                            if item.calendarEventId != nil { Button("Отвязать событие") { patch(item, "unlink-calendar") } }
-                        }
-                    }
-                    Spacer()
-                    DeleteButton(title: "Удалить", context: "«" + item.title + "» исчезнет из коллекции.") { try await store.remove(.entries, id: item.id, extra: ["kind":item.kind]) }
-                }.font(.subheadline).disabled(store.offline)
             }.card().contextMenu {
                 Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)
             }
@@ -734,6 +745,7 @@ struct EntryEditor: View {
     @State private var data: Fields
     @State private var details: Fields
     @State private var medium: String
+    @FocusState private var composingTitle: Bool
     @State private var ingredients: [RecipeIngredient]
     @State private var list: String
     @Environment(Store.self) private var store
@@ -755,7 +767,8 @@ struct EntryEditor: View {
         let form = FieldsForm(data: $data)
         let d = FieldsForm(data: $details)
         return Editor(title: module.title, valid: !(data["title"]?.text.isEmpty ?? true), save: save) {
-            form.text("title", "Название")
+            form.text("title", "Название").focused($composingTitle)
+                .onAppear { if entry == nil { composingTitle = true } }
             form.text("description", "Описание")
             form.text("url", "Ссылка").keyboardType(.URL).textInputAutocapitalization(.never)
             if ![.habit,.task,.legacyGoal,.media].contains(module) { form.check("completed", module == .shopping ? "Куплено" : "Завершено") }

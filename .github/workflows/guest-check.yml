@@ -52,6 +52,7 @@ jobs:
             -retry-tests-on-failure -test-iterations 3 \
             -resultBundlePath "$RUNNER_TEMP/Layout.xcresult" -only-testing:TWOUITests/SmokeTests/testStoreScreens -only-testing:TWOUITests/SmokeTests/testSpaceLayout \
             -only-testing:TWOUITests/SmokeTests/testFortySharedAlbumPhotos \
+            -only-testing:TWOUITests/SmokeTests/testCompactPacking -only-testing:TWOUITests/SmokeTests/testHomeBudgetAndFinanceOverview \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" test
       - if: always()
         run: |
@@ -64,7 +65,7 @@ jobs:
           folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
           for test in json.loads((folder/"manifest.json").read_text()):
               for image in test["attachments"]:
-                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest","gallery-forty"):
+                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest","gallery-forty","compact-packing","today-compact-finance","expense-from-plan","finance-overview"):
                       if image["suggestedHumanReadableName"].startswith(name):
                           shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
           PY
