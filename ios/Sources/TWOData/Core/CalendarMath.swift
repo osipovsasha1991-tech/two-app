@@ -248,8 +248,11 @@ extension Summary.Moment {
         if allDay == true {
             let today = Dates.day(now)
             let first = String(startsAt.prefix(10))
-            // Calendar end dates for multi-day all-day events are exclusive.
-            return first >= today || (endsAt.map { String($0.prefix(10)) > today } ?? false)
+            // Web stores an inclusive last day as 23:59:59.999Z and Apple uses exclusive midnight.
+            if first >= today { return true }
+            guard let endsAt, let end = Dates.parse(endsAt, zone: TimeZone(secondsFromGMT: 0)!),
+                let midnight = Dates.parse(today + "T00:00:00Z") else { return false }
+            return end > midnight
         }
         guard let start = Dates.parse(startsAt) else { return false }
         if let end = Dates.parse(endsAt), end > start { return now < end }

@@ -541,6 +541,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect.poll(async () => Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);
     await notificationDialog.getByRole("button", { name: "Закрыть уведомления" }).click();
     await expect(notificationDialog).toHaveCount(0);
+    // AppDialog pops its history entry asynchronously after the close animation.
+    await page.waitForFunction(() => !window.history.state?.__twoDialogStack?.length);
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
     expect(Number((await api(owner, "GET", "/api/notifications", undefined, 200)).data.unreadCount)).toBe(0);

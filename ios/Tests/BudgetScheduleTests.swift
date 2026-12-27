@@ -12,10 +12,12 @@ final class BudgetScheduleTests: XCTestCase {
         XCTAssertFalse(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-27T21:00:00+03:00"))))
         event.endsAt = nil
         XCTAssertFalse(event.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse(end))))
-        let day = Summary.Moment(id: "day", title: "День", startsAt: "2026-12-27", tripId: nil, category: nil,
+        var day = Summary.Moment(id: "day", title: "День", startsAt: "2026-12-27", tripId: nil, category: nil,
             calendarEventId: nil, daysUntil: 0, endsAt: "2026-12-29", allDay: true)
         XCTAssertTrue(day.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-28"))))
         XCTAssertFalse(day.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-29"))))
+        day.endsAt = "2026-12-29T23:59:59.999Z"
+        XCTAssertTrue(day.isCurrentOrUpcoming(at: try XCTUnwrap(Dates.parse("2026-12-29"))))
     }
 
     func testSplit() {
