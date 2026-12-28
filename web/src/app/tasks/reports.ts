@@ -23,12 +23,8 @@ export function report(
     for (const item of [task, ...task.subtasks]) {
       if (!item.due_date) continue;
       const days = (Date.parse(item.due_date) - Date.parse(date)) / 86400000;
-      if (
-        days > 7 ||
-        (end && days > 0) ||
-        (item.completed && (end || days < 0))
-      )
-        continue;
+      // Completed tasks and subtasks must never appear in scheduled or test reports.
+      if (item.completed || days > 7 || (end && days > 0)) continue;
       const index = days < 0 ? 0 : days === 0 ? 1 : days === 1 ? 2 : 3;
       const name = item.assignee || task.assignee || "Исполнитель не указан";
       const parent = item === task ? "" : " (задача: " + task.title + ")";
