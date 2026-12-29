@@ -8,7 +8,7 @@ import {notifyCalendarDataUpdated} from "@/lib/calendar-refresh.mjs";
 import {
   billError,budgetError,cents,debtError,distance,emptyIncome,goalError,incomeError,monthKey,
   newBudget,openingAt,project,services,shares,split,
-  type Bill,type BudgetPlan,type BudgetReply,type Debt,type Goal,type Income
+  type Bill,type BudgetEvent,type BudgetPlan,type BudgetReply,type Debt,type Goal,type Income
 } from "@/lib/budget.mjs";
 import styles from "./budget.module.css";
 
@@ -319,6 +319,76 @@ function Planner({data,initial,close,update}:{data:BudgetReply;initial:Scope|nul
   </AppDialog>;
 }
 
+const civilDay=()=>{
+  const now=new Date();
+  return current()+"-"+String(now.getDate()).padStart(2,"0");
+};
+const dateLabel=(date:string)=>new Date(date+"T12:00:00").toLocaleDateString("ru-RU",{day:"numeric",month:"long"});
+function Payments({data,update,refresh,open}:{data:BudgetReply;update:(x:BudgetReply)=>void;refresh:()=>void;open:(scope:Scope)=>void}){
+  const [scope,setScope]=useState<Scope>(data.couple?"couple":"personal");
+  const [offset,setOffset]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [problem,setProblem]=useState("");
+  const [all,setAll]=useState(false);
+  const record=data[scope];
+  useUpdateBlocker(busy);
+  if(!record)return null;
+  const {plan,revision}=record;
+  const index=Math.max(0,distance(plan.start,current()))+offset;
+  const m=project(plan,index);
+  const payments=m.events.filter(e=>e.value<0&&(e.kind==="bills"||e.kind==="debts"));
+  const next=payments.find(e=>!e.paidOn&&e.date>=civilDay());
+  async function mark(entry:BudgetEvent){
+    if(busy)return;
+    setBusy(true);setProblem("");
+    try{
+      const response=await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({viewer:data.viewer,scope,association:scope==="couple"?data.association:null,revision,
+          kind:entry.kind,index:entry.index,month:m.month,markedOn:civilDay(),paid:!entry.paidOn})});
+      const result=await response.json();
+      if(!response.ok){
+        if(response.status===409)refresh();
+        setProblem(result.error||"Не удалось сохранить отметку.");return;
+      }
+      update(result);
+      notifyCalendarDataUpdated();
+    }catch{setProblem("Проверьте соединение и повторите попытку.")}
+    finally{setBusy(false)}
+  }
+  return <fieldset disabled={busy} className={styles.payments}>
+    {data.couple&&data.personal?<div className={styles.segments}>{(["couple","personal"] as const).map(s=>
+      <button key={s} aria-pressed={s===scope} onClick={()=>{setScope(s);setOffset(0);setAll(false);setProblem("")}}>
+        {s==="personal"?"Личный":"Общий"}
+      </button>)}</div>:null}
+    <div className={styles.month}>
+      <button aria-label="Предыдущий месяц" disabled={!offset} onClick={()=>setOffset(offset-1)}>‹</button>
+      <h2>{month(m.month)}</h2>
+      <button aria-label="Следующий месяц" disabled={offset>=11} onClick={()=>setOffset(offset+1)}>›</button>
+    </div>
+    <button className={styles.hero} onClick={()=>open(scope)}>
+      <span>{scope==="personal"?"Личный бюджет":"Общий бюджет"} · Остаток по плану</span>
+      <strong>{money(openingAt(plan,index)+m.total)}</strong>
+      <span>Открыть план и изменить ›</span>
+    </button>
+    {payments.length>0&&<>
+      <h3>Обязательные платежи</h3>
+      <small aria-live="polite">Оплачено {payments.filter(e=>!!e.paidOn).length} из {payments.length}</small>
+      <div className={styles.sheet}>{payments.slice(0,all?undefined:4).map(e=>
+        <button className={styles.payment} key={e.kind+e.index} role="checkbox" aria-checked={!!e.paidOn} onClick={()=>void mark(e)}>
+          <span aria-hidden="true">{e.paidOn?"✓":""}</span>
+          <span>{e.paidOn?<s>{e.title}</s>:e.title}
+            <small>{e.paidOn?"Оплачено "+dateLabel(e.paidOn):"До "+dateLabel(e.date)}</small>
+          </span>
+          <b>{e.approx?"≈ ":""}{money(-e.value)}</b>
+        </button>)}
+        {payments.length>4&&<button className={styles.soft} onClick={()=>setAll(!all)}>{all?"Свернуть":"Все платежи · "+payments.length}</button>}
+      </div>
+      {next&&<p><small>Ближайший платёж</small>{next.title} · {dateLabel(next.date)}</p>}
+    </>}
+    {problem&&<p role="alert">{problem}</p>}
+  </fieldset>;
+}
+
 export default function BudgetPanel(){
   const [data,setData]=useState<BudgetReply|null>(null);
   const [error,setError]=useState(false),[retry,setRetry]=useState(0);
@@ -335,10 +405,9 @@ export default function BudgetPanel(){
   },[retry,open]);
   return <section className={styles.panel} aria-label="Финансовый план">
     <h2>План на месяц</h2>
-    {data?<><div className={styles.sheet}>
-      {data.couple&&<Line title="Общий бюджет" detail="Для двоих" click={()=>setOpen({scope:"couple"})}/>}
-      {data.personal&&<Line title="Личный бюджет" detail="Только мне" click={()=>setOpen({scope:"personal"})}/>}
-    </div>
+    {data?<>
+    {(data.personal||data.couple)&&<Payments key={data.viewer+String(!!data.personal)+String(!!data.couple)}
+      data={data} update={setData} refresh={()=>setRetry(r=>r+1)} open={scope=>setOpen({scope})}/>}
     {(!data.personal||(!data.couple&&data.association))&&<button className={styles.primary} onClick={()=>setOpen({scope:null})}>Настроить бюджет</button>}
     {open&&<Planner data={data} initial={open.scope} close={()=>setOpen(null)} update={setData}/>}
     </>:error?<button onClick={()=>setRetry(retry+1)}>Не удалось загрузить план. Повторить</button>:<p>Загружаем план…</p>}

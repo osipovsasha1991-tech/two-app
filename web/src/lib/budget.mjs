@@ -44,13 +44,13 @@ export function incomeError(v) {
   return "";
 }
 export function debtError(v) {
-  if(!record(v,["name","bank","owner","amount","sum","start","next","end"])||
+  if(!record(v,["name","bank","owner","amount","sum","start","next","end","paymentId","paidMonths"])||
      !labelOK(v.name)||!v.name.trim()||!labelOK(v.bank)||!cashOK(v.amount)||!cashOK(v.sum))return "Проверьте название, сумму долга и ежемесячный платёж.";
   if(!dateOK(v.next)||!dateOK(v.end)||v.end<v.next||(v.start!==""&&(!dateOK(v.start)||v.start>v.next)))return "Проверьте даты получения, ближайшего и последнего платежей.";
   return "";
 }
 export function billError(v){
-  if(!record(v,["name","cat","owner","sum","day","approx","meter"])||!labelOK(v.name)||!v.name.trim()
+  if(!record(v,["name","cat","owner","sum","day","approx","meter","paymentId","paidMonths"])||!labelOK(v.name)||!v.name.trim()
     ||!Number.isInteger(v.cat)||!services[v.cat]||!dayOK(v.day)||!cashOK(v.sum)
     ||typeof v.approx!=="boolean"||(v.meter!==0&&(v.cat!==0||!dayOK(v.meter))))return "Укажите название, сумму и дни оплаты.";
   return "";
@@ -97,6 +97,49 @@ export function goalPayment(g,index){
   const amount=cents(g.sum);
   return g.target?Math.max(0,Math.min(amount,cents(g.target)-cents(g.saved)-amount*index)):amount;
 }
+// The revision pins array indices for one mutation. Long-lived marks travel
+// with their own bill, even when two rows have identical titles and dates.
+export function markPayment(plan,change,now=new Date()){
+  const {kind,index,month,markedOn,paid}=change;
+  if(!["bills","debts"].includes(kind)||!Number.isInteger(index)||typeof paid!=="boolean"
+    ||typeof month!=="string"||!dateOK(month+"-01")||month<plan.start
+    ||!dateOK(markedOn)||Math.abs(Date.parse(markedOn)-Date.parse(now.toISOString().slice(0,10)))>86400000
+    ||distance(markedOn,month)>13)return null;
+  const row=plan[kind][index];
+  if(!row||kind==="debts"&&(month<row.next.slice(0,7)||month>row.end.slice(0,7)))return null;
+  const paidMonths={...row.paidMonths};
+  if(paid)paidMonths[month]=paidMonths[month]??markedOn;
+  else delete paidMonths[month];
+  const rows=plan[kind].slice();
+  rows[index]={...row,paymentId:row.paymentId??crypto.randomUUID(),paidMonths};
+  return {...plan,[kind]:rows};
+}
+
+// PUT edits the schedule only. Never accept payment history from the form.
+// Older clients omit IDs, so match their unchanged rows by content.
+export function keepPayments(input,previous){
+  const result={...input};
+  for(const kind of ["bills","debts"]){
+    const old=previous?.[kind]??[],used=new Set();
+    const clean=row=>{const copy={...row};delete copy.paymentId;delete copy.paidMonths;return copy};
+    const same=(a,b)=>Object.entries(clean(a)).every(([k,v])=>v===b[k]);
+    const rows=[];
+    for(const entry of input[kind]){
+      const row=clean(entry);
+      let match=entry.paymentId?old.find(r=>r.paymentId===entry.paymentId):
+        old.find(r=>!used.has(r)&&same(row,r)&&(!r.paymentId||!input[kind].some(x=>x.paymentId===r.paymentId)));
+      if(entry.paymentId&&(!match||used.has(match)))return null;
+      if(match)used.add(match);
+      if(match?.paymentId){row.paymentId=match.paymentId;row.paidMonths=match.paidMonths}
+      rows.push(row);
+    }
+    if(old.some(r=>r.paymentId&&!used.has(r)&&Object.keys(r.paidMonths??{}).length)
+       &&input[kind].some(r=>!r.paymentId)&&!input[kind].some(r=>r.paymentId)&&old.length===rows.length)return null;
+    result[kind]=rows;
+  }
+  return result;
+}
+
 export function project(p,offset){
   const month=monthKey(p.start,offset),events=[];
   const add=(date,title,value,kind,owner,index,approx=false)=>events.push({date,title,value,kind,owner,index,approx});
@@ -120,6 +163,10 @@ export function project(p,offset){
   const sums={income:0,debts:0,bills:0,goal:0};
   let balance=0,low=0,gap="";
   events.forEach((e,i)=>{
+    if(e.value<0&&(e.kind==="debts"||e.kind==="bills")){
+      const date=p[e.kind][e.index].paidMonths?.[month];
+      if(date)e.paidOn=date;
+    }
     balance+=e.value; sums[e.kind]+=Math.abs(e.value);e.after=balance;
     if(e.date!==events[i+1]?.date&&balance<low){low=balance;gap=e.date}
   });
@@ -143,17 +190,18 @@ export function openingAt(p,offset){
 // may need a single occurrence before a 29th/30th/31st can anchor the series.
 export function calendarSeries(p,names){
   const events=[];
-  function series(kind,title,amount,day,first=p.start,last=null){
+  function series(kind,title,amount,day,first=p.start,last=null,marks={}){
     if(last&&first>last)return;
     const text=amount?title+" · "+(amount/100).toLocaleString("ru-RU")+" ₽":title;
+    const paid=Object.keys(marks).filter(m=>m>=first&&(!last||m<=last)).map(m=>due(m,day));
     let date=due(first,day);
     while(+date.slice(-2)<day){
-      events.push({kind,title:text,date,until:date});
+      events.push({kind,title:text,date,until:date,paid:paid.filter(d=>d===date)});
       first=monthKey(first,1);
       if(last&&first>last)return;
       date=due(first,day);
     }
-    events.push({kind,title:text,date,until:last?due(last,31):null});
+    events.push({kind,title:text,date,until:last?due(last,31):null,paid:paid.filter(d=>d>=date)});
   }
   p.income.forEach((v,i)=>{
     if(v.skipped)return;
@@ -165,11 +213,11 @@ export function calendarSeries(p,names){
   for(const d of p.debts){
     const first=d.next.slice(0,7),last=d.end.slice(0,7);
     if(last<p.start)continue;
-    series("debt","Платёж · "+d.name,cents(d.sum),+d.next.slice(-2),first>p.start?first:p.start,monthKey(last,-1));
-    series("debt","Последний платёж · "+d.name,cents(d.sum),+d.end.slice(-2),last,last);
+    series("debt","Платёж · "+d.name,cents(d.sum),+d.next.slice(-2),first>p.start?first:p.start,monthKey(last,-1),d.paidMonths);
+    series("debt","Последний платёж · "+d.name,cents(d.sum),+d.end.slice(-2),last,last,d.paidMonths);
   }
   for(const b of p.bills){
-    series("bills",b.name+(b.approx?" · примерно":""),cents(b.sum),b.day);
+    series("bills",b.name+(b.approx?" · примерно":""),cents(b.sum),b.day,p.start,null,b.paidMonths);
     if(b.meter)series("bills","Передать показания · "+b.name,0,b.meter);
   }
   const g=p.goal;
@@ -186,10 +234,10 @@ export function calendarSeries(p,names){
   }
   // Distinguish identical payments without renumbering unrelated series on edit.
   const counts=new Map();
-  return events.map(event=>{
+  return events.map(({paid,...event})=>{
     const key=JSON.stringify(event);
     const slot=counts.get(key)??0;
     counts.set(key,slot+1);
-    return {...event,slot};
+    return {...event,slot,paid};
   });
 }

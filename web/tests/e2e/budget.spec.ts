@@ -1,10 +1,16 @@
 import {test, expect, type Page} from "@playwright/test";
-import {budgetError, type BudgetReply} from "../../src/lib/budget.mjs";
+import {budgetError,markPayment,newBudget,type BudgetReply} from "../../src/lib/budget.mjs";
 
-async function open(page:Page){
+async function open(page:Page,withBills=false){
   const viewer="11b9d260-8ccf-4128-8531-e1b862e75505";
   const pair={id:"07ad0690-9923-42d2-8ea2-61a04456c095",name:"Двое"};
   const book:BudgetReply={viewer,partner:"Аня",association:"two",couple:null,personal:null};
+  if(withBills){
+    const plan=newBudget("2027-01",true);
+    plan.bills=[{name:"Интернет",cat:1,owner:2,sum:"900",day:10,approx:false,meter:0},
+      {name:"Связь",cat:2,owner:2,sum:"650",day:15,approx:false,meter:0}];
+    book.couple={plan,revision:"one"};
+  }
   await page.route("**/api/**",route=>{
     const req=route.request();
     const respond=(json:object)=>route.fulfill({json});
@@ -23,6 +29,11 @@ async function open(page:Page){
           expect(r.viewer).toBe(viewer);
           expect(r.revision).toBe(book[key]?.revision??null);
           if(req.method()==="DELETE")book[key]=null;
+          else if(req.method()==="PATCH"){
+            const plan=markPayment(book[key]!.plan,r,new Date("2027-01-05T12:00Z"));
+            expect(plan).toBeTruthy();
+            book[key]={plan:plan!,revision:"updated"};
+          }
           else{
             expect(budgetError(r.plan,key==="couple")).toBe("");
             book[key]={revision:"one",plan:r.plan};
@@ -34,9 +45,28 @@ async function open(page:Page){
     }
   });
   await page.goto("/space?tab=collection&module=finance");
-  await page.getByRole("button",{name:"Настроить бюджет"}).click();
+  if(!withBills)await page.getByRole("button",{name:"Настроить бюджет"}).click();
   return book;
 }
+
+test("monthly check, early payment, undo and fresh February",async({page},info)=>{
+  await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+  await open(page,true);
+  const scope=page.getByRole("region",{name:"Финансовый план"});
+  const internet=scope.getByRole("checkbox",{name:/Интернет/});
+  await internet.click();
+  await expect(internet).toBeChecked();
+  await expect(internet).toContainText("Оплачено 5 января");
+  await expect(scope.getByText("Связь · 15 января")).toBeVisible();
+  await scope.screenshot({path:info.outputPath("paid.png")});
+  await scope.getByRole("button",{name:"Следующий месяц"}).click();
+  await expect(internet).not.toBeChecked();
+  await scope.getByRole("button",{name:"Предыдущий месяц"}).click();
+  await expect(internet).toBeChecked();
+  await internet.click();
+  await expect(internet).not.toBeChecked();
+  await expect(scope.getByText("Интернет · 10 января")).toBeVisible();
+});
 
 test("joint schedule, multiple paydays, utilities, capped goal and calendar",async({page},info)=>{
   test.setTimeout(90000);

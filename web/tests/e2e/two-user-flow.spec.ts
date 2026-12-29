@@ -452,6 +452,35 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const savedMilestones = await api(owner, "GET", "/api/couples/milestones", undefined, 200);
     expect((savedMilestones.data.dates as JsonRecord[]).some((item) => item.id === milestoneId && item.eventDate === relationshipStart)).toBe(true);
 
+    // Real local PostgreSQL and both membership orders. Undo must restore the
+    // calendar occurrence without replacing the series or creating an expense.
+    {
+      const endpoint="/api/finance/schedule";
+      const day=new Date().toISOString().slice(0,10),month=day.slice(0,7);
+      const identity=(await api(owner,"GET",endpoint)).data;
+      const income={amount:"",extra:"",extraDay:1,skipped:true,parts:[{day:1,pct:100}]};
+      const meta={viewer:identity.viewer,scope:"couple",association:identity.association};
+      const plan={start:month,opening:"",lead:1,income:[income,income],debts:[],goal:null,
+        bills:[{name:"Local internet",owner:0,day:10,cat:0,sum:"900",approx:false,meter:12}]};
+      const saved=await api(owner,"PUT",endpoint,{...meta,plan});
+      const revision=asRecord(saved.data.couple).revision;
+      const change={kind:"bills",index:0,month,markedOn:day,paid:true};
+      const marked=await api(owner,"PATCH",endpoint,{...meta,...change,revision});
+      await api(owner,"PATCH",endpoint,{...meta,...change,revision},409);
+      const other=(await api(partner,"GET",endpoint)).data;
+      const entry=asRecord(asRecord(other.couple).plan).bills as JsonRecord[];
+      expect(entry[0]).toMatchObject({owner:1,paidMonths:{[month]:day}});
+      const url="/api/calendar/events?from="+month+"-01T00:00:00.000Z&to="+month+"-25T00:00:00.000Z";
+      const events=(await api(partner,"GET",url)).data.events as JsonRecord[];
+      const bill=events.find(e=>String(e.title).startsWith("Local internet"));
+      expect(bill?.exceptions).toEqual([month+"-10T00:00:00.000Z"]);
+      expect(events.find(e=>String(e.title).startsWith("Передать показания · Local internet"))?.exceptions).toEqual([]);
+      const reset=await api(partner,"PATCH",endpoint,{...meta,...change,viewer:other.viewer,paid:false,
+        revision:asRecord(marked.data.couple).revision});
+      const again=(await api(owner,"GET",url)).data.events as JsonRecord[];
+      expect(again.find(e=>e.id===bill?.id)?.exceptions).toEqual([]);
+      await api(owner,"DELETE",endpoint,{...meta,revision:asRecord(reset.data.couple).revision});
+    }
     const plannedEvent = await api(owner, "POST", "/api/calendar/events", {
       scope: "couple", title: "TWO E2E calendar event", description: "Synthetic local test",
       startsAt: "2026-12-31T12:00:00.000Z", allDay: false, category: "other",
@@ -788,9 +817,12 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.getByRole("button", { name: "← Все путешествия" }).click();
     await expect(page.getByRole("button", { name: "TWO E2E winter trip" })).toBeVisible();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
-    await page.getByRole("button", { name: "Маршрут", exact: true }).click();
+    await page.getByRole("button", { name: "По дням", exact: true }).click();
     const itineraryDate = page.getByLabel("Дата точки маршрута");
+    await page.getByRole("button",{name:/^30 декабря 2026/}).click();
     await expect(itineraryDate).toHaveValue("2026-12-30");
+    await page.getByRole("button",{name:/^31 декабря 2026/}).click();
+    await expect(itineraryDate).toHaveValue("2026-12-31");
     const originalItineraryId = String(asRecord(itinerary.data.item).id ?? "");
     const originalRouteCard = page.locator("article").filter({ hasText: "TWO E2E New Year route" }).last();
     await originalRouteCard.getByRole("button", { name: "Изменить" }).click();
@@ -806,7 +838,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByText("TWO E2E edited New Year route")).toHaveCount(0);
     const tripAfterItineraryDelete = await api(owner, "GET", "/api/couples/trips", undefined, 200);
     expect((tripAfterItineraryDelete.data.itinerary as JsonRecord[]).some((item) => item.id === originalItineraryId)).toBe(false);
-    await page.getByRole("button", { name: "Бронирования", exact: true }).click();
+    await page.getByRole("button", { name: "Брони", exact: true }).click();
     await checkLayout(page, "collection");
     const pdfOpenLink = page.getByRole("link", { name: "two-e2e-synthetic.pdf", exact: true });
     await expect(pdfOpenLink).toBeVisible();
@@ -831,7 +863,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     const pdfDownload = await downloadPromise;
     expect(pdfDownload.suggestedFilename()).toBe("two-e2e-synthetic.pdf");
     expect(await readFile(await pdfDownload.path())).toEqual(pdf);
-    await page.getByRole("button", { name: "Воспоминания", exact: true }).click();
+    await page.getByRole("button", { name: "Альбом", exact: true }).click();
     await expect(page.getByRole("link", { name: "Все воспоминания" })).toBeVisible();
     await expect(page.getByRole("tablist", { name: "Разделы воспоминаний" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Добавить фото" })).toBeVisible();
@@ -1212,7 +1244,7 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
     await page.goto(appOrigin + "/space?tab=collection");
     await page.getByRole("button", { name: "Путешествия" }).click();
     await page.getByRole("button", { name: /Тест билетов/ }).click();
-    const tab = page.getByRole("button", { name: "Бронирования", exact: true });
+    const tab = page.getByRole("button", { name: "Брони", exact: true });
     await tab.click();
     const section = page.getByRole("region", { name: "Вложения бронирования" });
     const add = section.getByRole("button", { name: "Добавить документ" });

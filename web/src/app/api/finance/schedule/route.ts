@@ -3,7 +3,7 @@ import { calendarTransaction, currentPair } from "@/lib/calendar-transaction";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
-import { budgetError, calendarSeries, distance, reverseMembers, type BudgetPlan } from "@/lib/budget.mjs";
+import { budgetError, calendarSeries, keepPayments, markPayment, distance, reverseMembers, type BudgetPlan } from "@/lib/budget.mjs";
 
 type Row = {id:string; couple_id:string|null; revision:string; plan:BudgetPlan};
 const reply=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
@@ -37,13 +37,17 @@ async function schedule(request:Request) {
           if(!original)return conflict();
           await client.query("DELETE FROM finance_schedules WHERE id=$1",[original.id]);
         }else{
-          const input=body.plan as BudgetPlan;
+          const marking=request.method==="PATCH";
+          if(marking&&!original)return conflict();
+          const input=marking?markPayment(original!.plan,body):body.plan as BudgetPlan;
+          if(!input)return reply({error:"Проверьте платёж и месяц."},400);
           if(input&&typeof input==="object"&&!Object.hasOwn(input,"goal"))input.goal=null;
           const error=budgetError(input,shared);
           if(error)return reply({error},400);
           const ahead=distance(new Date().toISOString().slice(0,7),input.start);
           if(original?input.start!==original.plan.start:ahead<0||ahead>2)return conflict();
-          const plan=shared&&reverse?reverseMembers(input):input;
+          const plan=marking?input:keepPayments(shared&&reverse?reverseMembers(input):input,original?.plan);
+          if(!plan)return conflict();
           const saved=original
             ? await client.query("UPDATE finance_schedules SET plan=$2,revision=gen_random_uuid() WHERE id=$1 RETURNING id",[original.id,plan])
             : await client.query(`INSERT INTO finance_schedules(owner_user_id,couple_id,first_member,second_member,plan)
@@ -53,7 +57,7 @@ async function schedule(request:Request) {
           const names=shared?members.map((m,i)=>m.display_name?.trim()||"Участник "+(i+1)):[];
           const reminders=plan.lead<0?[]:[plan.lead*1440];
           const rows=calendarSeries(plan,names).map(s=>({
-            title:s.title,starts:s.date+"T00:00:00Z",recurrence:{frequency:"monthly",interval:1,until:s.until,
+            paid:s.paid,title:s.title,starts:s.date+"T00:00:00Z",recurrence:{frequency:"monthly",interval:1,until:s.until,
               financeId:id,financeKind:s.kind,budgetSlot:s.slot}
           }));
           // Keep identical series (and their calendar/Apple IDs) across unrelated edits.
@@ -69,6 +73,24 @@ async function schedule(request:Request) {
                     s.recurrence,$3::jsonb,'UTC',$6,$7
              FROM ${source} WHERE NOT EXISTS (SELECT FROM calendar_events e WHERE ${same})`,
              [...args,shared?null:user.id,shared?pair!.pair:null,shared?"partner":"private",user.id]);
+          // Financial series are read-only in the calendar. Reconcile only the
+          // skipped occurrences on this schedule, retaining all other event IDs.
+          const skipped=rows.flatMap(row=>row.paid.map(date=>({
+            title:row.title,starts:row.starts,recurrence:row.recurrence,occurs:date+"T00:00:00Z"
+          })));
+          await client.query(`WITH desired AS (
+              SELECT e.id,x.occurs FROM calendar_events e JOIN
+                jsonb_to_recordset($2::jsonb) AS x(title text,starts timestamptz,recurrence jsonb,occurs timestamptz)
+                ON e.starts_at=x.starts AND e.title=x.title AND e.recurrence=x.recurrence
+              WHERE e.schedule_id=$1
+            ), removed AS (
+              DELETE FROM calendar_event_exceptions ex USING calendar_events e
+              WHERE e.id=ex.event_id AND e.schedule_id=$1 AND ex.override IS NULL
+                AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.id=ex.event_id AND d.occurs=ex.occurrence_start)
+            )
+            INSERT INTO calendar_event_exceptions (event_id,occurrence_start,created_by)
+            SELECT id,occurs,$3 FROM desired
+            ON CONFLICT (event_id,occurrence_start) DO NOTHING`,[id,JSON.stringify(skipped),user.id]);
         }
       }
       const result=await read();
@@ -82,4 +104,4 @@ async function schedule(request:Request) {
     return reply({error:"Не удалось обновить финансовый план. Попробуйте ещё раз."},500);
   }
 }
-export {schedule as GET,schedule as PUT,schedule as DELETE};
+export {schedule as GET,schedule as PUT,schedule as PATCH,schedule as DELETE};

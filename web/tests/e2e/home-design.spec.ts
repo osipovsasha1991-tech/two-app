@@ -277,6 +277,32 @@ test("Ближайшее событие меняется в момент око�
   await expect(page.getByText("Приём у врача",{exact:true})).toHaveCount(0);
 });
 
+test("В пути остаются ближайший билет и следующие планы",async({page},testInfo)=>{
+  await mockSpace(page,()=>"person-a");
+  await page.clock.setFixedTime(new Date("2027-06-12T06:41:00Z"));
+  const tripId="79080b14-c30b-4a12-a153-e67c84fd1244";
+  const trip={id:tripId,title:"Сочи",country:"Россия",cities:["Сочи"],startsOn:"2027-06-12",endsOn:"2027-06-16",
+    description:"",status:"planned",itineraryCount:2,bookingCount:1,packingCount:0,completedTaskCount:0,taskCount:0};
+  const itinerary=["09:00","14:00"].map((time,i)=>({tripId,id:"s"+i,title:i?"Заселение":"Прилёт",tripDate:trip.startsOn,startsAt:time,location:"Отель",completed:false}));
+  const bookings=[{id:"b1",tripId,title:"Ласточка",startsAt:"2027-06-12T07:15:00Z",endsAt:"2027-06-12T07:52:00Z",
+    departure:"Адлер",arrival:"Сочи",status:"confirmed",reference:"Вагон 3 · места 14, 15",bookingType:"train"}];
+  await page.route("**/api/couples/trips",route=>route.fulfill({json:{trips:[trip],packing:[],tasks:[],itinerary,bookings}}));
+  await page.route("**/api/couples/trips/bookings/b1/attachments",route=>route.fulfill({json:{attachments:[]}}));
+  await page.goto("/space?tab=collection&trip="+tripId);
+  await expect(page.getByText("День 1 из 5",{exact:true})).toBeVisible();
+  await expect(page.getByText("Прилёт",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Через 34 мин",{exact:true})).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath("today.png")});
+  await page.getByText("Открыть билет",{exact:true}).click();
+  await expect(page.getByRole("region",{name:"Вложения бронирования"})).toBeVisible();
+  const nav=page.getByRole("navigation",{name:"Разделы поездки"});
+  await nav.getByRole("button",{name:"По дням"}).click();
+  await expect(page.getByText("Прилёт",{exact:true})).toBeVisible();
+  await nav.getByRole("button",{name:"Карта"}).click();
+  await expect(page.getByText("Открыть маршрут на карте ↗")).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
 test("Компактный багаж можно отмечать и дополнять без потери фокуса", async ({page}, testInfo) => {
   await mockSpace(page, () => "person-a");
   const tripId = "79080b14-c30b-4a12-a153-e67c84fd1244";
@@ -292,7 +318,8 @@ test("Компактный багаж можно отмечать и допол�
     return route.fulfill({json:{ok:true}});
   });
   await page.goto("/space?tab=collection&trip="+tripId);
-  await page.getByText("Список вещей",{exact:true}).first().click();
+  await page.getByRole("button",{name:"Багаж",exact:true}).click();
+  await expect(page.getByRole("navigation",{name:"Разделы поездки"})).toBeVisible();
   const row=page.getByRole("listitem").filter({hasText:"Синие брюки"});
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThanOrEqual(64);

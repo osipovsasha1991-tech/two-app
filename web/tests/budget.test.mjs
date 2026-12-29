@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {budgetError,calendarSeries,project,openingAt,reverseMembers,newBudget,shares,split,cents,monthKey} from "../src/lib/budget.mjs";
+import {markPayment,keepPayments,budgetError,calendarSeries,project,openingAt,reverseMembers,newBudget,shares,split,cents,monthKey} from "../src/lib/budget.mjs";
 import {expandCalendarEvents} from "../src/lib/calendar-core.mjs";
 
 function example(){
@@ -36,6 +36,23 @@ test("decimal splits conserve kopecks, including six unequal shares",()=>{
     assert.equal(shares(a).reduce((s,c)=>s+c,0),855023);
   }
   assert.ok(Number.isNaN(cents("-1")));assert.ok(Number.isNaN(cents("10.001")));
+});
+test("one early check only suppresses its own month, even with duplicates, meters, and a short February",()=>{
+  const p=newBudget("2027-02",false);
+  const item={name:"Интернет",cat:0,owner:0,sum:"900",day:31,approx:false,meter:12};
+  p.bills=[item,{...item}];
+  const change={kind:"bills",index:1,paid:true,month:p.start,markedOn:"2027-02-05"};
+  const today=new Date("2027-02-05T05:00Z");
+  const marked=markPayment(p,change,today);
+  const events=calendarSeries(marked,[]);
+  assert.deepEqual(events.filter(e=>e.paid.length).map(e=>[e.slot,e.paid]),[[1,["2027-02-28"]]]);
+  assert.equal(project(p,0).total,project(marked,0).total);
+  assert.equal(project(marked,0).events.filter(e=>e.paidOn).length,1);
+  assert.equal(project(marked,1).events.some(e=>e.paidOn),false);
+  assert.deepEqual(keepPayments({...marked,bills:[{...marked.bills[1],day:10,paidMonths:{}}]},marked).bills[0].paidMonths,{"2027-02":"2027-02-05"});
+  assert.equal(calendarSeries(markPayment(marked,{...change,paid:false},today),[]).some(e=>e.paid.length),false);
+  for(const invalid of [{month:"2026-12"},{kind:"goal"},{index:2},{paid:"yes"},{month:"2027-13"}])
+    assert.equal(markPayment(marked,{...change,...invalid},today),null);
 });
 test("identical bills keep separate slots even after an unrelated payment is removed",()=>{
   const p=example();

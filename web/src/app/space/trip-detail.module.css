@@ -1,0 +1,68 @@
+.trip{--shortcut:light-dark(#1d4937,#efd39b);--on-shortcut:light-dark(#fff9ee,#142e22);--slot:light-dark(#e2eadd,#294638);container:journey / inline-size;min-width:0;background:var(--paper);color:var(--ink);border-radius:24px;padding:clamp(12px,3vw,24px);overflow-wrap:anywhere;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.heading,.later,.shortcuts>div,.filters,.next>div,.next>footer,.stop{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.heading{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;text-align:center}
+.heading h2{font-size:18px;font-weight:600;line-height:1.2}
+.heading>button:first-child,.shortcuts>div button{font:30px/1 system-ui;width:44px;height:44px;border-radius:22px}
+.heading>button:first-child{background:var(--ivory)}
+.heading small,.stop small{display:block;color:var(--muted);font-size:13px;font-weight:400}
+.cover{background:#11352d url('/trip-coast.svg') right center / auto 158% no-repeat;min-height:100px;border-radius:18px;position:relative;display:grid;align-content:center;gap:4px;padding:18px;isolation:isolate;overflow:hidden}
+.cover img,.cover:before{position:absolute;inset:0;object-fit:cover;z-index:-2}
+.cover:before{content:"";z-index:-1;background:linear-gradient(90deg,#10352ef7 15%,#10352eaf 49%,transparent 80%)}
+.cover span{color:#f4d492;text-transform:uppercase;letter-spacing:1.2px;font-size:11px;font-weight:650}
+.cover h3{font:500 clamp(24px,7cqw,34px)/1.14 Georgia,serif;color:#fff4d7}
+.shortcuts h3,.later h3{font:500 22px/1.2 Georgia,serif;margin-right:auto}
+.shortcuts>div{height:44px;gap:0;margin-bottom:4px}
+.shortcuts button:disabled{opacity:.33}
+.shortcuts nav,.days{position:relative;display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;padding:2px 0}
+.shortcuts nav::-webkit-scrollbar,.days::-webkit-scrollbar{display:none}
+.shortcuts nav button{scroll-snap-align:start;display:grid;justify-items:center;gap:5px;flex:0 0 calc((100% - 42px) / 7);min-width:69px;font-size:12px;line-height:1.2;white-space:nowrap;outline-offset:-1px}
+.shortcuts nav span{display:flex;gap:5px;align-items:center;justify-content:center;min-height:45px;width:100%;border-radius:13px;background:var(--slot);color:var(--shortcut);font-size:12px;font-variant-numeric:tabular-nums}
+.shortcuts nav button[aria-pressed=true]{font-weight:650;color:var(--shortcut)}
+.shortcuts nav button[aria-pressed=true] span,.days [aria-pressed=true]{color:var(--on-shortcut);background:var(--shortcut)}
+.filters{gap:4px;font-size:14px}
+.filters button,.return,.later button,.manage a,.manage button,.manage summary{min-height:44px;padding:0 6px;color:var(--shortcut)}
+.filters button{min-width:44px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.filters button:last-child{margin-left:auto;font-size:12px;flex:none}
+.filters [aria-pressed=true]{font-weight:600;box-shadow:inset 0 -2px}
+.avatar{padding:6px;border-radius:20px;background:var(--ivory);font-size:12px}
+.days button{scroll-snap-align:start;min-width:48px;flex:1;background:var(--ivory);border-radius:15px;padding:7px;font-size:12px}
+.days strong{display:block;font:24px Georgia,serif}
+.next{display:grid;gap:15px;background:color-mix(in srgb,var(--forest) 9%,var(--paper));padding:16px;border-radius:18px;margin:6px 0}
+.next>div>span{display:grid;font-size:14px}
+.next>div>span:last-child:not(:only-child){text-align:right}
+.next>div>small{flex-shrink:0}
+.next strong{font:550 30px/1.25 system-ui;font-variant-numeric:tabular-nums}
+.next footer{flex-wrap:wrap;border-top:1px dashed var(--line);padding-top:12px}
+.next footer>span{flex:1;min-width:6em;font-size:14px}
+.next details[open]{width:100%;min-width:0}
+.next .ticket,.places>a:last-child{display:flex;align-items:center;justify-content:center;min-height:44px;cursor:pointer;background:var(--shortcut);color:var(--on-shortcut);font-weight:600;border-radius:14px;padding:8px 14px;font-size:14px}
+.ticket::-webkit-details-marker{display:none}
+.stop{width:100%;text-align:left;gap:14px;min-height:57px;border-bottom:1px solid var(--line);font-size:15px}
+.stop span{flex:1}
+.stop time{font-weight:600}
+.body,.places{min-width:0}
+.point{display:flex;gap:5px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:8px 0}
+.point>div{flex:1 0 55%}
+.point button{min-height:44px}
+.places,.manage>div{display:grid;gap:9px}
+.manage summary{cursor:pointer;line-height:44px}
+.manage a,.manage button{text-align:left;display:flex;align-items:center}
+.return{text-align:left}
+.empty{font-size:14px;color:var(--muted)}
+.body input[type=checkbox]{appearance:none;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--muted);background:transparent;display:grid;place-items:center}
+.body input[type=checkbox]:checked{background:var(--shortcut);color:var(--on-shortcut);border-color:transparent}
+.body input[type=checkbox]:checked:after{content:"✓";font-size:15px;font-weight:600;line-height:1}
+.trip .body button[class*="text-[var(--forest)]"]{color:var(--shortcut)}
+.trip .next{background:light-dark(#f5f2e8,#243d31)}
+.trip .next>div:first-child b{color:var(--shortcut)}
+@container journey (max-width:525px){
+ .shortcuts nav button{flex-basis:calc((100% - 40px)/4);min-width:59px}
+ .shortcuts nav span{gap:3px;font-size:11px}
+ .shortcuts nav svg{width:18px}
+ .body article{overflow-wrap:anywhere}
+}
+@container journey (max-width:319px){
+ .filters button{font-size:12px;padding:0 3px}
+ .cover{background-size:auto 137%;padding-inline:13px}
+ .shortcuts nav button{font-size:11px}
+}
