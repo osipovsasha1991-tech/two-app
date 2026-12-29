@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD:ios/OwnerTools)" = 15d9a155570ab5e58c9b19e257eb402315c5435b
-          test "$(git rev-parse HEAD:ios/BetaTools)" = 14d90aec0b8b2302c3df439ac7080ec76d767f3f
+          test "$(git rev-parse HEAD:ios/BetaTools)" = 8427226e265105f7ed55da65f633fdbecf39757d
           python3 -IB ios/BetaTools/test_beta_release.py
           cd ios/OwnerTools
           python3 -IB test_signed.py
