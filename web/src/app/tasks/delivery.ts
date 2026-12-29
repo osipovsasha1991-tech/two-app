@@ -13,7 +13,6 @@ import type { Task, Coworker } from "./board";
 
 export type Subscription = {
   name: Coworker;
-  inviteDelivery?: "pending" | "sent" | "rejected";
   digest?: string;
   chat?: string;
   paused?: boolean;

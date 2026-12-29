@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { coworkers, type Notice } from "./board";
 import { settings, changeSettings, type Settings } from "./delivery";
 import { recipients, subscribe } from "./subscriptions";
@@ -24,103 +24,8 @@ async function telegram(s: Settings, method: string, body: object = {}) {
     },
   );
   const result = await response.json();
-  if (result?.ok === false) throw new TelegramRejected();
   if (!response.ok || !result?.ok) throw Error("Telegram request failed");
   return result.result;
-}
-class TelegramRejected extends Error {}
-
-// Only possession of the complete, still unused invitation set authorizes
-// delivery. Neither the destination nor the message template is supplied by the caller.
-export async function forwardInvites(req: Request) {
-  const auth = req.headers.get("authorization") ?? "";
-  if (
-    !/^Bearer [\w-]{43}\.[\w-]{43}\.[\w-]{43}$/.test(auth) ||
-    process.env.APP_URL?.replace(/\/$/, "") !== "https://only-two.ru" ||
-    ["staging", "local-integration", "test"].includes(
-      process.env.TWO_DEPLOYMENT_ENV ?? "",
-    )
-  )
-    return json({}, 403);
-  const codes = auth.slice(7).split(".");
-  const digests = codes.map((c) =>
-    createHash("sha256").update(c).digest("hex"),
-  );
-  const s = await settings();
-  const valid = (cfg: Settings) =>
-    cfg.personal &&
-    Date.parse(cfg.personal.expires) > Date.now() &&
-    cfg.bot === s.bot &&
-    cfg.chat === s.chat &&
-    /^[1-9]\d{0,15}$/.test(String(cfg.chat)) &&
-    cfg.personal.people.length === codes.length &&
-    cfg.personal.people.every(
-      (p, i) => !p.chat && p.name === coworkers[i] && p.digest === digests[i],
-    );
-  if (!valid(s)) return json({}, 403);
-  const [owner, bot] = await Promise.all([
-    telegram(s, "getChat", { chat_id: s.chat }),
-    telegram(s, "getMe"),
-  ]);
-  if (
-    owner.type !== "private" ||
-    String(owner.id) !== String(s.chat) ||
-    bot.username !== "TaskTrackerReportsBot"
-  )
-    return json({}, 409);
-  for (const [i, name] of coworkers.entries()) {
-    const claimed = await changeSettings((current) => {
-      if (!valid(current)) return false;
-      const person = current.personal!.people[i];
-      if (
-        person.inviteDelivery === "sent" ||
-        person.inviteDelivery === "pending"
-      )
-        return false;
-      person.inviteDelivery = "pending";
-      return true;
-    });
-    if (!claimed) continue;
-    let state: "sent" | "rejected" | "pending" = "pending";
-    try {
-      const text =
-        "Личные уведомления о задачах — " +
-        name +
-        "\n\nОткройте ссылку и нажмите «Запустить». Бот будет сообщать о назначении и изменениях ваших задач и подзадач.\n\nhttps://t.me/" +
-        bot.username +
-        "?start=" +
-        codes[i] +
-        "\n\nСсылка одноразовая. Не передавайте её другим людям.";
-      const msg = await telegram(s, "sendMessage", {
-        chat_id: s.chat,
-        text,
-        disable_web_page_preview: true,
-        protect_content: false,
-      });
-      if (
-        msg?.message_id &&
-        msg.chat?.type === "private" &&
-        String(msg.chat.id) === String(s.chat)
-      )
-        state = "sent";
-    } catch (error) {
-      if (error instanceof TelegramRejected) state = "rejected";
-    }
-    await changeSettings((current) => {
-      const p = current.personal?.people[i];
-      if (p?.digest === digests[i] && p.inviteDelivery === "pending")
-        p.inviteDelivery = state;
-    });
-    if (i < coworkers.length - 1)
-      await new Promise((resolve) => setTimeout(resolve, 1300));
-  }
-  const after = await settings();
-  return json({
-    results: after.personal?.people.map((p) => ({
-      name: p.name,
-      state: p.inviteDelivery,
-    })),
-  });
 }
 
 async function send(s: Settings, chat: string, text: string) {
