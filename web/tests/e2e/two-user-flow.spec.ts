@@ -905,7 +905,7 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     expect(partnerTripPhoto.headers()["content-type"]).toMatch(/^image\//u);
     await page.getByRole("button", { name: "Добавить фото", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Новая загрузка" })).toBeVisible();
-    await expect(page.getByLabel("Альбом")).toHaveValue(tripAlbumId);
+    await expect(page.getByLabel("Альбом").and(page.locator("select"))).toHaveValue(tripAlbumId);
     await page.getByRole("button", { name: "Закрыть форму загрузки" }).click();
     await page.goto(`${appOrigin}/space?tab=collection&trip=${encodeURIComponent(tripId)}`);
     await expect(page.getByRole("button", { name: "← Все путешествия" })).toBeVisible();
