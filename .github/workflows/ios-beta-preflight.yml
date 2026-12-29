@@ -14,7 +14,7 @@ jobs:
       github.ref == 'refs/heads/codex/two-ios-1-0' && github.run_attempt == 1 &&
       github.actor == github.repository_owner &&
       startsWith(github.event.head_commit.message, '[ios-beta-preflight] ')
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - name: Fetch only the signing tests and tools
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD:ios/OwnerTools)" = 15d9a155570ab5e58c9b19e257eb402315c5435b
-          test "$(git rev-parse HEAD:ios/BetaTools)" = 528d9ea2ea36e3e489d75526e0c3264f515790ae
+          test "$(git rev-parse HEAD:ios/BetaTools)" = b347dcd8aa85379bb0ce2520b68193c06f6dd58c
           python3 -IB ios/BetaTools/test_beta_release.py
           cd ios/OwnerTools
           python3 -IB test_signed.py
