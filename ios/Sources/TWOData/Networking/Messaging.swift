@@ -406,11 +406,13 @@ struct ChatAPI {
         let reply: Confirmation = try await request(path,method,body:body)
         guard reply.ok == true else { throw Failure.invalid }
     }
-    func upload(_ id:String, client:String, name:String, bytes:Data) async throws -> String {
+    func upload(_ id:String, client:String, name:String, bytes:Data, position:Int? = nil) async throws -> String {
         try ChatRules.check([bytes.count])
         let target = try root(id)
-        let file: Identifier = try await request(target+"uploads",.post,body:["name":.s(name),"mime":.s(try ChatRules.mime(name)),
-            "size":.number(Double(bytes.count)),"clientMessageId":.s(client)])
+        var details:Fields = ["name":.s(name),"mime":.s(try ChatRules.mime(name)),
+            "size":.number(Double(bytes.count)),"clientMessageId":.s(client)]
+        if let position { details["offlinePosition"] = .number(Double(position)) }
+        let file: Identifier = try await request(target+"uploads",.post,body:details)
         guard UUID(uuidString:file.id) != nil else { throw Failure.invalid }
         do {
             try Task.checkCancellation()
@@ -418,7 +420,7 @@ struct ChatAPI {
             guard answer.id == file.id else { throw Failure.invalid }
             return file.id
         } catch {
-            await Task { try? await cancel(id,file.id) }.value
+            if position == nil { await Task { try? await cancel(id,file.id) }.value }
             throw error
         }
     }

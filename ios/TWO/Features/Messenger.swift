@@ -352,7 +352,7 @@ private struct ChatRoom: View {
             } else {
                 transcript
                 if archive { Text("Архив бывшей пары · только чтение").font(.footnote).padding() }
-                else if store.offline { Text("Сохранённые сообщения · только чтение").font(.footnote).padding() }
+                else if store.readOnly { Text("Сохранённые сообщения · только чтение").font(.footnote).padding() }
                 else { composer.layoutPriority(1) }
             }
         }
@@ -731,6 +731,9 @@ private struct ChatRoom: View {
     private var composer:some View {
         @Bindable var model = draft
         return VStack(alignment:.leading,spacing:6) {
+            if let last = store.queued.last(where:{ $0.body["conversation"]?.text == id }) {
+                Label("В очереди · " + (last.body["text"]?.text.isEmpty == false ? last.body["text"]?.text ?? "" : "Вложение"),systemImage:"clock").font(.footnote).lineLimit(2)
+            }
             if history.page?.typing == true { Text("Печатает…").font(.caption) }
             if let reply = draft.reply {
                 Button { draft.reply = nil } label: {
@@ -788,6 +791,13 @@ private struct ChatRoom: View {
         sending = Task {
             defer { sending = nil }
             do {
+                if store.syncAvailable && draft.pending == nil {
+                    try await draft.enqueue(store,room:id,scope:api.scope)
+                    issue = nil
+                    store.successes += 1
+                    if !store.offline { await refresh() }
+                    return
+                }
                 let sent = try await draft.submit(api,id)
                 store.successes += 1
                 issue = nil

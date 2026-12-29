@@ -259,7 +259,7 @@ struct Entries: View {
                             EmptyPanel(icon: "magnifyingglass", title: "Ничего не найдено", message: "Попробуйте другой запрос или список.", button: "Сбросить фильтры") { reset() }
                         } else {
                             EmptyPanel(icon: module.symbol, title: module.invitation.0, message: module.invitation.1,
-                                       button: store.offline ? nil : (module == .recipe ? "Добавить первый рецепт" : "Добавить запись")) { adding = true }
+                                       button: store.readOnly ? nil : (module == .recipe ? "Добавить первый рецепт" : "Добавить запись")) { adding = true }
                                 .accessibilityIdentifier("entries.empty")
                         }
                     }
@@ -294,7 +294,7 @@ struct Entries: View {
             Button("Отмена", role: .cancel) {}
         }
         .navigationTitle(shoppingList?.name ?? module.title).searchable(text: $search, prompt: "Поиск")
-        .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.offline).accessibilityIdentifier("entry.new") }
+        .toolbar { Button("Добавить", systemImage: "plus") { adding = true }.disabled(store.readOnly).accessibilityIdentifier("entry.new") }
         .sheet(isPresented:$adding) {
             if let shoppingList { ProductEditor(list:shoppingList,item:nil) }
             else { EntryEditor(module:module,entry:nil,selected:listID) }
@@ -458,7 +458,7 @@ struct Entries: View {
                     Image(systemName:item.finished ? "arrow.uturn.left.circle.fill" : "circle")
                         .font(.title2).foregroundStyle(Ink.leaf).frame(width:44,height:44)
                 }.accessibilityLabel(item.finished ? "Вернуть" : "Куплено").accessibilityValue(item.title)
-                    .disabled(store.offline || store.busy).accessibilityIdentifier("shopping.toggle." + item.id)
+                    .disabled(store.readOnly || store.busy).accessibilityIdentifier("shopping.toggle." + item.id)
                 Button { editing = item } label: {
                     VStack(alignment:.leading,spacing:4) {
                         Text(item.title).font(.headline).strikethrough(item.finished)
@@ -498,7 +498,7 @@ struct Entries: View {
                         Button("Удалить", systemImage: "trash", role: .destructive) { removing = item }
                     } label: {
                         Image(systemName: "ellipsis").minimumTapTarget()
-                    }.accessibilityLabel("Действия").disabled(store.offline || store.busy)
+                    }.accessibilityLabel("Действия").disabled(store.readOnly || store.busy)
                 }
                 metadata(item)
                 if module == .note, details["pinned"] == .flag(true) {
@@ -524,7 +524,7 @@ struct Entries: View {
                     RecipeSteps(details: details)
                     if details["ingredients"]?.items.isEmpty == false {
                         Button("В покупки", systemImage: "basket") { transfer = item }
-                            .buttonStyle(SoftButton()).disabled(store.offline)
+                            .buttonStyle(SoftButton()).disabled(store.readOnly)
                     }
                 }
                 if module == .goal {
@@ -552,7 +552,7 @@ struct Entries: View {
                         } label: {
                             Label(check["text"]?.text ?? "", systemImage: check["done"] == .flag(true) ? "checkmark.square" : "square")
                                 .frame(maxWidth: .infinity, alignment: .leading).minimumTapTarget()
-                        }.disabled(store.offline).accessibilityIdentifier("task.check." + String(i))
+                        }.disabled(store.readOnly).accessibilityIdentifier("task.check." + String(i))
                     }
                 }
                 if module == .habit {
@@ -562,7 +562,7 @@ struct Entries: View {
                     }
                 }
             }.card().contextMenu {
-                Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.offline)
+                Button("Изменить", systemImage: "pencil") { editing = item }.disabled(store.readOnly)
             }
         }
     }
@@ -581,7 +581,7 @@ private struct ProductMenu: View {
             Image(systemName:"ellipsis").frame(width:44,height:44)
         }
         .accessibilityLabel("Действия с товаром " + item.title)
-        .disabled(store.offline || store.busy)
+        .disabled(store.readOnly || store.busy)
         .confirmationDialog("Удалить «" + item.title + "» из общего списка?", isPresented:$confirming, titleVisibility:.visible) {
             Button("Удалить", role:.destructive) {
                 Task { await store.perform { try await store.remove(.entries, id:item.id, extra:["kind":item.kind]) } }
@@ -608,7 +608,7 @@ private struct HabitRecord: View {
         Text(["daily":"Ежедневно","weekly":"Раз в неделю","weekdays":"По будням"][details["frequency"]?.text ?? "daily"] ?? days.map { names[$0] }.joined(separator:" · "))
         Text("Серия · \(stats.streak)   За 30 дней · \(stats.hits) из \(stats.planned)").font(.headline)
         Button(done ? "Снять отметку" : "Выполнено", systemImage: done ? "checkmark.circle.fill" : "circle", action: action)
-            .buttonStyle(SoftButton()).disabled(store.offline || !log.allows(date, today:Date())).accessibilityIdentifier("habit.toggle")
+            .buttonStyle(SoftButton()).disabled(store.readOnly || !log.allows(date, today:Date())).accessibilityIdentifier("habit.toggle")
         if !log.allows(date, today:Date()) { Text("Вне расписания или неделя уже отмечена").font(.footnote) }
         DisclosureGroup("История · \(log.dates.count)") {
             let monday = log.calendar.dateInterval(of: .weekOfYear, for:date)!.start
@@ -728,7 +728,7 @@ struct ListManager: View {
             Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { data in
                 ForEach(data.lists) { list in
                     Button(list.name, systemImage: "pencil") { id = list.id; name = list.name }
-                    DeleteButton(title: "Удалить список «\(list.name)»") {
+                    DeleteButton(title: "Удалить список «\(list.name)»", queuesOffline: true) {
                         guard (list.itemCount ?? 0) == 0 else { throw Failure.input("Сначала переместите или удалите товары.") }
                         try await store.remove(resource, id: list.id)
                         id = ""; name = ""

@@ -73,13 +73,7 @@ struct SpaceTabs: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if store.offline {
-                Button { Task { await store.restore() } } label: {
-                    Label("Нет сети · Повторить", systemImage: "wifi.slash")
-                        .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(Ink.gold).background(Ink.wash)
-                }.accessibilityIdentifier("offline")
-            }
+            SyncBanner()
         }
         .onChange(of: nav.selected) { _,_ in nav.trace(.tabChange) }
         .sensoryFeedback(.selection, trigger: nav.selected)
@@ -166,6 +160,67 @@ struct SpaceTabs: View {
         case .module(let type): Entries(module: type)
         case .trip(let id): TripDetail(id: id)
         case .finance(let id): Finance(tripID: id)
+        }
+    }
+}
+
+private struct SyncBanner: View {
+    @Environment(Store.self) private var store
+    @State private var details = false
+    @State private var removing: PendingWrite?
+
+    private var title: String {
+        if store.syncIssue != nil { return "Проверьте синхронизацию" }
+        if store.queued.isEmpty { return "Нет сети · Повторить" }
+        let count = String(store.queued.count)
+        if store.sendingQueue { return "Отправляем · " + count }
+        return (store.offline ? "Нет сети · В очереди " : "В очереди ") + count
+    }
+
+    var body: some View {
+        if store.offline || !store.queued.isEmpty || store.syncIssue != nil {
+            Button {
+                if store.queued.isEmpty && store.syncIssue == nil { Task { await store.restore() } }
+                else { details = true }
+            } label: {
+                Label(title, systemImage: store.offline ? "wifi.slash" : "arrow.triangle.2.circlepath")
+                    .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth:.infinity,minHeight:44)
+                    .foregroundStyle(Ink.gold).background(Ink.wash)
+            }
+            .accessibilityIdentifier("offline")
+            .sheet(isPresented:$details) {
+                NavigationStack {
+                    List {
+                        if let issue = store.syncIssue { Text(issue).foregroundStyle(Ink.danger) }
+                        Section {
+                            ForEach(store.queued) { item in
+                                VStack(alignment:.leading,spacing:6) {
+                                    Text(item.summary).font(.headline)
+                                    if let text = item.body["text"]?.text, !text.isEmpty {
+                                        Text(text).textSelection(.enabled)
+                                    }
+                                    Button("Отменить отправку",role:.destructive) { removing = item }
+                                        .disabled(store.sendingQueue || store.busy)
+                                }
+                            }
+                        } footer: {
+                            Text("TWO отправит изменения при подключении к сети, когда приложение открыто. Если запись изменилась на другом устройстве, отправка приостановится.")
+                        }
+                        Button("Повторить") { Task { await store.restore() } }
+                            .disabled(store.sendingQueue || store.busy)
+                    }
+                    .paper().navigationTitle("Синхронизация")
+                    .toolbar { Button("Готово") { details = false } }
+                    .confirmationDialog("Отменить отправку и связанные изменения?",isPresented:Binding(
+                        get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { item in
+                        Button("Отменить отправку",role:.destructive) {
+                            Task { await store.perform { try await store.discardPending(item) } }
+                        }
+                    } message: { _ in
+                        Text("Локальная копия будет удалена. Если сервер уже принял изменение, оно останется на сервере.")
+                    }
+                }
+            }
         }
     }
 }

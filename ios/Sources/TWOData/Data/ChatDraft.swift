@@ -106,3 +106,26 @@ final class ChatDraft {
         }
     }
 }
+
+extension ChatDraft {
+    func enqueue(_ store:Store, room:String, scope:Scope) async throws {
+        guard !frozen, store.chat?.scope == scope, UUID(uuidString:room) != nil,
+              ChatRules.valid(text,files:!files.isEmpty) else { throw Failure.invalid }
+        busy = true
+        defer { busy = false }
+        let original = text
+        var fields:Fields = ["conversation":.s(room),"text":.s(original)]
+        if let reply { fields["replyId"] = .s(reply.id) }
+        let parts = try files.map { file in
+            (file.name,MediaFile(bytes:file.data,type:try ChatRules.mime(file.name)))
+        }
+        text = ""
+        do {
+            try await store.submit(path:PendingWrite.messages,method:.post,body:fields,uploads:parts)
+            finishAttempt()
+        } catch {
+            if store.chat?.scope == scope { restoreText(original) }
+            throw error
+        }
+    }
+}

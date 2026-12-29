@@ -36,13 +36,13 @@ actor Repository {
 
     init(client: Client, cache: OfflineCache) { self.client = client; self.cache = cache }
 
-    func clear() async {
+    func clear(discardPending: Bool = true) async {
         libraryRefresh = nil
         revision = UUID()
         workspace = nil
         purgePictures()
         await client.cancel()
-        await cache.clear()
+        await cache.clear(discardPending:discardPending)
     }
 
     func suspend() async {
@@ -81,8 +81,10 @@ actor Repository {
                 guard revision == token else { throw CancellationError() }
                 purgePictures()
             }
+            let sync = try await verifySpace(next.scope)
+            guard try await client.session() == session, version == revision || workspace == nil else { throw CancellationError() }
             workspace = next
-            await cache.identify(next)
+            await cache.identify(next,sync:sync)
             guard try await client.session() == session, workspace?.scope == next.scope else { throw CancellationError() }
             return ReadResult(value: next, saved: nil)
         } catch Failure.offline {
@@ -95,12 +97,18 @@ actor Repository {
 
     func get<T: Decodable>(_ resource: Resource, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
         let version = revision
-        let result: T = try await client.get(resource, query: query)
+        let result: T
+        if let scope = workspace?.scope, let sync = await cache.binding(scope),
+           resource.supportsSync && query["kind"] != "memory" {
+            result = try await page(resource.path,query:query,scope:scope,sync:sync)
+        } else {
+            result = try await client.get(resource, query: query)
+        }
         guard version == revision else { throw CancellationError() }
         return result
     }
 
-    // Only the two explicitly allowed read models can reach disk.
+    // The home summary and legacy calendar cache also work without a sync endpoint.
     private func cached<T: Codable>(_ resource: Resource, query: [String: String], key: String) async throws -> ReadResult<T> {
         guard let scope = workspace?.scope, try await client.session() != nil else { throw Failure.unauthorized }
         let version = revision
@@ -127,18 +135,20 @@ actor Repository {
     }
 
     func products(_ list: NamedList) async throws -> EntryList {
-        var items = [Entry](), seen = Set<String>()
+        var items = [Entry](), seen = Set<String>(), offset = 0
         let start = revision
         while true {
             try Task.checkCancellation()
             let page: EntryList = try await get(.entries,query:["kind":"collection","category":"shopping",
-                "shoppingListId":list.id,"offset":String(items.count)])
+                "shoppingListId":list.id,"offset":String(offset)])
             guard revision == start else { throw CancellationError() }
-            guard page.entries.count <= 200, page.entries.allSatisfy({
+            let count = page.serverCount ?? page.entries.count
+            guard (0...200).contains(count), page.entries.allSatisfy({
                 $0.shoppingListId == list.id && $0.collectionCategory == "shopping" && seen.insert($0.id).inserted
             }) else { throw Failure.conflict }
             items += page.entries
-            if page.entries.count < 200 { break }
+            if count < 200 { break }
+            offset += count
         }
         return EntryList(entries:items.filter { !$0.finished } + items.filter(\.finished),habitCompletions:nil)
     }
@@ -251,6 +261,12 @@ actor Repository {
         try Task.checkCancellation()
         guard workspace != nil, try await client.session() != nil else { throw Failure.unauthorized }
         guard version == revision, generation == imageGeneration else { throw CancellationError() }
+        if let scope = workspace?.scope, let item = try await cache.pending(scope).first(where:{
+            !$0.files.isEmpty && ($0.resource == Resource.photos.path || $0.resource == PendingWrite.documents) &&
+                path == $0.resource + "/" + $0.target
+        }), let part = item.files.first {
+            return try await cache.upload(part,for:item,scope:scope)
+        }
         if let file = media[path] { return file }
         #if os(iOS)
         let file:MediaFile
@@ -277,6 +293,10 @@ actor Repository {
 
     func attachments(_ id: String) async throws -> [Attachment] {
         guard UUID(uuidString: id) != nil else { throw Failure.invalid }
+        if let scope = workspace?.scope, let sync = await cache.binding(scope) {
+            let result:Attachments = try await page(PendingWrite.documents,query:["bookingId":id],scope:scope,sync:sync)
+            return result.attachments
+        }
         let reply = try await client.raw("/api/couples/trips/bookings/\(id)/attachments")
         return try JSONDecoder().decode(Attachments.self, from: reply.data).attachments
     }
@@ -285,5 +305,122 @@ actor Repository {
         guard client.environment != .staging else { return DeletionTerms(available: false, days: nil) }
         do { return try await get(.deletion) }
         catch Failure.missing { return DeletionTerms(available: false, days: nil) }
+    }
+}
+
+extension Resource {
+    var supportsSync:Bool {
+        [.events,.entries,.shopping,.tasks,.trips,.tripItems,.albums,.photos,.finance].contains(self)
+    }
+}
+
+extension Repository {
+    private func verifySpace(_ scope:Scope) async throws -> SyncSpace? {
+        guard client.environment == .production, scope.pair != nil else { return nil }
+        struct Identity:Decodable {
+            struct Person:Decodable { let user_id:String }
+            let supported:Bool
+            let members:[Person]
+        }
+        let response = try await client.raw("/api/offline")
+        let who = try JSONDecoder().decode(Identity.self,from:response.data)
+        let space = try JSONDecoder().decode(SyncSpace.self,from:response.data)
+        guard space.matches(scope), who.members.map(\.user_id).sorted() == scope.participants else { throw Failure.blocked }
+        return who.supported ? space : nil
+    }
+
+    private func page<T:Decodable>(_ path:String, query:[String:String], scope:Scope, sync:SyncSpace) async throws -> T {
+        let start = revision
+        let route = PendingWrite.route(path,query)
+        let local:ReadResult<SyncPage>? = await cache.load(key:route,scope:scope)
+        var page:SyncPage
+        do {
+            if path == Resource.shopping.path {
+                let response = try await client.raw(path,query:query)
+                page = SyncPage(payload:try JSONDecoder().decode(Fields.self,from:response.data),versions:[:])
+            } else {
+                let response = try await client.raw("/api/offline",query:["path":route],sync:sync)
+                guard try JSONDecoder().decode(SyncSpace.self,from:response.data) == sync else { throw Failure.blocked }
+                page = try JSONDecoder().decode(SyncPage.self,from:response.data)
+            }
+            guard start == revision, await cache.binding(scope) == sync else { throw CancellationError() }
+            await cache.save(page,key:route,scope:scope)
+        } catch Failure.offline {
+            if let local { page = local.value }
+            else if path == Resource.entries.path, let list = query["shoppingListId"],
+                    try await cache.pending(scope).contains(where:{ $0.resource == Resource.shopping.path && $0.created && $0.target == list }) {
+                page = SyncPage(payload:["entries":.list([])],versions:[:])
+            }
+            else if path == PendingWrite.documents { page = SyncPage(payload:["attachments":.list([])],versions:[:]) }
+            else { throw Failure.offline }
+        }
+        guard start == revision, await cache.binding(scope) == sync else { throw CancellationError() }
+        if path == Resource.entries.path {
+            page.payload["serverCount"] = .number(Double(page.payload["entries"]?.items.count ?? 0))
+        }
+        for item in try await cache.pending(scope) { page.project(item,path:path,query:query) }
+        return try JSONDecoder().decode(T.self,from:JSONEncoder().encode(page.payload))
+    }
+
+    func synchronize(_ scope:Scope) async throws {
+        guard workspace?.scope == scope, let space = await cache.binding(scope),
+              try await verifySpace(scope) == space else { throw Failure.conflict }
+        while let item = try await cache.pending(scope).first {
+            try Task.checkCancellation()
+            guard workspace?.scope == scope, item.space == space else { throw CancellationError() }
+            let receipt = try await deliver(item,scope:scope)
+            guard workspace?.scope == scope, UUID(uuidString:receipt.id) != nil else { throw Failure.invalid }
+            try await cache.acknowledge(item,scope:scope,id:receipt.id,version:receipt.version)
+        }
+    }
+
+    private struct Receipt:Decodable {
+        let id:String
+        var version:String?
+    }
+
+    private func deliver(_ item:PendingWrite, scope:Scope) async throws -> Receipt {
+        if item.resource == Resource.shopping.path {
+            let before = item.body["previousName"].map { Value.object(["id":.s(item.target),"name":$0]) }
+            let after = item.body["name"].map { Value.object(["id":.s(item.target),"name":$0]) }
+            let change:Fields = ["before":before ?? .null,"after":after ?? .null]
+            let reply = try await client.raw(item.resource,method:.post,body:JSONEncoder().encode(change),sync:item.space)
+            let result = try JSONDecoder().decode(Fields.self,from:reply.data)
+            guard result["scope"]?.text == item.space.scope else { throw Failure.conflict }
+            return Receipt(id:item.target)
+        }
+        if item.resource == PendingWrite.messages {
+            let api = ChatAPI(repo:self,scope:scope)
+            guard let room = item.body["conversation"]?.text, workspace?.messagingEnabled == true else { throw Failure.unavailable }
+            var outgoing = Outgoing(clientID:item.key,text:item.body["text"]?.text ?? "",reply:item.body["replyId"]?.text)
+            outgoing.files = item.body["files"]?.items.map(\.text) ?? []
+            for (position,file) in item.files.enumerated() where position >= outgoing.files.count {
+                let data = try await cache.upload(file,for:item,scope:scope)
+                let id = try await api.upload(room,client:item.key,name:file.name,bytes:data.bytes,position:position)
+                outgoing.files.append(id)
+                try await cache.uploaded(outgoing.files,item:item,scope:scope)
+            }
+            _ = try await api.send(room,outgoing)
+            return Receipt(id:item.key)
+        }
+        if let part = item.files.first {
+            let file = try await cache.upload(part,for:item,scope:scope)
+            if let booking = item.query["bookingId"] {
+                let reply = try await client.attachment(file,booking:booking,pending:item)
+                return try JSONDecoder().decode(Receipt.self,from:reply.data)
+            }
+            guard item.resource == Resource.photos.path, let id = UUID(uuidString:item.key) else { throw Failure.invalid }
+            var fields = item.body
+            let caption = fields.removeValue(forKey:"caption")?.text ?? ""
+            let date = Dates.parse(fields.removeValue(forKey:"takenAt")?.text)
+            let token = try await client.image(file,target:.gallery(fields),caption:caption,takenAt:date,uploadID:id,pending:item)
+            return Receipt(id:item.key,version:token)
+        }
+        var request:Fields = ["key":.s(item.key),"method":.s(item.method),"path":.s(item.path),"body":.object(item.body)]
+        if let version = item.version { request["version"] = .s(version) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let reply = try await client.raw("/api/offline",method:.post,body:encoder.encode(request),sync:item.space)
+        return try JSONDecoder().decode(Receipt.self,from:reply.data)
     }
 }

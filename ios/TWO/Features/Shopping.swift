@@ -63,7 +63,7 @@ struct ShoppingLists: View {
                     Button { manage = true } label: {
                         Label("Управление списками",systemImage:"list.bullet")
                             .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                    }.buttonStyle(SoftButton()).accessibilityIdentifier("lists.manage").disabled(store.offline)
+                    }.buttonStyle(SoftButton()).accessibilityIdentifier("lists.manage").disabled(store.readOnly)
                     rows(data.lists)
                 }.navigationTitle("Покупки")
                 .sheet(isPresented:$manage) { ListManager(resource:.shopping) }

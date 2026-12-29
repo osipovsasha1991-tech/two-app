@@ -477,7 +477,8 @@ actor Client {
 
     func raw(_ path: String, method: Method = .get, query: [String: String] = [:],
              body: Data? = nil, type: String? = nil, chatAccount: String? = nil,
-             vehicleFile: (request:UUID,name:String)? = nil) async throws -> Reply {
+             vehicleFile: (request:UUID,name:String)? = nil, sync: SyncSpace? = nil,
+             operation: String? = nil) async throws -> Reply {
         let version = epoch
         let resource = Resource(rawValue: String(path.dropFirst(5)))
         if environment == .staging && path == Resource.deletion.path { throw Failure.unavailable }
@@ -489,6 +490,12 @@ actor Client {
         var request = try Self.request(origin: environment, path: path, query: query, method: method,
                                        body: body, type: type, credentials: item)
         if resource == .photos && method == .post { request.timeoutInterval = 120 }
+        if let sync {
+            request.setValue(sync.scope,forHTTPHeaderField:"X-Two-Scope")
+            request.setValue(sync.membership,forHTTPHeaderField:"X-Two-Membership")
+            if resource == .shopping { request.setValue(sync.scope,forHTTPHeaderField:"X-Two-Shopping") }
+            if let operation { request.setValue(operation,forHTTPHeaderField:"X-Two-Operation") }
+        }
         if let file=vehicleFile {
             guard path == "/api/vehicles/files", method == .post, let body, !body.isEmpty,
                   body.count <= 20*1024*1024, let name=String(file.name.prefix(180))
@@ -575,9 +582,9 @@ actor Client {
     }
 
     func write<B: Encodable, T: Decodable>(_ resource: Resource, _ method: Method = .post, body: B,
-                                         as: T.Type) async throws -> T {
+                                         as: T.Type, pending: PendingWrite? = nil) async throws -> T {
         let bytes = try JSONEncoder().encode(body)
-        let reply = try await raw(resource.path, method: method, body: bytes)
+        let reply = try await raw(resource.path, method: method, body: bytes, sync:pending?.space, operation:pending?.key)
         return try decode(reply, as: T.self)
     }
 

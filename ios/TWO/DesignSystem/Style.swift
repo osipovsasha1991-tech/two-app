@@ -357,13 +357,14 @@ struct Editor<Content: View>: View {
 struct DeleteButton: View {
     let title: String
     var context: String? = nil
+    var queuesOffline = false
     let remove: () async throws -> Void
     @Environment(Store.self) private var store
     @State private var confirming = false
     var body: some View {
         Button(role: .destructive) { confirming = true } label: {
             Label(title, systemImage: "trash").foregroundStyle(Ink.danger).minimumTapTarget()
-        }.disabled(store.offline || store.busy)
+        }.disabled((queuesOffline ? store.readOnly : store.offline) || store.busy)
             .confirmationDialog(title + "?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) { Task { await store.perform(remove) } }
                 Button("Отмена", role: .cancel) {}

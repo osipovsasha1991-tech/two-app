@@ -42,7 +42,7 @@ struct Finance: View {
     }
 
     var body: some View {
-        if tripID == nil && focus == nil && !report {
+        if tripID == nil && focus == nil && !report && !store.offline {
             FinancePlanner()
         } else {
             accounting
@@ -95,13 +95,13 @@ struct Finance: View {
                 }
                 if book.expenses.isEmpty {
                     EmptyPanel(icon: "wallet.bifold", title: "Расходы за период", message: "Добавьте первую покупку. Здесь появятся суммы каждого участника, категории и баланс по валютам.",
-                               button: store.offline ? nil : "Добавить расход") { selection = PaymentSelection(kind: .expense) }
+                               button: store.readOnly ? nil : "Добавить расход") { selection = PaymentSelection(kind: .expense) }
                 } else if let groups = try? ExpenseBreakdown.group(rows) {
                     if report {
                         reportSummary(groups, book)
                         Button("Записать расход", systemImage: "plus") {
                             selection = PaymentSelection(kind: .expense, quick: true)
-                        }.buttonStyle(ForestButton()).disabled(store.offline)
+                        }.buttonStyle(ForestButton()).disabled(store.readOnly)
                         if !rows.isEmpty {
                             Text("Покупки").editorial()
                             ForEach(rows) { payment in
@@ -156,7 +156,7 @@ struct Finance: View {
                                 detail: ExpenseBreakdown.display(s.amount, currency: s.currency) + " · " + Dates.label(s.settledOn))
                             if let note = s.note,!note.isEmpty { Text(note).font(.footnote) }
                             if let id = s.deletionID {
-                                DeleteButton(title: "Удалить расчёт") {
+                                DeleteButton(title: "Удалить расчёт", queuesOffline: true) {
                                     try await store.remove(.finance, id: id, extra: ["kind":"settlement"])
                                 }
                             }
@@ -173,7 +173,7 @@ struct Finance: View {
                                 .accessibilityIdentifier(type.id + ".new")
                         }
                     }
-                }.disabled(store.offline).accessibilityIdentifier("finance.new")
+                }.disabled(store.readOnly).accessibilityIdentifier("finance.new")
             }
             .sheet(item: $selection) { PaymentEditor(selection: $0, ledger: book, tripID: tripID, payer: store.userID) }
         }.navigationTitle(report ? (store.membership.solo ? "Расходы" : "Расходы пары") : "Финансы")
@@ -257,7 +257,7 @@ struct Finance: View {
             HStack {
                 Button("Изменить") { selection = PaymentSelection(kind: kind, payment: value) }.buttonStyle(TextAction()).accessibilityIdentifier("expense.edit")
                 Spacer()
-                DeleteButton(title: "Удалить", context: "«" + (value.title ?? value.name ?? kind.name) + "» исчезнет из общих финансов.") { try await store.remove(.finance, id: value.id, extra: ["kind":kind.id]) }
+                DeleteButton(title: "Удалить", context: "«" + (value.title ?? value.name ?? kind.name) + "» исчезнет из общих финансов.", queuesOffline: true) { try await store.remove(.finance, id: value.id, extra: ["kind":kind.id]) }
             }
         }.card()
     }

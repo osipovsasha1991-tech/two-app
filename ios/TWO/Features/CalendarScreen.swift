@@ -38,7 +38,7 @@ struct CalendarScreen: View {
             Button("Синхронизация с Apple",systemImage:"calendar.badge.clock") { showApple = true }
                 .disabled(store.offline || store.environment == .mock)
             Button("Новое событие", systemImage: "plus") { editing = nil; showEditor = true }
-                .accessibilityIdentifier("event.new").disabled(store.offline)
+                .accessibilityIdentifier("event.new").disabled(store.readOnly)
         }
         .onChange(of: nav.newEvent, initial: true) { _, value in
             if value { nav.newEvent = false; editing = nil; showEditor = true }
@@ -78,7 +78,7 @@ struct CalendarScreen: View {
                     } else if events.isEmpty {
                         EmptyPanel(icon: "calendar", title: "Свободный день",
                                    message: "Выберите другую дату или запланируйте время вдвоём.",
-                                   button: store.offline ? nil : "Добавить событие") { showEditor = true }
+                                   button: store.readOnly ? nil : "Добавить событие") { showEditor = true }
                     }
                     ForEach(events, id: \.key) { event in eventCard(event).id(event.key) }
                     upcoming(month)
@@ -122,7 +122,7 @@ struct CalendarScreen: View {
                 } footer: {
                     Text(series ? "«Удалить целиком» удалит всю серию, включая предыдущие повторы." : "Вернуть удалённое событие нельзя.")
                 }
-                .disabled(store.busy || store.offline)
+                .disabled(store.busy || store.readOnly)
             }
             .paper()
             .navigationTitle("Удалить событие?")
@@ -196,7 +196,7 @@ struct CalendarScreen: View {
                 .labelStyle(.iconOnly).font(.title3).minimumTapTarget()
         }
         .foregroundStyle(Ink.text)
-        .accessibilityIdentifier("event.more").disabled(store.offline)
+        .accessibilityIdentifier("event.more").disabled(store.readOnly)
     }
 
     private func eventActions(_ event: Event) -> some View {
@@ -545,8 +545,7 @@ struct EventEditor: View {
             recurrence: Recurrence(frequency: frequency, interval: interval,
                 until: frequency != "none" && limited ? Dates.day(until) : nil),
             reminders: selected.sorted(), editScope: editScope, splitAt: event?.anchor, splitDate: event?.anchorDay)
-        try await store.mutation {
-            _ = try await store.client.write(.events, event == nil ? .post : .patch, body: payload, as: Acknowledged.self)
-        }
+        let fields = try JSONDecoder().decode(Fields.self,from:JSONEncoder().encode(payload))
+        try await store.change(.events,event == nil ? .post : .patch,fields)
     }
 }

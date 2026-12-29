@@ -1101,7 +1101,7 @@ final class StageFourTests: XCTestCase {
             try await Task.sleep(nanoseconds:10_000_000)
         }
         sending.cancel()
-        do { try await sending.value; XCTFail() } catch is CancellationError {}
+        do { _ = try await sending.value; XCTFail() } catch is CancellationError {}
         let actions = await fixture.actions
         XCTAssertEqual(actions,["upload","multipart","cancel"])
     }

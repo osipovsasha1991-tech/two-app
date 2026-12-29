@@ -24,6 +24,10 @@ struct MediaFile: Identifiable {
            let id=UUID(uuidString:String(path.dropFirst("/api/vehicles/files?id=".count))) {
             return id.uuidString+".vehicle"
         }
+        let docs = PendingWrite.documents + "/"
+        if path.hasPrefix(docs), let id = UUID(uuidString:String(path.dropFirst(docs.count))) {
+            return id.uuidString + ".document"
+        }
         let prefix="/api/couples/photos/"
         if path.hasPrefix(prefix), let id=UUID(uuidString:String(path.dropFirst(prefix.count).prefix(36))) {
             let suffix=path.dropFirst(prefix.count+36)
@@ -115,10 +119,19 @@ struct GalleryUploadQueue {
         }
         func send(_ file: MediaFile, _ item: Item) async throws {
             try checkAccess()
+            if store.syncAvailable {
+                try file.validate(attachment:false)
+                var body = fields
+                body["caption"] = .s(caption)
+                body["takenAt"] = .optional(takenAt.map(Dates.instant))
+                try await store.submit(path:Resource.photos.path,method:.post,body:body,key:item.id,
+                                       uploads:[("TWO." + file.suffix,file)])
+                return
+            }
             try await store.client.image(file, target: .gallery(fields), caption: caption,
                                          takenAt: takenAt, uploadID: item.id)
         }
-        try await store.mutation {
+        try await store.mutation(invalidate:!store.syncAvailable,allowQueue:true) {
             batches: for (number, batch) in plan.enumerated() {
                 for item in batch {
                     try checkAccess()
@@ -192,14 +205,15 @@ extension Client {
         return url
     }
 
+    @discardableResult
     func image(_ file: MediaFile, target: MediaTarget, caption: String = "", takenAt: Date? = nil,
-               uploadID: UUID? = nil) async throws {
+               uploadID: UUID? = nil, pending: PendingWrite? = nil) async throws -> String? {
         try Task.checkCancellation()
         try file.validate(attachment: false)
         #if TWO_MOCK || SWIFT_PACKAGE
         if let mock = transport as? MockServer {
             try await mock.insert(file, target: target, caption: caption, date: takenAt)
-            return
+            return nil
         }
         #endif
         var common = Fields()
@@ -217,13 +231,13 @@ extension Client {
         guard let sessionBefore = try await session() else { throw Failure.unauthorized }
         let ticket:UploadTicket
         do {
-            ticket = try await write(endpoint, body: start, as: UploadTicket.self)
+            ticket = try await write(endpoint, body: start, as: UploadTicket.self, pending:pending)
         } catch Failure.invalid {
             if case .gallery = target, uploadID != nil { throw Failure.invalid }
             throw Failure.input("Не удалось получить ссылку для отправки фото. Повторите загрузку.")
         }
         if case .gallery = target, ticket.id != start["id"]?.text { throw Failure.invalid }
-        if ticket.alreadyCompleted == true { return }
+        if ticket.alreadyCompleted == true { return ticket.version }
         common["id"] = .s(ticket.id)
         do {
             try Task.checkCancellation()
@@ -248,7 +262,7 @@ extension Client {
             let payload = common.merging(["action":Value.s("cancel")]) { _,new in new }
             await Task {
                 guard (try? await self.session()) == sessionBefore else { return }
-                _ = try? await self.write(endpoint, body:payload, as:Acknowledged.self)
+                _ = try? await self.write(endpoint, body:payload, as:Acknowledged.self,pending:pending)
             }.value
             if error as? Failure == .invalid {
                 throw Failure.input("Хранилище не подтвердило передачу файла. Повторите загрузку.")
@@ -264,11 +278,13 @@ extension Client {
         }
         do {
             if case .gallery = target {
-                struct Receipt: Decodable { let success: Bool; let id: String }
-                let receipt = try await write(endpoint, body: finish, as: Receipt.self)
+                struct Receipt: Decodable { let success: Bool; let id: String; var version:String? }
+                let receipt = try await write(endpoint, body: finish, as: Receipt.self, pending:pending)
                 guard receipt.success, receipt.id == ticket.id else { throw Failure.uncertain }
+                return receipt.version
             } else {
                 _ = try await write(endpoint, body: finish, as: Acknowledged.self)
+                return nil
             }
         } catch {
             // Complete may already have committed. Never cancel it or retry with a new UUID.
@@ -314,13 +330,14 @@ extension Client {
         return file
     }
 
-    func attachment(_ file: MediaFile, booking: String) async throws {
+    @discardableResult
+    func attachment(_ file: MediaFile, booking: String, pending: PendingWrite? = nil) async throws -> Reply {
         try file.validate(attachment: true)
         guard UUID(uuidString: booking) != nil else { throw Failure.invalid }
         let boundary = UUID().uuidString
-        _ = try await raw("/api/couples/trips/bookings/\(booking)/attachments", method: .post,
+        return try await raw("/api/couples/trips/bookings/\(booking)/attachments", method: .post,
                           body: file.multipart(fields: [:], boundary: boundary),
-                          type: "multipart/form-data; boundary=" + boundary)
+                          type: "multipart/form-data; boundary=" + boundary,sync:pending?.space,operation:pending?.key)
     }
 }
 

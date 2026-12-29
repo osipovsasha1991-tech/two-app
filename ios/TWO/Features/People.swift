@@ -737,7 +737,7 @@ struct SettingsScreen: View {
         .alert("Удалить локальную сессию?",isPresented:$forget) {
             Button("Отмена",role:.cancel) {}
             Button("Удалить",role:.destructive) { Task { await store.forget() } }
-        } message: { Text("Без подключения к серверу удалённая сессия может остаться активной.") }
+        } message: { Text("Без подключения к серверу удалённая сессия может остаться активной. Неотправленные изменения на этом устройстве будут удалены.") }
     }
 }
 

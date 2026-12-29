@@ -71,6 +71,9 @@ struct TWOApp: App {
                 do { try await Task.sleep(for:.milliseconds(800)) } catch { return }
                 await store.repository.preloadPictures(includeLibrary:connection.unmetered)
             }
+            .task(id:"\(scenePhase)-\(store.sessionID)-\(store.access == .ready)") {
+                if scenePhase == .active { await store.monitorQueue() }
+            }
             .onChange(of:store.sessionID) { _,_ in Picture.reset() }
             .onReceive(NotificationCenter.default.publisher(for: .twoRoute)) { note in
                 if let path = note.object as? String, let link = Incoming.push(path, environment: store.environment) {

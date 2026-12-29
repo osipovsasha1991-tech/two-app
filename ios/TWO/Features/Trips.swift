@@ -16,7 +16,7 @@ struct Trips: View {
                 if trips.isEmpty {
                     EmptyPanel(icon:"airplane",title:period == .all ? "Куда отправимся?" : "Пока нет поездок",
                                message:period == .all ? "Объедините маршрут, билеты, багаж и бюджет в одной поездке." : "Посмотрите другие разделы.",
-                               button:period == .all ? (store.offline ? nil : "Запланировать поездку") : "Ко всем поездкам") {
+                               button:period == .all ? (store.readOnly ? nil : "Запланировать поездку") : "Ко всем поездкам") {
                         if period == .all { add = true } else { period = .all }
                     }
                 }
@@ -27,7 +27,7 @@ struct Trips: View {
                 }
             }
         }.navigationTitle("Путешествия")
-        .toolbar { Button("Новая поездка", systemImage: "plus") { add = true }.disabled(store.offline).accessibilityIdentifier("trip.new") }
+        .toolbar { Button("Новая поездка", systemImage: "plus") { add = true }.disabled(store.readOnly).accessibilityIdentifier("trip.new") }
         .sheet(isPresented: $add) { TripEditor(trip: nil) }
     }
 }
@@ -569,7 +569,7 @@ struct TripDetail: View {
         if part == .booking || part == .itinerary {
             Button(part == .booking ? "Добавить бронь" : "Добавить остановку", systemImage: "plus") {
                 add = true
-            }.buttonStyle(SoftButton()).disabled(store.offline)
+            }.buttonStyle(SoftButton()).disabled(store.readOnly)
         }
     }
 
@@ -594,7 +594,7 @@ struct TripDetail: View {
                     }
                 }
             } label: { Label("Привязать задачу из коллекции", systemImage: "link").frame(minHeight: 44) }
-            .disabled(store.offline || store.busy)
+            .disabled(store.readOnly || store.busy)
         }
     }
 
@@ -609,12 +609,12 @@ struct TripDetail: View {
                     } }
                 }.buttonStyle(TextAction())
                 Divider()
-                DeleteButton(title: "Удалить поездку и связанные данные", context: "«" + trip.title + "» исчезнет у обоих участников.") {
+                DeleteButton(title: "Удалить поездку и связанные данные", context: "«" + trip.title + "» исчезнет у обоих участников.", queuesOffline: true) {
                     try await store.remove(.trips, id: id)
                     dismiss()
                 }
             }
-        }.card().disabled(store.offline)
+        }.card().disabled(store.readOnly)
     }
 
     private func patch(_ row: TripItem, _ field: String, _ value: Value) {
@@ -640,11 +640,11 @@ struct TripDetail: View {
         }
         .padding(.leading, 14).padding(.trailing, 4)
         .background(Ink.wash, in: RoundedRectangle(cornerRadius: 14))
-        .disabled(store.offline)
+        .disabled(store.readOnly)
     }
 
     private func submit(_ title: String, kind: Part) {
-        guard !title.isEmpty, !submitting, !store.busy, !store.offline else { return }
+        guard !title.isEmpty, !submitting, !store.busy, !store.readOnly else { return }
         submitting = true
         Task {
             defer { submitting = false }
@@ -692,7 +692,7 @@ struct TripDetail: View {
                         .font(.title2).foregroundStyle(done ? Ink.gold : Ink.detail).minimumTapTarget()
                 }
                 .accessibilityLabel((done ? "Вернуть · " : "Готово · ") + row.title)
-                .accessibilityIdentifier("trip.toggle." + row.id).disabled(store.offline || store.busy)
+                .accessibilityIdentifier("trip.toggle." + row.id).disabled(store.readOnly || store.busy)
             }
             Button { item = row } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -728,7 +728,7 @@ struct TripDetail: View {
                 }
                 Button(part == .task ? "Отвязать задачу" : "Удалить", systemImage: "trash", role: .destructive) {
                     removing = row
-                }.disabled(store.offline || store.busy)
+                }.disabled(store.readOnly || store.busy)
             } label: {
                 Image(systemName: "ellipsis").minimumTapTarget()
             }.accessibilityLabel("Действия · " + row.title)
@@ -858,12 +858,12 @@ private struct BookingFiles: View {
                         let path = "/api/couples/trips/attachments/" + file.id
                         Button(file.fileName, systemImage: "doc") {
                             Task {
-                                do { preview = try await store.client.media(path) }
+                                do { preview = try await store.repository.picture(path) }
                                 catch { problem = Failure.message(error); await store.handle(error) }
                             }
                         }
-                        DeleteButton(title: "Удалить «\(file.fileName)»") {
-                            try await store.mutation { _ = try await store.client.raw(path, method: .delete) }
+                        DeleteButton(title: "Удалить «\(file.fileName)»", queuesOffline: true) {
+                            try await store.removeDocument(file.id,booking:id)
                         }
                     }
                     if let problem { Text(problem).foregroundStyle(.red) }
@@ -886,7 +886,7 @@ private struct BookingFiles: View {
                         if bytes.starts(with: Data("%PDF-".utf8)) { return MediaFile(bytes: bytes, type: "application/pdf") }
                         return try MediaFile.photo(bytes)
                     }.value
-                    try await store.mutation { try await store.client.attachment(file, booking: id) }
+                    try await store.uploadDocument(file,booking:id)
                 } catch { problem = Failure.message(error) }
             }
         }

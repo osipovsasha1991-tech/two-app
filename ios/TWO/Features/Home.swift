@@ -143,7 +143,7 @@ struct Home: View {
                     }
                     quickActions
                     TimelineView(.everyMinute) { tick in agenda(result.value,now:tick.date) }
-                    if !store.offline { ShoppingLists(home:true) }
+                    if !store.readOnly { ShoppingLists(home:true) }
                     NotificationDevice(banner:true)
                     portraits
                     extras(result.value)
@@ -180,7 +180,7 @@ struct Home: View {
                     Button("План", systemImage:"checklist") { adding = true }
                 } label: {
                     Label("Добавить",systemImage:"plus").foregroundStyle(Ink.gold)
-                }.accessibilityLabel("Добавить событие или план").disabled(store.offline)
+                }.accessibilityLabel("Добавить событие или план").disabled(store.readOnly)
             }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: Destination.inbox) {

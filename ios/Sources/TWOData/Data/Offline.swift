@@ -3,13 +3,14 @@ import Foundation
 import CryptoKit
 #endif
 
-// Small, read-only snapshot. Persistence is Apple-only. Linux tests use the same
+// Read snapshots and the durable outbox have separate lifetimes. Linux tests use the same
 // scoping, expiry and invalidation logic with the file sink disabled.
 actor OfflineCache {
     private struct Block: Codable { let bytes: Data; let date: Date }
     private struct Snapshot: Codable {
         let identity: Workspace
         let date: Date
+        var sync: SyncSpace?
         var history: NavigationHistory?
         var allowWidgets: Bool?
         var blocks = [String: Block]()
@@ -18,6 +19,9 @@ actor OfflineCache {
     }
 
     private var snapshot: Snapshot?
+    private var outbox = [PendingWrite]()
+    private var volatileFiles = [String:Data]()
+    private var unreadable = false
     private var session: Credentials?
     private let file: URL?
     private let now: @Sendable () -> Date
@@ -33,6 +37,16 @@ actor OfflineCache {
     func open(_ item: Credentials) {
         if session == item { return }
         session = item
+        outbox = []
+        volatileFiles = [:]
+        unreadable = false
+        #if os(iOS)
+        if let url = queueURL("pending"), FileManager.default.fileExists(atPath:url.path) {
+            do {
+                outbox = try JSONDecoder().decode([PendingWrite].self, from: readSealed("pending"))
+            } catch { unreadable = true }
+        }
+        #endif
         decodedRoom = nil
         snapshot = nil
         #if canImport(CryptoKit)
@@ -43,21 +57,22 @@ actor OfflineCache {
         #endif
     }
 
-    func identify(_ identity: Workspace) {
+    func identify(_ identity: Workspace, sync: SyncSpace? = nil) {
         guard session != nil else { return }
         var fresh = Snapshot(identity: identity, date: now())
-        if let previous = snapshot, previous.identity.scope == identity.scope {
+        fresh.sync = sync
+        if let previous = snapshot, previous.identity.scope == identity.scope, previous.sync == sync {
             fresh.allowWidgets = previous.allowWidgets
             if valid(previous.date) { fresh.history = previous.history }
             fresh.blocks = previous.blocks.filter { valid($0.value.date) }
         }
-        if let old = snapshot, identity.messagingEnabled == true, identity.scope == old.identity.scope,
+        if let old = snapshot, identity.messagingEnabled == true, identity.scope == old.identity.scope, old.sync == sync,
            let chats = old.chats, valid(chats.date) {
             fresh.chats = chats
             if let room = old.room, valid(room.date) { fresh.room = room }
         }
         if fresh.room == nil { purgeMedia() }
-        if snapshot?.identity.scope != identity.scope { purgePhotos() }
+        if snapshot?.identity.scope != identity.scope || snapshot?.sync != sync { purgePhotos() }
         snapshot = fresh
         persist()
     }
@@ -83,7 +98,7 @@ actor OfflineCache {
     func save<T: Encodable>(_ value: T, key: String, scope: Scope) {
         guard identity()?.value.scope == scope, let data = try? JSONEncoder().encode(value),
               data.count <= 2_000_000 else { return }
-        if let blocks = snapshot?.blocks, blocks.count >= 4, blocks[key] == nil,
+        if let blocks = snapshot?.blocks, blocks.count >= 64, blocks[key] == nil,
            let oldest = blocks.min(by: { $0.value.date < $1.value.date })?.key {
             snapshot?.blocks[oldest] = nil
         }
@@ -215,12 +230,12 @@ actor OfflineCache {
               let data = try? Data(contentsOf:url), let box = try? AES.GCM.SealedBox(combined:data),
               let bytes = try? AES.GCM.open(box,using:key(session),authenticating:Data(url.lastPathComponent.utf8)),
               let split = bytes.firstIndex(of:0), split < 64,
-              let type = String(data:bytes.prefix(split),encoding:.utf8), MediaFile.images.contains(type) else { return nil }
+              let type = String(data:bytes.prefix(split),encoding:.utf8), (MediaFile.images.contains(type) || (type == "application/pdf" && path.hasPrefix(PendingWrite.documents + "/"))) else { return nil }
         return MediaFile(bytes:Data(bytes.dropFirst(split+1)),type:type)
     }
 
     func savePhoto(_ image:MediaFile,path:String,scope:Scope) {
-        guard let session, MediaFile.images.contains(image.type), let url = photoURL(path,scope:scope) else { return }
+        guard let session, (MediaFile.images.contains(image.type) || (image.type == "application/pdf" && path.hasPrefix(PendingWrite.documents + "/"))), let url = photoURL(path,scope:scope) else { return }
         storeBytes(Data(image.type.utf8) + Data([0]) + image.bytes,at:url,session:session)
     }
 
@@ -251,16 +266,23 @@ actor OfflineCache {
     func suspend() {
         #if os(iOS)
         decodedRoom = nil
-        if file != nil { session = nil; snapshot = nil }
+        if file != nil { session = nil; snapshot = nil; outbox = [] }
         #endif
     }
 
     func consent(_ value: Bool) { snapshot?.allowWidgets = value; persist() }
     func widgetsAllowed() -> Bool { snapshot?.allowWidgets == true && identity() != nil }
 
-    func invalidate() { snapshot?.blocks.removeAll(); persist() }
+    func invalidate() {
+        let pages = snapshot?.blocks.filter { $0.key.hasPrefix("/api/") } ?? [:]
+        snapshot?.blocks = pages
+        persist()
+    }
 
-    func clear() {
+    func clear(discardPending: Bool = true) {
+        if discardPending { eraseQueue() }
+        outbox = []
+        volatileFiles = [:]
         purgeMedia()
         purgePhotos()
         snapshot = nil
@@ -288,5 +310,339 @@ actor OfflineCache {
             try file.setResourceValues(flags)
         } catch { try? FileManager.default.removeItem(at: file) }
         #endif
+    }
+}
+
+struct SyncSpace: Codable, Equatable {
+    let scope, membership: String
+    func matches(_ current: Scope) -> Bool {
+        scope == current.user + ":" + (current.pair ?? "") &&
+            membership.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+    }
+}
+
+struct SyncPage: Codable {
+    var payload: Fields
+    var versions: [String:String]
+}
+
+struct PendingWrite: Codable, Identifiable {
+    struct File: Codable {
+        let slot, name, mime: String
+        let size: Int
+    }
+    let space: SyncSpace
+    let key: String
+    var path: String
+    let method: String
+    var body: Fields
+    var target: String
+    var version: String?
+    var files = [File]()
+    var id: String { key }
+    var resource: String { String(path.prefix { $0 != "?" }) }
+    var query: [String:String] {
+        var result = [String:String]()
+        for item in URLComponents(string:path)?.queryItems ?? [] { result[item.name] = item.value }
+        return result
+    }
+    static let documents = "/api/couples/trips/attachments"
+    static let messages = "/api/messaging"
+    var created: Bool { method == "POST" && target == key }
+    var summary: String {
+        if resource == Self.messages { return "Сообщение" }
+        if let title = body["title"]?.text, !title.isEmpty { return title }
+        if let name = body["name"]?.text, !name.isEmpty { return name }
+        switch resource {
+        case Resource.shopping.path: return "Список покупок"
+        case Resource.photos.path: return "Фотография"
+        case Resource.albums.path: return "Альбом"
+        case Self.documents: return "Документ бронирования"
+        case Resource.trips.path, Resource.tripItems.path: return "Поездка"
+        case Resource.finance.path: return "Финансы"
+        case Resource.events.path: return "Календарь"
+        default: return "Коллекция"
+        }
+    }
+
+    static func route(_ path:String, _ query:[String:String]) -> String {
+        if query.isEmpty { return path }
+        var c = URLComponents()
+        c.path = path
+        c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name:$0.key,value:$0.value) }
+        return c.string?.replacingOccurrences(of:"+",with:"%2B") ?? path
+    }
+
+    mutating func replace(_ old:String, with new:String, version token:String?) {
+        if target == old { target = new; version = token }
+        guard old != new else { return }
+        var params = query
+        for field in ["id","tripId","taskId","bookingId","placeEntryId","calendarEventId","entryId","albumId","coverPhotoId"] {
+            if params[field] == old { params[field] = new }
+            if body[field] == .s(old) { body[field] = .s(new) }
+        }
+        if var details = body["details"]?.fields, details["taskListId"] == .s(old) {
+            details["taskListId"] = .s(new)
+            body["details"] = .object(details)
+        }
+        path = Self.route(resource,params)
+    }
+}
+
+extension OfflineCache {
+    func binding(_ scope:Scope) -> SyncSpace? {
+        guard identity()?.value.scope == scope, let space = snapshot?.sync, space.matches(scope) else { return nil }
+        return space
+    }
+
+    private func queueURL(_ name:String) -> URL? {
+        #if os(iOS)
+        guard let file, let session else { return nil }
+        let suffix = SHA256.hash(data:Data(session.value.utf8)).prefix(16).map { String(format:"%02x",$0) }.joined()
+        return URL.applicationSupportDirectory.appendingPathComponent(file.lastPathComponent + ".outbox-" + suffix)
+            .appendingPathComponent(name)
+        #else
+        return nil
+        #endif
+    }
+
+    private func writeSealed(_ bytes:Data, _ name:String) throws {
+        #if os(iOS)
+        if let url = queueURL(name), let session {
+            var folder = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try folder.setResourceValues(flags)
+            let box = try AES.GCM.seal(bytes,using:key(session),authenticating:Data(name.utf8))
+            guard let data = box.combined else { throw Failure.invalid }
+            try data.write(to:url,options:[.atomic,.completeFileProtection])
+            return
+        }
+        #endif
+        guard file == nil else { throw Failure.locked }
+        volatileFiles[name] = bytes
+    }
+
+    private func readSealed(_ name:String) throws -> Data {
+        #if os(iOS)
+        if let url = queueURL(name), let session {
+            let box = try AES.GCM.SealedBox(combined:Data(contentsOf:url))
+            return try AES.GCM.open(box,using:key(session),authenticating:Data(name.utf8))
+        }
+        #endif
+        guard let value = volatileFiles[name] else { throw Failure.missing }
+        return value
+    }
+
+    private func eraseQueue() {
+        if let url = queueURL("pending") { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+    }
+
+    private func removeFiles(_ items:[PendingWrite.File]) {
+        for item in items {
+            if let url = queueURL(item.slot) { try? FileManager.default.removeItem(at:url) }
+            volatileFiles[item.slot] = nil
+        }
+    }
+
+    private func commit(_ next:[PendingWrite]) throws {
+        guard !unreadable else { throw Failure.locked }
+        try writeSealed(JSONEncoder().encode(next),"pending")
+        outbox = next
+    }
+
+    func pending(_ scope:Scope) throws -> [PendingWrite] {
+        guard !unreadable else { throw Failure.input("Не удалось открыть очередь. Разблокируйте устройство и откройте TWO снова.") }
+        guard let space = binding(scope) else { return [] }
+        return outbox.filter { $0.space == space }
+    }
+
+    func enqueue(_ scope:Scope, path:String, method:Method, body:Fields, key:UUID,
+                 uploads:[(String,MediaFile)] = []) throws -> PendingWrite {
+        guard let space = binding(scope) else { throw Failure.offline }
+        let id = key.uuidString.lowercased()
+        if let item = outbox.first(where:{ $0.key == id && $0.space == space }) { return item }
+        var item = PendingWrite(space:space,key:id,path:path,method:method.rawValue,body:body,target:id)
+        let link = item.resource == Resource.tripItems.path && body["type"] == "task" && method == .post && body["mode"] != "create"
+        if method != .post || link {
+            let target = method == .delete ? item.query["id"] : body[link ? "taskId" : "id"]?.text
+            guard let target, UUID(uuidString:target) != nil else { throw Failure.invalid }
+            item.target = target
+            if item.resource == Resource.shopping.path {
+                guard let base:ReadResult<SyncPage> = load(key:item.resource,scope:scope) else { throw Failure.offline }
+                var page = base.value
+                for op in try pending(scope) { page.project(op,path:item.resource,query:[:]) }
+                guard let before = page.payload["lists"]?.items.first(where:{ $0.fields["id"]?.text == target }),
+                      let name = before.fields["name"] else { throw Failure.missing }
+                item.body["previousName"] = name
+            } else if !outbox.contains(where:{ $0.space == space && $0.target == target }) {
+                for (route,block) in (snapshot?.blocks ?? [:]).sorted(by:{ $0.value.date > $1.value.date })
+                    where route.hasPrefix("/api/") && valid(block.date) {
+                    if let token = (try? JSONDecoder().decode(SyncPage.self,from:block.bytes))?.versions[target] {
+                        item.version = token
+                        break
+                    }
+                }
+                guard item.version != nil else { throw Failure.input("Откройте запись при подключении к сети, чтобы проверить её версию.") }
+            }
+        }
+        let size = outbox.flatMap(\.files).reduce(0) { $0 + $1.size }
+        guard outbox.count < 1000, uploads.reduce(size,{ $0 + $1.1.bytes.count }) <= 512_000_000 else {
+            throw Failure.input("Очередь заполнена. Подключитесь к сети для синхронизации.")
+        }
+        do {
+            for (name,file) in uploads {
+                let slot = UUID().uuidString
+                try writeSealed(file.bytes,slot)
+                item.files.append(.init(slot:slot,name:name,mime:file.type,size:file.bytes.count))
+            }
+            try commit(outbox + [item])
+            return item
+        } catch {
+            removeFiles(item.files)
+            throw Failure.input("Не удалось сохранить изменение на устройстве. Проверьте свободное место.")
+        }
+    }
+
+    func upload(_ file:PendingWrite.File, for item:PendingWrite, scope:Scope) throws -> MediaFile {
+        guard binding(scope) == item.space, outbox.contains(where:{ $0.key == item.key }) else { throw CancellationError() }
+        let data = try readSealed(file.slot)
+        guard data.count == file.size else { throw Failure.invalid }
+        return MediaFile(bytes:data,type:file.mime)
+    }
+
+    func uploaded(_ ids:[String], item:PendingWrite, scope:Scope) throws {
+        guard binding(scope) == item.space, let index = outbox.firstIndex(where:{ $0.key == item.key }) else { throw CancellationError() }
+        var next = outbox
+        next[index].body["files"] = .list(ids.map(Value.s))
+        try commit(next)
+    }
+
+    func acknowledge(_ item:PendingWrite, scope:Scope, id:String, version:String?) throws {
+        guard binding(scope) == item.space, let index = outbox.firstIndex(where:{ $0.key == item.key }) else { throw CancellationError() }
+        var next = outbox
+        next.remove(at:index)
+        for i in next.indices where next[i].space == item.space {
+            next[i].replace(item.target,with:id,version:version)
+        }
+        try commit(next)
+        removeFiles(item.files)
+    }
+
+    func discard(_ item:PendingWrite, scope:Scope) throws {
+        guard binding(scope) == item.space else { throw CancellationError() }
+        var skipped = Set<String>(), files = [PendingWrite.File]()
+        let keep = outbox.filter { op in
+            guard op.space == item.space else { return true }
+            let refs = [op.target,op.body["details"]?.fields["taskListId"]?.text,op.body["details"]?.fields["shoppingListId"]?.text] +
+                ["tripId","taskId","albumId","placeEntryId","bookingId","entryId","calendarEventId","coverPhotoId"].map { op.body[$0]?.text ?? op.query[$0] }
+            if op.key == item.key || !skipped.isDisjoint(with:refs.compactMap { $0 }) {
+                skipped.insert(op.target)
+                files += op.files
+                return false
+            }
+            return true
+        }
+        try commit(keep)
+        removeFiles(files)
+    }
+}
+
+extension SyncPage {
+    mutating func project(_ item:PendingWrite, path:String, query:[String:String]) {
+        let data = item.body
+        let group: String
+        switch item.resource {
+        case Resource.tripItems.path where path == Resource.trips.path:
+            switch data["type"]?.text ?? item.query["type"] {
+            case "booking": group = "bookings"
+            case "task": group = "tasks"
+            case "packing": group = "packing"
+            case "itinerary": group = "itinerary"
+            default: return
+            }
+        case path:
+            switch path {
+            case Resource.events.path: group = "events"
+            case Resource.entries.path: group = "entries"
+            case Resource.trips.path: group = "trips"
+            case Resource.tasks.path, Resource.shopping.path: group = "lists"
+            case Resource.albums.path: group = "albums"
+            case Resource.photos.path: group = "photos"
+            case PendingWrite.documents:
+                guard item.query["bookingId"] == query["bookingId"] else { return }
+                group = "attachments"
+            case Resource.finance.path:
+                switch data["kind"]?.text ?? item.query["kind"] {
+                case "expense": group = "expenses"
+                case "settlement": group = "settlements"
+                case "budget": group = "budgets"
+                default: return
+                }
+            default: return
+            }
+        default: return
+        }
+        var rows = payload[group]?.items ?? []
+        let index = rows.firstIndex { $0.fields["id"]?.text == item.target }
+        if item.method == "DELETE" {
+            rows.removeAll { $0.fields["id"]?.text == item.target }
+            payload[group] = .list(rows)
+            return
+        }
+        guard index != nil || (item.created && query["cursor"] == nil && (query["offset"] ?? "0") == "0") else { return }
+        var row = index.map { rows[$0].fields } ?? [:]
+        row.merge(data) { _, value in value }
+        row["id"] = .s(item.target)
+        if let done = data["completed"] {
+            row["completedAt"] = done == .flag(true) ? .s(Dates.instant(Date())) : .null
+        }
+        if group == "lists" { row["previousName"] = nil }
+        if group == "entries" {
+            let details = row["details"]?.fields
+            for key in ["shoppingListId","taskListId"] {
+                if let value = details?[key] { row[key] = value }
+            }
+            if let kind = query["kind"], row["kind"]?.text != kind { return }
+            if let category = query["category"], row["collectionCategory"]?.text != category { return }
+        }
+        if group == "events", let start = data["startsAt"] {
+            row["occurrenceStart"] = start
+            row["occurrenceEnd"] = data["endsAt"]
+            row["canEdit"] = .flag(true)
+        }
+        if group == "trips" {
+            if data["action"] == "archive" { row["status"] = "archived" }
+            if data["action"] == "restore" { row["status"] = "planned" }
+        }
+        if group == "photos" || group == "albums" {
+            if item.created {
+                row["isMine"] = .flag(true)
+                if row["visibility"] == nil { row["visibility"] = "shared" }
+                if group == "photos" {
+                    row["url"] = .s(Resource.photos.path + "/" + item.key)
+                    row["isFavorite"] = .flag(false)
+                    if let album = data["albumId"] { row["albumIds"] = .list([album]) }
+                }
+            }
+            if let scope = query["scope"], ["shared","private"].contains(scope), row["visibility"]?.text != scope { return }
+            if let id = query["photoId"], id != item.target { return }
+            if query["favorite"] == "1" && row["isFavorite"] != .flag(true) { return }
+        }
+        if group == "attachments", let file = item.files.first {
+            row["fileName"] = .s(file.name)
+            row["contentType"] = .s(file.mime)
+            row["byteSize"] = .number(Double(file.size))
+        }
+        for field in ["tripId","shoppingListId","albumId"] {
+            if let filter = query[field], row[field]?.text != filter && !(row[field+"s"]?.items.contains(.s(filter)) ?? false) {
+                if let index { rows.remove(at:index); payload[group] = .list(rows) }
+                return
+            }
+        }
+        if let index { rows[index] = .object(row) }
+        else { rows.insert(.object(row),at:0) }
+        payload[group] = .list(rows)
     }
 }

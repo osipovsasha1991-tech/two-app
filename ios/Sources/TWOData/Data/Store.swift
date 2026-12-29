@@ -90,6 +90,11 @@ final class Store {
     var pendingLink: Incoming?
     var pendingSpace: SpaceRoute?
     var offline = false
+    private(set) var syncAvailable = false
+    private(set) var queued = [PendingWrite]()
+    private(set) var sendingQueue = false
+    private(set) var syncIssue:String?
+    var readOnly:Bool { offline && !syncAvailable }
     var notice: String?
     var busy = false
     var biometric = false
@@ -106,6 +111,9 @@ final class Store {
         didSet {
             finance.clear()
             finance = FinanceFeed()
+            queued = []
+            syncAvailable = false
+            syncIssue = nil
             draft.reset()
             draft = ChatDraft()
             editors.removeAll()
@@ -153,6 +161,10 @@ final class Store {
             if data.value.messagingEnabled != true { draft.reset() }
             workspace = data.value
             offline = data.saved != nil
+            let active = epoch
+            syncAvailable = await repository.cache.binding(data.value.scope) != nil
+            await refreshQueue()
+            guard active == epoch else { return }
             routesSuspended = false
             access = AccessState.restored(protected: false, valid: true, paired: data.value.membership.couple != nil)
             if issuedInvite?.scope != soleOwner { issuedInvite = nil }
@@ -160,6 +172,7 @@ final class Store {
                 revision += 1
                 if !offline && access == .ready { refreshDevice() }
             }
+            if !offline && !queued.isEmpty { await synchronize() }
         } catch is CancellationError {
             return
         } catch {
@@ -192,7 +205,7 @@ final class Store {
             if access == .ready {
                 // A denied request must never fall back to yesterday's membership.
                 await repository.invalidate()
-                await repository.cache.clear()
+                await repository.cache.clear(discardPending:false)
                 clearDevice()
                 await restore(revalidating: true)
             }
@@ -214,9 +227,9 @@ final class Store {
         catch { await handle(error); notice = Failure.message(error) }
     }
 
-    func mutation(invalidate: Bool = true, inboxOnly: Bool = false, _ action: () async throws -> Void) async throws {
+    func mutation(invalidate: Bool = true, inboxOnly: Bool = false, allowQueue: Bool = false, _ action: () async throws -> Void) async throws {
         guard !busy else { throw Failure.busy }
-        guard !offline else { throw Failure.offline }
+        guard !offline || (allowQueue && syncAvailable) else { throw Failure.offline }
         let current = epoch
         busy = true
         defer { busy = false }
@@ -230,7 +243,7 @@ final class Store {
                 noticeRevision += 1
             } else {
                 revision += 1
-                refreshDevice()
+                if !offline { refreshDevice() }
             }
         } catch {
             guard epoch == current else { throw CancellationError() }
@@ -303,7 +316,13 @@ final class Store {
 
     func change(_ resource: Resource, _ method: Method = .post, _ fields: Fields = [:],
                 query: [String: String] = [:]) async throws {
-        try await mutation(invalidate: false, inboxOnly: resource == .notices) {
+        let supported = resource.supportsSync && fields["kind"] != "memory" &&
+            query["kind"] != "memory" && fields["action"] != "clear-shopping-completed"
+        try await mutation(invalidate: false, inboxOnly: resource == .notices, allowQueue:supported) {
+            if supported && syncAvailable {
+                try await submit(path:PendingWrite.route(resource.path,query),method:method,body:fields)
+                return
+            }
             if resource == .invite && method == .delete { issuedInvite = nil }
             try await repository.change(resource, method, fields: fields, query: query)
         }
@@ -360,7 +379,7 @@ final class Store {
                 sessionID = UUID()
                 epoch = UUID()
                 clearDevice()
-                await repository.clear()
+                await repository.clear(discardPending:false)
                 return
             }
             do { try await Task.sleep(nanoseconds:UInt64(min(time,60) * 1_000_000_000)) }
@@ -391,6 +410,7 @@ final class Store {
     }
 
     func logout() async throws {
+        guard queued.isEmpty else { throw Failure.input("Сначала отправьте или отмените отложенные изменения.") }
         guard !busy else { throw Failure.busy }
         busy = true
         defer { busy = false }
@@ -456,5 +476,96 @@ final class Store {
         sessionID = UUID()
         access = .setup
         await restore()
+    }
+}
+
+extension Store {
+    private func refreshQueue() async {
+        guard let scope = workspace?.scope else { return }
+        let current = epoch
+        do {
+            let entries = try await repository.cache.pending(scope)
+            guard current == epoch else { return }
+            queued = entries
+            if entries.isEmpty { syncIssue = nil }
+        } catch { if current == epoch { syncIssue = Failure.message(error) } }
+    }
+
+    func submit(path:String, method:Method, body:Fields, key:UUID = UUID(),
+                uploads:[(String,MediaFile)] = []) async throws {
+        guard access == .ready, let scope = workspace?.scope, syncAvailable else { throw Failure.offline }
+        let current = epoch
+        _ = try await repository.cache.enqueue(scope,path:path,method:method,body:body,key:key,uploads:uploads)
+        guard current == epoch else { throw CancellationError() }
+        await refreshQueue()
+        if !offline && syncIssue == nil { await synchronize() }
+    }
+
+    func synchronize() async {
+        guard access == .ready, !offline, !sendingQueue, !queued.isEmpty,
+              let scope = workspace?.scope, !routesSuspended else { return }
+        let current = epoch
+        sendingQueue = true
+        syncIssue = nil
+        defer { sendingQueue = false }
+        do {
+            try await repository.synchronize(scope)
+        } catch is CancellationError {
+            // The durable head stays in place if confirmation was interrupted.
+        } catch {
+            guard current == epoch else { return }
+            switch error as? Failure {
+            case .offline: offline = true
+            case .unauthorized, .locked: await handle(error)
+            case .conflict: syncIssue = "Запись или состав пары изменились. Проверьте данные перед повтором."
+            case .uncertain, .busy, .rateLimit, .http(500...599): break
+            default: syncIssue = Failure.message(error)
+            }
+        }
+        guard current == epoch else { return }
+        let count = queued.count
+        await refreshQueue()
+        if current == epoch && queued.count < count && !busy {
+            revision += 1
+            refreshDevice()
+        }
+    }
+
+    func monitorQueue() async {
+        guard environment == .production else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds:15_000_000_000) } catch { return }
+            guard !busy, !sendingQueue, !routesSuspended else { continue }
+            if offline && (access == .ready || access == .unavailable) { await restore() }
+            else if syncIssue == nil { await synchronize() }
+        }
+    }
+
+    func discardPending(_ item:PendingWrite) async throws {
+        guard let scope = workspace?.scope, !busy, !sendingQueue else { throw Failure.busy }
+        try await repository.cache.discard(item,scope:scope)
+        syncIssue = nil
+        await refreshQueue()
+        revision += 1
+        await synchronize()
+    }
+
+    func uploadDocument(_ file:MediaFile, booking:String) async throws {
+        try file.validate(attachment:true)
+        try await mutation(invalidate:false,allowQueue:true) {
+            if syncAvailable {
+                let route = PendingWrite.route(PendingWrite.documents,["bookingId":booking])
+                try await submit(path:route,method:.post,body:[:],uploads:[("TWO." + file.suffix,file)])
+            } else { try await client.attachment(file,booking:booking) }
+        }
+    }
+
+    func removeDocument(_ id:String, booking:String) async throws {
+        try await mutation(invalidate:false,allowQueue:true) {
+            if syncAvailable {
+                let route = PendingWrite.route(PendingWrite.documents,["bookingId":booking,"id":id])
+                try await submit(path:route,method:.delete,body:[:])
+            } else { _ = try await client.raw(PendingWrite.documents + "/" + id,method:.delete) }
+        }
     }
 }

@@ -189,7 +189,11 @@ struct Milestone: Decodable, Identifiable {
 }
 struct Child: Decodable, Identifiable { let id, birthday: String; let display_name: String?; let show_in_calendar: Bool? }
 
-struct EntryList: Decodable { let entries: [Entry]; let habitCompletions: [Completion]? }
+struct EntryList: Decodable {
+    let entries: [Entry]
+    let habitCompletions: [Completion]?
+    var serverCount: Int?
+}
 struct Completion: Decodable { let habitId, userId, completionDate: String }
 struct Entry: Decodable, Identifiable {
     let id, kind, title: String
@@ -355,7 +359,7 @@ struct Album: Decodable, Identifiable {
     let photoCount: Value?
     @MediaOwnership var isMine: Bool
 }
-struct UploadTicket: Decodable { let id: String; let url: String?; let fields: [String: String]?; let alreadyCompleted: Bool?; let maxBytes: Int? }
+struct UploadTicket: Decodable { let id: String; let url: String?; let fields: [String: String]?; let alreadyCompleted: Bool?; let maxBytes: Int?; var version:String? }
 struct TripsList: Decodable {
     let trips: [Trip]
     let itinerary, bookings, packing, tasks: [TripItem]?

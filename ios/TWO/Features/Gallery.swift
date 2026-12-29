@@ -158,7 +158,7 @@ struct Gallery: View {
                     } else {
                         EmptyPanel(icon: "photo", title: album == nil ? "Сохраните первый момент" : "В альбоме ещё нет снимков",
                                    message: album?.visibility == "shared" ? "Добавьте снимок для двоих. Перед загрузкой подтвердите общий доступ." : "Снимок останется личным, пока вы не откроете его партнёру.",
-                                   button: store.offline || (albumID != nil && album == nil) ? nil : "Выбрать фотографии") { upload = true }
+                                   button: store.readOnly || (albumID != nil && album == nil) ? nil : "Выбрать фотографии") { upload = true }
                     }
                 } else {
                     grid
@@ -186,7 +186,7 @@ struct Gallery: View {
                 Toggle("Выбрать месяц", isOn: $byMonth)
             } label: { Label("Сортировка и месяц", systemImage: "slider.horizontal.3") }
             Button(favorites ? "Все снимки" : "Избранное", systemImage: favorites ? "heart.fill" : "heart") { favorites.toggle() }.accessibilityIdentifier("photos.favorites")
-            Button("Добавить фотографии", systemImage: "plus") { upload = true }.accessibilityIdentifier("photos.add").disabled(store.offline || (albumID != nil && album == nil))
+            Button("Добавить фотографии", systemImage: "plus") { upload = true }.accessibilityIdentifier("photos.add").disabled(store.readOnly || (albumID != nil && album == nil))
             if let album, album.isMine { Button("Изменить альбом", systemImage: "pencil") { editing = album } }
         }
         .task(id: queryID) {
@@ -238,7 +238,7 @@ struct Gallery: View {
                             Task { await store.perform {
                                 try await store.change(.photos, .patch, ["id":.s(photo.id), "isFavorite":.flag(!photo.isFavorite)])
                             } }
-                        }.disabled(store.offline || store.busy)
+                        }.disabled(store.readOnly || store.busy)
                     }
             }
         }
@@ -251,7 +251,7 @@ struct Gallery: View {
                 Spacer()
                 Button { addAlbum = true } label: {
                     Label("Создать альбом", systemImage: "folder.badge.plus").labelStyle(.iconOnly).minimumTapTarget()
-                }.disabled(store.offline).accessibilityIdentifier("album.new")
+                }.disabled(store.readOnly).accessibilityIdentifier("album.new")
             }
             ScrollView(.horizontal) {
                 LazyHStack {
@@ -373,7 +373,7 @@ struct AlbumEditor: View {
             FieldsForm(data: $dates).date("endsOn","По")
             if album == nil && calendarEventID == nil { Toggle("Общий с партнёром", isOn: $shared) }
             if let album {
-                DeleteButton(title: "Удалить альбом", context: "«" + album.title + "»" + (album.visibility == "shared" ? " исчезнет у обоих участников." : " исчезнет из ваших личных альбомов.")) {
+                DeleteButton(title: "Удалить альбом", context: "«" + album.title + "»" + (album.visibility == "shared" ? " исчезнет у обоих участников." : " исчезнет из ваших личных альбомов."), queuesOffline: true) {
                     try await store.remove(.albums, id: album.id)
                     dismiss()
                 }
@@ -680,9 +680,9 @@ struct PhotoViewer: View {
                             }
                         } label: { Label("Действия", systemImage: "ellipsis.circle").frame(width: 44, height: 44) }
                         if photo.isMine {
-                            DeleteButton(title: "Удалить фотографию") { try await store.remove(.photos, id: photo.id); dismiss() }
+                            DeleteButton(title: "Удалить фотографию", queuesOffline: true) { try await store.remove(.photos, id: photo.id); dismiss() }
                         }
-                    }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.offline)
+                    }.font(.title2).labelStyle(.iconOnly).padding().disabled(store.readOnly)
                 }
             }.background(Ink.paper.ignoresSafeArea()).preferredColorScheme(.dark)
             .sheet(item: $reporting) { ReportSheet(target: $0) }
