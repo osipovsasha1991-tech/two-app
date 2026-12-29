@@ -624,6 +624,11 @@ final class SmokeTests: XCTestCase {
         tap(app, "home.finance.plan")
         XCTAssertTrue(element(app, "finance.breakdown").waitForExistence(timeout: 6))
         capture("finance-overview")
+        tap(app, "finance.paid.0")
+        let undo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Отменить отметку'")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 8))
+        tap(app, "finance.paid.0")
+        app.swipeDown()
         tap(app, "finance.personal")
         XCTAssertTrue(app.staticTexts["Личный план видите только вы"].waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "finance.quick").exists)
