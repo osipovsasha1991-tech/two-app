@@ -153,7 +153,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     window.addEventListener("popstate",navigate);
     window.addEventListener("online",connection);
     window.addEventListener("offline",connection);
-    queueMicrotask(()=>{navigate();setOffline(!navigator.onLine);});
+    queueMicrotask(navigate);
     return ()=>{
       channel?.close();
       window.removeEventListener("pageshow",resume);
@@ -524,7 +524,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     try{
       const sender=await client?.chatFor(account);
       if(!sender){
-        if(offline||!navigator.onLine){setError("Для первой отправки с этого устройства нужен интернет.");return;}
+        if(offline){setError("Для первой отправки с этого устройства нужен интернет.");return;}
         void send({...outgoing,failed:false,files:uploads.map(u=>u.id!)});
       }else{
         await sender.enqueue({...outgoing,conversation:id},uploads.map(u=>({file:u.file,id:u.state==="Готово"?u.id:undefined})));

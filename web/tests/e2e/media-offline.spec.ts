@@ -68,9 +68,9 @@ test("Фото и билет переживают перезапуск без с
   await files.locator('input[type="file"]').setInputFiles({name:"ticket.pdf",mimeType:"application/pdf",buffer:Buffer.from(bytes)});
   await expect(status).toContainText("Ожидают отправки · 3");
   const pdf=files.getByRole("link",{name:"ticket.pdf",exact:true});
-  const readable=async()=>{
+  const readable=async(offline=true)=>{
     await expect(files.getByRole("link",{name:"Скачать"})).toHaveAttribute("href",/^blob:/);
-    if(!await page.evaluate(()=>navigator.onLine)) await expect(pdf).toHaveAttribute("href",/^blob:/);
+    if(offline) await expect(pdf).toHaveAttribute("href",/^blob:/);
     const [download]=await Promise.all([page.waitForEvent("download",{timeout:8000}),files.getByRole("link",{name:"Скачать"}).click()]);
     const stream=await download.createReadStream();
     const parts:Buffer[]=[];
@@ -114,7 +114,7 @@ test("Фото и билет переживают перезапуск без с
   expect((await api(context,"GET",documents)).data.attachments).toMatchObject([{fileName:"ticket.pdf"}]);
   await page.reload();
   await booking.click();
-  await readable();
+  await readable(false);
   await page.goto(gallery);
   await decoded();
   await context.setOffline(true);

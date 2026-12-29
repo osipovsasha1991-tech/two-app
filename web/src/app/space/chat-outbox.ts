@@ -36,7 +36,7 @@ export class ChatOutbox {
   private account:string;
 
   constructor(private selector:string,readonly scope:string,readonly membership:string,
-    private render:()=>void,private lock:()=>void,private failure:()=>void) {
+    private render:()=>void,private lock:()=>void,private failure:()=>void,private reachable:()=>boolean) {
     this.account=scope.split(":")[0];
   }
 
@@ -128,12 +128,12 @@ export class ChatOutbox {
   }
 
   wake=()=>{
-    if(this.controller.signal.aborted||!navigator.onLine||!this.snapshot?.pending.some(p=>!p.error))return;
+    if(this.controller.signal.aborted||!this.reachable()||!this.snapshot?.pending.some(p=>!p.error))return;
     if(this.running){this.again=true;return;}
     if(this.retryAt>Date.now())return;
     this.running=true;
     void navigator.locks.request("two-chat:send:"+this.selector,{signal:this.controller.signal},async()=>{
-      while(!this.controller.signal.aborted&&navigator.onLine) {
+      while(!this.controller.signal.aborted&&this.reachable()) {
         await this.reload();
         const item=this.snapshot?.pending.find(p=>!p.error);
         if(!item)break;

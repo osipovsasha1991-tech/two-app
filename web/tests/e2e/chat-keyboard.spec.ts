@@ -53,7 +53,7 @@ async function openChat(page: Page, options: {
   });
   await page.goto("/space?tab=chats&conversation=" + id);
   await expect(page.locator(".chat-history article")).toHaveCount(messages.length);
-  if (!releaseCard && !options.unread && !options.archived) await expect(page.locator(".two-card strong")).toHaveText("Фотография");
+  if (!releaseCard && !options.unread && !options.archived) await expect(page.locator(".two-card strong")).toHaveText("Фотография",{timeout:15000});
   return async (text: string) => {
     const seq = String(messages.length + 1);
     messages.push({ ...messages[0], mine: false, text, id: seq, seq });

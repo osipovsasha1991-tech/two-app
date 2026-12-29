@@ -118,7 +118,6 @@ export class OfflineClient {
     this.disconnected=true;
     this.render();
     clearTimeout(this.timer);
-    if(!navigator.onLine) return;
     this.timer=window.setTimeout(this.wake,this.delay);
     this.delay=Math.min(60000,this.delay*2);
   };
@@ -142,7 +141,7 @@ export class OfflineClient {
         this.chat.stop();this.chat=undefined;
       }
       if(!space?.chatEnabled||this.chat)return;
-      this.chat=new ChatOutbox(this.selector,space.scope,space.membership,()=>this.render(),this.lock,this.failure);
+      this.chat=new ChatOutbox(this.selector,space.scope,space.membership,()=>this.render(),this.lock,this.failure,()=>!this.disconnected);
       try{await this.chat.start();}catch{
         this.chat?.stop();this.chat=undefined;
         if(!this.stopped)this.failure();
@@ -167,8 +166,9 @@ export class OfflineClient {
       if(this.space && (await selectorFor(this.space.scope)!==selector || selectedShopping()!==selector)) return this.lock();
     }
     if(this.stopped||this.locked||(!this.account&&!this.space)) return;
-    if(!navigator.onLine) return this.retry();
     let result;
+    // WebKit can report no Internet on networks where TWO is reachable.
+    // Probe the scoped service before resuming the queue.
     try { result=await server("",{}); }
     catch { this.retry(); return; }
     if(this.stopped||this.locked) return;
@@ -178,6 +178,7 @@ export class OfflineClient {
       return this.lock();
     }
     if(!supported) {
+      this.disconnected=false;
       if(this.space?.pending.length) { this.message="Сервер пока не готов к синхронизации."; this.retry(); }
       else { this.space=undefined; this.message=supported===false?"Для этих разделов пока нужен интернет.":undefined; this.render(); }
       return;
@@ -223,7 +224,6 @@ export class OfflineClient {
   private wake=()=>{
     if(this.stopped||this.locked) return;
     if(this.selector&&this.space&&this.selector!==selectedShopping()) return this.lock();
-    if(!navigator.onLine) return this.retry();
     clearTimeout(this.timer);
     void (async()=>{
       if(!this.space || this.disconnected) this.ready=undefined;
@@ -300,7 +300,7 @@ export class OfflineClient {
     // A lost POST response may already be visible in a fresh GET. Finish
     // replay first so an optimistic create cannot appear twice.
     const dirty=(s:Space)=>s.pending.some(op=>affects(path,op)||parents.includes(op.id)||!!op.localAlbumId&&parents.includes(op.localAlbumId));
-    if(navigator.onLine&&!this.disconnected&&!dirty(space)) {
+    if(!this.disconnected&&!dirty(space)) {
       const started=Date.now();
       let reply;
       try { reply=await server("?path="+encodeURIComponent(path),this.headers()); }
@@ -325,7 +325,7 @@ export class OfflineClient {
       }
     }
     const current=this.check();
-    return response(project(current,path,current.pending,!this.disconnected&&navigator.onLine&&!dirty(current)));
+    return response(project(current,path,current.pending,!this.disconnected&&!dirty(current)));
   }
   private progress=(value?:TransferProgress)=>{
     this.progressValue=value;
@@ -340,7 +340,7 @@ export class OfflineClient {
     await this.init();
     if(this.locked||this.stopped) throw Error(closed);
     if(!this.space?.filesEnabled) {
-      if(!navigator.onLine) throw Error("Сначала откройте TWO с интернетом.");
+      if(this.disconnected) throw Error("Сначала откройте TWO с интернетом.");
       return false;
     }
     const photo=path===photos;
@@ -361,7 +361,7 @@ export class OfflineClient {
       },sealed);
     } catch {throw Error(this.locked?closed:unavailable);}
     this.channel?.postMessage("space:"+this.selector);
-    if(navigator.onLine&&!this.disconnected) void this.sync().then(()=>this.refresh?.()).catch(this.failure);
+    if(!this.disconnected) void this.sync().then(()=>this.refresh?.()).catch(this.failure);
     return true;
   };
 
@@ -395,7 +395,7 @@ export class OfflineClient {
     const pending=s.pending.find(p=>p.upload&&mediaPath(p)===full);
     if(pending?.upload) return readFileBlob(this.selector,pending.upload);
     const cached=s.media?.[path]??s.media?.[full];
-    if(!navigator.onLine||this.disconnected) return cached?readFileBlob(this.selector,cached):undefined;
+    if(this.disconnected) return cached?readFileBlob(this.selector,cached):undefined;
     if(cached&&!cached.source) {
       const existing=await readFileBlob(this.selector,cached);
       if(existing) return existing;
@@ -446,12 +446,12 @@ export class OfflineClient {
   }
 
   private async sync(waiting?:string) {
-    if(this.disconnected||!navigator.onLine||this.locked||!this.space) return;
+    if(this.disconnected||this.locked||!this.space) return;
     return navigator.locks.request("two-space:sync:"+this.selector,async()=>{
       let result:Response|undefined;
       let modified=false;
       try {
-        while(!this.stopped&&!this.locked&&navigator.onLine) {
+        while(!this.stopped&&!this.locked&&!this.disconnected) {
           const space=await this.update();
           const blocked=new Set<string>();
           const op=space.pending.find(o=>{
@@ -476,7 +476,7 @@ export class OfflineClient {
           }
           catch {
             if(this.stopped||this.locked) break;
-            if(op.upload&&navigator.onLine) {this.retryFile(op.key);continue;}
+            if(op.upload&&!this.disconnected) {this.retryFile(op.key);continue;}
             this.retry();
             break;
           }
@@ -544,10 +544,10 @@ export class OfflineClient {
     try {
       await this.init();
       if(this.locked||this.stopped) return fail(closed,403);
-      if(!this.space) return navigator.onLine?direct():fail("Сначала откройте раздел с интернетом.");
+      if(!this.space) return !this.disconnected?direct():fail("Сначала откройте раздел с интернетом.");
       if((method==="POST"&&resource===photos)||!this.space.filesEnabled&&[photos,albums,attachments].includes(resource)) return direct();
       if(resource==="/api/couples/shopping-lists") {
-        if(navigator.onLine&&!this.disconnected) return direct();
+        if(!this.disconnected) return direct();
         const shopping=await shoppingStorage(this.selector);
         return response({lists:shopping?.rows.filter(r=>!("listId" in r))??[]});
       }
@@ -585,7 +585,7 @@ export class OfflineClient {
         return response({success:true});
       }
       const result=localResult(saved,saved.pending.at(-1)!);
-      if(!navigator.onLine||this.disconnected) this.channel?.postMessage("space:"+this.selector);
+      if(this.disconnected) this.channel?.postMessage("space:"+this.selector);
       if(saved.pending.some(p=>p.upload&&!p.error)) {
         void this.sync().then(()=>this.refresh?.()).catch(this.failure);
         return response(result);

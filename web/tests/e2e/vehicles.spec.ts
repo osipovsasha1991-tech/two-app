@@ -1,3 +1,4 @@
+import { mockShopping } from "./shopping-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { expandCalendarEvents } from "../../src/lib/calendar-core.mjs";
 import { buildVehicleEvents, type Vehicle } from "../../src/lib/vehicle-core.mjs";
@@ -386,10 +387,10 @@ test("compact home separates relationship dates, plans and remaining shopping", 
   await page.route("**/api/home/summary*", route=>route.fulfill({json:{
     daysTogether:100, daysFromRelationshipStart:true, relationshipStartDate:"2026-09-10", daysInTwo:130, nextEvents:[]
   }}));
-  await page.route("**/api/couples/shopping-lists*", route=>route.fulfill({json:{lists:[
-    {id:"1",name:"Куплено всё",itemCount:2,purchasedCount:2},
-    {id:"2",name:"Нужно купить",itemCount:2,purchasedCount:1}
-  ]}}));
+  await page.route("**/api/couples/shopping-lists*", route=>mockShopping(route,
+    "11b9d260-8ccf-4128-8531-e1b862e75505:07ad0690-9923-42d2-8ea2-61a04456c095", [
+      {name:"Куплено всё", bought:[true,true]}, {name:"Нужно купить", bought:[true,false]},
+    ]));
   await page.addInitScript(() => localStorage.setItem("two:home-design:11b9d260-8ccf-4128-8531-e1b862e75505", "classic"));
   await page.goto("/space?tab=home");
   const dates = page.locator(".days-card");

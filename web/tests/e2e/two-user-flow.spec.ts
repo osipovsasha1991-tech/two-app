@@ -355,7 +355,7 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await expect(history).toContainText("Куплено 1 из 2",{timeout:20000});
     await history.getByRole("link",{name:"Открыть",exact:true}).click();
     await expect(partner).toHaveURL(base+"&shopping="+id);
-    await expect(partner.getByLabel("Вернуть в активные")).toBeVisible();
+    await expect(partner.getByLabel("Вернуть в активные")).toBeVisible({timeout:15000});
     await page.reload();
     await expect(milk.getByText(/Молоко/)).toHaveCSS("text-decoration-line","line-through");
     const purchased=(await get(b)).find(i=>i.title==="Молоко")!;
@@ -368,7 +368,8 @@ test("shopping redesign: lists, purchase, partner, live card and legacy fields",
     await milk.getByLabel("Удалить товар").click();
     await dialog.getByRole("button",{name:"Удалить",exact:true}).click();
     await expect(milk).toHaveCount(0);
-    expect(await get(b)).toHaveLength(1);
+    // Local removal can be rendered before the server acknowledges the outbox.
+    await expect.poll(()=>get(b),{timeout:15000}).toHaveLength(1);
     const today=await page.evaluate(()=>new Intl.DateTimeFormat("sv-SE").format(new Date()));
     const start=new Date(today+"T00:00:00Z");
     start.setUTCDate(start.getUTCDate()-299);

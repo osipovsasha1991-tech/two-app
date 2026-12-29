@@ -1,10 +1,15 @@
+import { mockShopping } from "./shopping-fixture";
 import { expect, test, type Page } from "@playwright/test";
 
 async function mockSpace(page: Page, account: () => string) {
   const couple = { id: "pair", name: "Наш мир", created_at: "2025-01-01", role: "owner" };
   const members = [{ user_id: "person-a", display_name: "Саша" }, { user_id: "person-b", display_name: "Алина" }];
   await page.route("**/api/**", route => {
+    if (new URL(route.request().url()).pathname === "/api/health") return route.fulfill({ status: 204 });
     const id = account();
+    if (new URL(route.request().url()).pathname === "/api/couples/shopping-lists") {
+      return mockShopping(route, id + ":" + couple.id, [{name:"Для дома",bought:[true,false,false]}]);
+    }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id }, messagingEnabled: true },
       "/api/couples/mine": { couple, members },
@@ -14,7 +19,6 @@ async function mockSpace(page: Page, account: () => string) {
       "/api/calendar/events": { events: [] },
       "/api/couples/photos": { photos: [] },
       "/api/couples/albums": { albums: [] },
-      "/api/couples/shopping-lists": { lists: [{ id: "list", name: "Для дома", itemCount: 3, purchasedCount: 1 }] },
       "/api/home/summary": {
         nextTrip: { title: "Новый год", daysUntil: 10, calendarEventId: "trip" },
         recentMemories: [{ id: "lake", caption: "Озеро", url: "/home/lake.webp" }],

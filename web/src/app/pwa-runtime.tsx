@@ -122,7 +122,7 @@ export default function PwaRuntime() {
   }, []);
 
   if (!offline || document.querySelector("[data-shopping-shell]")) return null;
-  return <div role="status" data-offline-banner="" className="fixed inset-x-3 top-3 z-[100] flex items-center justify-center gap-3 rounded-xl bg-[var(--color-primary)] px-4 py-3 text-center text-sm text-white shadow-lg">
+  return <div role="status" data-offline-banner="" className="pointer-events-none fixed inset-x-3 top-3 z-[100] flex items-center justify-center gap-3 rounded-xl bg-[var(--color-primary)] px-4 py-3 text-center text-sm text-white shadow-lg">
     <span>Нет соединения. Офлайн доступны сохранённые покупки, календарь, коллекции, фото, документы и чат.</span>
   </div>;
 }
