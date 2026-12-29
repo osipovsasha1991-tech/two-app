@@ -90,11 +90,14 @@ test("Оформление сохраняется отдельно для каж
     await expect(home.getByText("Ужин вдвоём")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (design === "editorial") {
+      // End the previous session before changing the account used by pending API mocks.
+      await page.goto("about:blank");
       id = "person-b";
-      await page.reload();
+      await page.goto("/space");
       await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
+      await page.goto("about:blank");
       id = "person-a";
-      await page.reload();
+      await page.goto("/space");
       await expect(page.locator("main")).toHaveAttribute("data-home-design", "editorial");
     }
   }
