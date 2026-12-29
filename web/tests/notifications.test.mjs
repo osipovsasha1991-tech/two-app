@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { calendarSeries, markPayment, newBudget } from "../src/lib/budget.mjs";
+import { expandCalendarEvents } from "../src/lib/calendar-core.mjs";
+import { buildNotificationDeliveryCandidates } from "../src/lib/notification-push-core.mjs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { buildNotificationCandidates, formatNotificationBody, normalizeNotificationSettings } from "../src/lib/notification-core.mjs";
@@ -156,6 +159,29 @@ test("Web Push migration stores encrypted user-owned subscriptions and a forced-
   assert.match(checker, /notification_delivery_outbox/u);
 });
 
+test("early payment cancels this month's inbox and push only, and undo restores them", () => {
+  const plan=newBudget("2027-01",false);
+  plan.bills.push({name:"Интернет",owner:0,day:10,cat:1,sum:"900",approx:false,meter:0});
+  const now=new Date("2027-01-05T05:30:00Z");
+  const change={kind:"bills",index:0,month:"2027-01",markedOn:"2027-01-05",paid:true};
+  const paid=markPayment(plan,change,now);
+  const schedules=(p,month)=>{
+    const [s]=calendarSeries(p,[]);
+    const check=new Date(month+"-05T05:30:00Z");
+    const events=expandCalendarEvents([{
+      id:"1bbbe918-d9e8-4157-a557-3dfa81b9b929",title:s.title,category:"other",allDay:true,
+      timeZone:"UTC",startsAt:s.date+"T00:00:00.000Z",recurrence:{frequency:"monthly",interval:1,until:s.until},
+      reminders:[1440],exceptions:s.paid.map(d=>d+"T00:00:00.000Z")
+    }],check,new Date(month+"-20T00:00:00Z"));
+    const input={now:check,events,settings:{timeZone:"Europe/Moscow",eventsEnabled:true}};
+    return [buildNotificationCandidates(input).length,buildNotificationDeliveryCandidates(input).length];
+  };
+  assert.deepEqual(schedules(plan,"2027-01"),[1,1]);
+  assert.deepEqual(schedules(paid,"2027-01"),[0,0]);
+  assert.deepEqual(schedules(paid,"2027-02"),[1,1]);
+  assert.deepEqual(schedules(markPayment(paid,{...change,paid:false},now),"2027-01"),[1,1]);
+});
+
 test("API keeps notification responses private and only updates rows through owner-scoped RLS", () => {
   assert.match(route, /Cache-Control["']?: ["']no-store, private/u);
   assert.match(route, /isSameOriginRequest\(request\)/u);
@@ -169,7 +195,10 @@ test("API keeps notification responses private and only updates rows through own
   assert.match(route, /x-two-time-zone/u);
   assert.match(route, /new Intl\.DateTimeFormat\("en-US", \{ timeZone: value \}\)/u);
   assert.match(route, /ORDER BY created_at DESC LIMIT \$1/u);
-  assert.match(route, /EXISTS \(SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id\)/u);
+  assert.match(route, /EXISTS \(\s*SELECT 1 FROM calendar_events e WHERE e\.id=n\.calendar_event_id\s+AND \(e\.schedule_id IS NULL OR NOT EXISTS/u);
+  assert.match(route, /x\.event_id=e\.id AND x\.occurrence_start=\(n\.target_date::timestamp AT TIME ZONE 'UTC'\)/u);
+  assert.equal(route.split("$"+"{visibleOccurrence}").length-1,2);
+  assert.match(worker, /x\.event_id=e\.id AND x\.occurrence_start=\$2::timestamptz AND x\.override IS NULL/u);
   assert.match(route, /EXISTS \(SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id\)/u);
   assert.match(ui, /Системные уведомления/u);
   assert.match(ui, /useNotificationDevice\(\)/u);

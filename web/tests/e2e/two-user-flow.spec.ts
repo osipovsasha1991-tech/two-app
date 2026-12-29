@@ -456,27 +456,38 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     // calendar occurrence without replacing the series or creating an expense.
     {
       const endpoint="/api/finance/schedule";
-      const day=new Date().toISOString().slice(0,10),month=day.slice(0,7);
+      const day=new Date().toISOString().slice(0,10);
+      const due=new Date(Date.now()+3*86400000).toISOString().slice(0,10),month=due.slice(0,7);
+      const until=new Date(Date.parse(month+"-01")+32*86400000).toISOString();
       const identity=(await api(owner,"GET",endpoint)).data;
       const income={amount:"",extra:"",extraDay:1,skipped:true,parts:[{day:1,pct:100}]};
       const meta={viewer:identity.viewer,scope:"couple",association:identity.association};
       const plan={start:month,opening:"",lead:1,income:[income,income],debts:[],goal:null,
-        bills:[{name:"Local internet",owner:0,day:10,cat:0,sum:"900",approx:false,meter:12}]};
+        bills:[{name:"Local internet",owner:0,day:Number(due.slice(-2)),cat:0,sum:"900",approx:false,meter:12}]};
       const saved=await api(owner,"PUT",endpoint,{...meta,plan});
       const revision=asRecord(saved.data.couple).revision;
+      const inbox=async()=>{
+        const result=(await api(partner,"GET","/api/notifications")).data;
+        const bills=(result.notifications as JsonRecord[]).filter(n=>String(n.title).startsWith("Local internet")&&n.target_date===due);
+        return {count:bills.length,unread:Number(result.unreadCount)};
+      };
+      const before=await inbox();
+      expect(before.count).toBe(1);
       const change={kind:"bills",index:0,month,markedOn:day,paid:true};
       const marked=await api(owner,"PATCH",endpoint,{...meta,...change,revision});
       await api(owner,"PATCH",endpoint,{...meta,...change,revision},409);
       const other=(await api(partner,"GET",endpoint)).data;
       const entry=asRecord(asRecord(other.couple).plan).bills as JsonRecord[];
       expect(entry[0]).toMatchObject({owner:1,paidMonths:{[month]:day}});
-      const url="/api/calendar/events?from="+month+"-01T00:00:00.000Z&to="+month+"-25T00:00:00.000Z";
+      expect(await inbox()).toEqual({count:0,unread:before.unread-1});
+      const url="/api/calendar/events?from="+month+"-01T00:00:00.000Z&to="+until;
       const events=(await api(partner,"GET",url)).data.events as JsonRecord[];
       const bill=events.find(e=>String(e.title).startsWith("Local internet"));
-      expect(bill?.exceptions).toEqual([month+"-10T00:00:00.000Z"]);
+      expect(bill?.exceptions).toEqual([due+"T00:00:00.000Z"]);
       expect(events.find(e=>String(e.title).startsWith("Передать показания · Local internet"))?.exceptions).toEqual([]);
       const reset=await api(partner,"PATCH",endpoint,{...meta,...change,viewer:other.viewer,paid:false,
         revision:asRecord(marked.data.couple).revision});
+      expect(await inbox()).toEqual(before);
       const again=(await api(owner,"GET",url)).data.events as JsonRecord[];
       expect(again.find(e=>e.id===bill?.id)?.exceptions).toEqual([]);
       await api(owner,"DELETE",endpoint,{...meta,revision:asRecord(reset.data.couple).revision});

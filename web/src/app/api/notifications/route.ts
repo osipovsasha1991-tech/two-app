@@ -100,18 +100,28 @@ export async function GET(request: Request) {
     // Older versions generated a second, one-day-late key. Keep stored history
     // untouched and suppress that exact key in both the feed and its badge.
     const obsolete = sources.obsoleteKeys;
+    // A reminder may already be in the inbox when either member pays early.
+    // Hide just that schedule occurrence on both reads, preserving read state on undo.
+    const visibleOccurrence = `(n.calendar_event_id IS NULL OR EXISTS (
+      SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id
+        AND (e.schedule_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM calendar_event_exceptions x
+          WHERE x.event_id=e.id AND x.occurrence_start=(n.target_date::timestamp AT TIME ZONE 'UTC')
+            AND x.override IS NULL
+        ))
+    ))`;
     // calendar_inbox_source checks membership and visibility for *both* reads,
     // including older clients, by looking up only the referenced birthday.
     const items = await db.query(`SELECT id, kind, title, body, calendar_event_id, entry_id, target_date::text AS target_date, created_at, read_at,
           CASE WHEN starts_with(n.dedupe_key, 'automatic:auto-vehicle-') THEN substr(n.dedupe_key, 11) END AS vehicle_event_id
         FROM user_notifications n
-        WHERE (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
+        WHERE ${visibleOccurrence}
           AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
           AND n.dedupe_key <> ALL($2::text[])
         ORDER BY created_at DESC LIMIT $1`, [limit, obsolete]);
     failureStage = "load_unread_count";
     const unread = await db.query(`SELECT count(*)::integer AS count FROM user_notifications n WHERE n.read_at IS NULL
-        AND (n.calendar_event_id IS NULL OR EXISTS (SELECT 1 FROM calendar_events e WHERE e.id=n.calendar_event_id))
+        AND ${visibleOccurrence}
         AND (n.entry_id IS NULL OR EXISTS (SELECT 1 FROM couple_entries ce WHERE ce.id=n.entry_id))
         AND n.dedupe_key <> ALL($1::text[])`, [obsolete]);
     // A rename keeps the same dedupe key and read state. Resolve its current title

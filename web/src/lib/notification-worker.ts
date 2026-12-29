@@ -217,9 +217,20 @@ function settingAllows(kind: ClaimedDelivery["kind"], settings: ReturnType<typeo
   return settings.eventsEnabled;
 }
 
-async function getDeliverySettings(userId: string) {
+async function getDeliverySettings(userId: string, deliveryKey: string) {
   return transaction(async (client) => {
     await setUserScope(client, userId);
+    // Finance entries are all-day UTC. A push may already be leased when
+    // someone checks a bill, so recheck its exact occurrence before dispatch.
+    const occurrence = /^calendar:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2}T00:00:00\.000Z):\d+$/i.exec(deliveryKey);
+    if (occurrence && uuid.test(occurrence[1])) {
+      const current = await client.query(`SELECT 1 FROM calendar_events e WHERE e.id=$1
+        AND (e.schedule_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM calendar_event_exceptions x
+          WHERE x.event_id=e.id AND x.occurrence_start=$2::timestamptz AND x.override IS NULL
+        ))`, [occurrence[1], occurrence[2]]);
+      if (!current.rowCount) return null;
+    }
     const result = await client.query(`SELECT events_enabled, birthdays_enabled, anniversaries_enabled, travel_enabled, tasks_enabled,
       time_zone, quiet_hours_start, quiet_hours_end FROM user_notification_settings WHERE user_id=$1::uuid`, [userId]);
     return mapSettings(result.rows[0]);
@@ -449,8 +460,8 @@ export async function runNotificationWorker(now = new Date(), fast=false) {
         if (!valid) return {cancel:true};
       }
       if (!subscription) throw Object.assign(new Error("Invalid stored subscription"), { statusCode: 410 });
-      const settings = await getDeliverySettings(item.userId);
-      if (!settingAllows(item.kind, settings)) return { cancel: true };
+      const settings = await getDeliverySettings(item.userId, item.deliveryKey);
+      if (!settings || !settingAllows(item.kind, settings)) return { cancel: true };
       const nextAllowed = deferDuringQuietHours(now, settings);
       if (!nextAllowed) return { cancel: true };
       if (nextAllowed.getTime() > now.getTime()) return { deferUntil: nextAllowed.toISOString() };
