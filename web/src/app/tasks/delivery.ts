@@ -20,6 +20,7 @@ export type Settings = {
   refreshToken: string;
   bot: string;
   chat: string;
+  groupChat?: string;
 };
 function key() {
   const secret = process.env.TRACKER_SETTINGS_KEY || process.env.DB_PASSWORD;
@@ -95,6 +96,10 @@ export async function delivery(req: Request, path: string) {
       )
     )
       return deny();
+    if (path === "scheduler") {
+      const { control } = await import("./scheduler");
+      return await control(req, s);
+    }
     const { rows } = await db.query(
       "SELECT data FROM public.team_tracker_board WHERE id=1",
     );
@@ -109,34 +114,8 @@ export async function delivery(req: Request, path: string) {
       );
     const test = path === "email/test";
     const date = today();
-    const subject =
-      "Task Tracker — " +
-      (test ? "тестовый" : "ежедневный") +
-      " отчёт за " +
-      date.split("-").reverse().join(".");
-    const msg = await new MailComposer({
-      to: s.recipient,
-      subject,
-      ...emailReport(tasks, date, test),
-      disableFileAccess: true,
-      disableUrlAccess: true,
-    })
-      .compile()
-      .build();
-    const access = await gmail(s);
-    const sent = await fetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          Authorization: "Bearer " + access,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ raw: Buffer.from(msg).toString("base64url") }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
+    const send = await prepareMail(s, tasks, date, test);
+    const sent = await send();
     if (!sent.ok) throw Error("Delivery failed");
     return Response.json({ ok: true, to: s.recipient, date }, { headers });
   } catch {
@@ -145,4 +124,38 @@ export async function delivery(req: Request, path: string) {
       { status: 503 },
     );
   }
+}
+
+export async function prepareMail(
+  s: Settings,
+  tasks: Task[],
+  date: string,
+  test = false,
+) {
+  const subject =
+    "Task Tracker — " +
+    (test ? "тестовый" : "ежедневный") +
+    " отчёт за " +
+    date.split("-").reverse().join(".");
+  const msg = await new MailComposer({
+    to: s.recipient,
+    subject,
+    ...emailReport(tasks, date, test),
+    disableFileAccess: true,
+    disableUrlAccess: true,
+  })
+    .compile()
+    .build();
+  const access = await gmail(s);
+  return () =>
+    fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Authorization: "Bearer " + access,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ raw: Buffer.from(msg).toString("base64url") }),
+      signal: AbortSignal.timeout(15000),
+    });
 }

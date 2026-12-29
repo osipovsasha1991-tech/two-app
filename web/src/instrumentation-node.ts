@@ -13,6 +13,16 @@ function getStagingCaPath(): string {
 }
 
 export async function registerNodeInstrumentation(): Promise<void> {
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.NEXT_PHASE !== "phase-production-build" &&
+    !["staging", "local-integration", "test"].includes(process.env.TWO_DEPLOYMENT_ENV ?? "") &&
+    process.env.APP_URL?.replace(/\/$/, "") === "https://only-two.ru" &&
+    process.env.TRACKER_SCHEDULER_DISABLED !== "1"
+  ) {
+    const { start } = await import("./app/tasks/scheduler");
+    start();
+  }
   if (process.env.TWO_DEPLOYMENT_ENV !== "staging" || process.env.NEXT_PHASE === "phase-production-build") return;
   assertStagingApplicationConfig(process.env);
   await readFile(getStagingCaPath(), "utf8");
