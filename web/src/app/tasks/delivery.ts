@@ -9,8 +9,15 @@ import {
 } from "node:crypto";
 import { db } from "@/lib/db";
 import { emailReport, report, today } from "./reports";
-import type { Task } from "./board";
+import type { Task, Coworker } from "./board";
 
+export type Subscription = {
+  name: Coworker;
+  digest?: string;
+  chat?: string;
+  paused?: boolean;
+  lastUpdate?: number;
+};
 export type Settings = {
   authSalt: string;
   authHash: string;
@@ -21,6 +28,11 @@ export type Settings = {
   bot: string;
   chat: string;
   groupChat?: string;
+  personal?: {
+    webhookKey: string;
+    expires: string;
+    people: Subscription[];
+  };
 };
 function key() {
   const secret = process.env.TRACKER_SETTINGS_KEY || process.env.DB_PASSWORD;
@@ -38,11 +50,7 @@ export function seal(settings: Settings) {
   ]);
   return Buffer.concat([iv, cipher.getAuthTag(), data]);
 }
-export async function settings(): Promise<Settings> {
-  const { rows } = await db.query(
-    "SELECT sealed FROM public.team_tracker_settings WHERE id=1",
-  );
-  const data: Buffer = rows[0].sealed;
+function unseal(data: Buffer): Settings {
   const cipher = createDecipheriv("aes-256-gcm", key(), data.subarray(0, 12));
   cipher.setAuthTag(data.subarray(12, 28));
   return JSON.parse(
@@ -50,6 +58,40 @@ export async function settings(): Promise<Settings> {
       "utf8",
     ),
   );
+}
+export async function settings(): Promise<Settings> {
+  const { rows } = await db.query(
+    "SELECT sealed FROM public.team_tracker_settings WHERE id=1",
+  );
+  return unseal(rows[0].sealed);
+}
+
+// Serialize invite redemption, including when several replicas receive updates.
+export async function changeSettings<T>(
+  edit: (current: Settings) => T,
+): Promise<T> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "SELECT sealed FROM public.team_tracker_settings WHERE id=1 FOR UPDATE",
+    );
+    const current = unseal(rows[0].sealed);
+    const before = JSON.stringify(current);
+    const result = edit(current);
+    if (JSON.stringify(current) !== before)
+      await client.query(
+        "UPDATE public.team_tracker_settings SET sealed=$1 WHERE id=1",
+        [seal(current)],
+      );
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 export async function gmail(s: Settings) {
   const response = await fetch("https://oauth2.googleapis.com/token", {
@@ -99,6 +141,10 @@ export async function delivery(req: Request, path: string) {
     if (path === "scheduler") {
       const { control } = await import("./scheduler");
       return await control(req, s);
+    }
+    if (path === "personal") {
+      const { manage } = await import("./personal");
+      return await manage(req, s);
     }
     const { rows } = await db.query(
       "SELECT data FROM public.team_tracker_board WHERE id=1",

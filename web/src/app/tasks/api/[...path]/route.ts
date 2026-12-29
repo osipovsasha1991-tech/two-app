@@ -1,4 +1,5 @@
-import { delivery, settings } from "../../delivery";
+import { delivery } from "../../delivery";
+import { receive, notify } from "../../personal";
 import { db } from "@/lib/db";
 
 import { change, Invalid, type Board } from "../../board";
@@ -11,6 +12,9 @@ type Context = { params: Promise<{ path: string[] }> };
 async function handle(req: Request, ctx: Context) {
   const path = (await ctx.params).path.join("/");
   const method = req.method;
+  if (method === "POST" && path === "telegram") return receive(req);
+  if ((method === "GET" || method === "POST") && path === "personal")
+    return delivery(req, "personal");
   if (
     (method === "GET" &&
       ["report/daily", "report/end-of-day"].includes(path)) ||
@@ -88,25 +92,9 @@ async function handle(req: Request, ctx: Context) {
   } finally {
     client.release();
   }
-  const config = output.message ? await settings().catch(() => null) : null;
-  const token = config?.bot;
-  const chat = config?.chat;
-  if (output.message && token && chat) {
-    try {
-      await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chat,
-          text: output.message.slice(0, 3900) + "\n\nhttps://only-two.ru/tasks",
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(7000),
-      });
-    } catch {
-      console.warn("Tracker notification failed");
-    }
-  }
+  await notify(output).catch(() =>
+    console.warn("[tracker] Notifications unavailable"),
+  );
   return json(output.result);
 }
 export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };

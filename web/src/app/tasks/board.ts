@@ -17,6 +17,24 @@ export type Task = Item & {
   }[];
 };
 export type Board = { tasks: Task[]; nextTask: number; nextSub: number };
+export type Notice = { assignee: string; text: string };
+export const coworkers = ["Бодров", "Гуков", "Чулисов"] as const;
+export type Coworker = (typeof coworkers)[number];
+const assignees: readonly string[] = [...coworkers, "Осипов"];
+
+function assignment(item: Item, parent: string): Notice {
+  const kind = parent ? "подзадача" : "задача";
+  const date = item.due_date?.split("-").reverse().join(".") ?? "не указан";
+  const state = item.completed
+    ? "Выполнена"
+    : "status" in item
+      ? item.status
+      : "В работе";
+  return {
+    assignee: item.assignee,
+    text: `🆕 Вам назначена ${kind}\n\n${item.title}${parent}\nСрок — ${date}\nСтатус — ${state}`,
+  };
+}
 export function initialize(tasks: Task[]): Board {
   return {
     tasks,
@@ -36,11 +54,7 @@ function validate(b: Record<string, unknown>, sub: boolean) {
   for (const [k, v] of Object.entries(b)) {
     if (k === "title" && typeof v === "string" && v.trim() && v.length <= 500)
       continue;
-    if (
-      k === "assignee" &&
-      typeof v === "string" &&
-      ["Бодров", "Гуков", "Осипов", "Чулисов"].includes(v)
-    )
+    if (k === "assignee" && typeof v === "string" && assignees.includes(v))
       continue;
     if (
       k === "status" &&
@@ -107,6 +121,7 @@ export function change(
       items.push(created);
       return {
         result: created,
+        personal: [assignment(created, "")],
         message:
           "Создана задача: " +
           created.title +
@@ -119,9 +134,11 @@ export function change(
       };
     }
     if (!task || !child) throw new Invalid();
-    task.subtasks.push({ ...base, id: board.nextSub++ });
+    const sub = { ...base, id: board.nextSub++ };
+    task.subtasks.push(sub);
     return {
       result: task,
+      personal: [assignment(sub, "\nОсновная задача: " + task.title)],
       message:
         "Создана подзадача: " +
         base.title +
@@ -135,18 +152,36 @@ export function change(
   }
   if (!task || !item || child) throw new Invalid();
   const parent = isSub ? "\nОсновная задача: " + task.title : "";
+  const actor = item.assignee || task.assignee;
   if (method === "DELETE") {
+    const message =
+      (isSub ? "Удалена подзадача: " : "Удалена задача: ") +
+      item.title +
+      parent;
+    const personal: Notice[] = [{ assignee: actor, text: message }];
+    if (!isSub) {
+      for (const sub of task.subtasks) {
+        if (sub.assignee && sub.assignee !== actor)
+          personal.push({
+            assignee: sub.assignee,
+            text:
+              "Удалена подзадача: " +
+              sub.title +
+              "\nОсновная задача: " +
+              task.title,
+          });
+      }
+    }
     if (isSub) task.subtasks = task.subtasks.filter((s) => s !== item);
     else board.tasks = items.filter((t) => t !== task);
     return {
       result: { ok: true },
-      message:
-        (isSub ? "Удалена подзадача: " : "Удалена задача: ") +
-        item.title +
-        parent,
+      message,
+      personal,
     };
   }
   if (method !== "PATCH") throw new Invalid();
+  const oldTitle = item.title;
   const details: string[] = [];
   const now = new Date().toISOString();
   for (const [name, value] of Object.entries(body)) {
@@ -172,14 +207,30 @@ export function change(
     );
     Reflect.set(item, name, next);
   }
-  return {
-    result: task,
-    message: details.length
-      ? (isSub ? "Изменена подзадача: " : "Изменена задача: ") +
-        item.title +
-        parent +
-        "\n" +
-        details.join("\n")
-      : "",
-  };
+  const message = details.length
+    ? (isSub ? "Изменена подзадача: " : "Изменена задача: ") +
+      item.title +
+      parent +
+      "\n" +
+      details.join("\n")
+    : "";
+  const current = item.assignee || task.assignee;
+  const personal: Notice[] = [];
+  if (message && actor !== current) {
+    // Neither side of a transfer needs the other person's edits or prior comments.
+    personal.push(
+      {
+        assignee: actor,
+        text:
+          (isSub ? "Подзадача" : "Задача") +
+          " передана другому исполнителю: " +
+          oldTitle +
+          parent,
+      },
+      assignment(item, parent),
+    );
+  } else if (message) {
+    personal.push({ assignee: current, text: "✏️ " + message });
+  }
+  return { result: task, message, personal };
 }
