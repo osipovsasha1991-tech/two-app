@@ -1,5 +1,5 @@
 name: TWO Stage private beta signing checks
-run-name: Check signing for TWO 1.0.0 (24) for the production service
+run-name: Check signing for TWO 1.0.0 (25) for the production service
 on:
   push:
     branches: [codex/two-ios-1-0]
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD:ios/OwnerTools)" = 15d9a155570ab5e58c9b19e257eb402315c5435b
-          test "$(git rev-parse HEAD:ios/BetaTools)" = 8427226e265105f7ed55da65f633fdbecf39757d
+          test "$(git rev-parse HEAD:ios/BetaTools)" = 528d9ea2ea36e3e489d75526e0c3264f515790ae
           python3 -IB ios/BetaTools/test_beta_release.py
           cd ios/OwnerTools
           python3 -IB test_signed.py
