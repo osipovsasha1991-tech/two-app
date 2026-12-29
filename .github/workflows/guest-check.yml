@@ -27,7 +27,8 @@ jobs:
       - name: Check email authentication, session and links
         run: |
           swift test -Xswiftc -DTWO_LIVE_BETA --filter 'LiveBetaTests|GalleryUploadTests'
-          swift test --filter ChatTests
+          swift test
+          swift build -c release
   layout:
     runs-on: macos-26-intel
     timeout-minutes: 90

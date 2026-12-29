@@ -318,6 +318,7 @@ final class SmokeTests: XCTestCase {
         app.swipeUp()
         capture("trip-items")
         app.swipeDown()
+        tap(app,"trip.more")
         tap(app,"trip.budget")
         XCTAssertTrue(element(app,"finance.period").waitForExistence(timeout: 8))
         capture("finance")
@@ -580,7 +581,7 @@ final class SmokeTests: XCTestCase {
         home(app)
         tap(app, "home.shortcut.trips")
         tap(app, "trip.79080b14-c30b-4a12-a153-e67c84fd1244")
-        let packing = app.segmentedControls.buttons["Багаж"].firstMatch
+        let packing = element(app, "trip.part.packing")
         XCTAssertTrue(packing.waitForExistence(timeout: 8))
         if !packing.isHittable { app.swipeUp() }
         packing.tap()

@@ -46,6 +46,8 @@ struct BudgetSchedule: Codable, Equatable {
     struct Debt: Codable, Equatable {
         var name = "", bank = "", owner = 0, amount = "", sum = ""
         var start = "", next = "", end = ""
+        var paymentId: String?
+        var paidMonths: [String: String]?
         var error: String? {
             guard name.validName, bank.utf16.count <= 60, amount.units > 0, sum.units > 0 else {
                 return "Укажите название, сумму долга и ежемесячный платёж."
@@ -57,6 +59,8 @@ struct BudgetSchedule: Codable, Equatable {
     struct Bill: Codable, Equatable {
         static let categories = ["ЖКХ","Интернет","Телефон","Подписка","Аренда","Другое"]
         var cat = 0, name = "", owner = 0, sum = "", day = 10, approx = false, meter = 0
+        var paymentId: String?
+        var paidMonths: [String: String]?
         var error: String? { name.validName && sum.units > 0 ? nil : "Укажите название и ежемесячную сумму." }
     }
     struct Goal: Codable, Equatable {
@@ -120,6 +124,14 @@ struct BudgetSchedule: Codable, Equatable {
             let suffix = occurrence > 1 ? " · №\(occurrence)" : ""
             return "\(kind) по плану · \(date) · \(title)\(suffix)"
         }
+        var paidOn: String?
+        var paymentKey: (kind: String, index: Int)? {
+            switch source {
+            case .bill(let index): return ("bills", index)
+            case .debt(let index): return ("debts", index)
+            default: return nil
+            }
+        }
         var occurrence = 1
         let day: Int
         let title: String
@@ -161,6 +173,11 @@ struct BudgetSchedule: Codable, Equatable {
         var counts: [String: Int] = [:]
         func add(_ source: Source, _ day: Int, _ title: String, _ owner: Int, _ value: Int) {
             var entry = Entry(source: source, month: key, day: min(day, last), title: title, owner: owner, value: value)
+            switch source {
+            case .bill(let i): entry.paidOn = bills[i].paidMonths?[key]
+            case .debt(let i): entry.paidOn = debts[i].paidMonths?[key]
+            default: break
+            }
             if let reference = entry.reference {
                 counts[reference, default: 0] += 1
                 entry.occurrence = counts[reference, default: 1]
@@ -220,7 +237,7 @@ struct BudgetSchedule: Codable, Equatable {
 
 extension BudgetSchedule.Month {
     func upcoming(on day: String, recorded: Set<String>) -> [BudgetSchedule.Entry] {
-        entries.filter { $0.date >= day && !recorded.contains($0.reference ?? "") }
+        entries.filter { $0.paidOn == nil && $0.date >= day && !recorded.contains($0.reference ?? "") }
     }
 }
 
@@ -271,6 +288,27 @@ struct BudgetReply: Codable {
     let viewer: String
     let association, partner: String?
     let personal, couple: Record?
+}
+
+struct BudgetPayment: Codable {
+    let viewer, scope: String
+    let association: String?
+    let revision, kind: String
+    let index: Int
+    let month, markedOn: String
+    let paid: Bool
+
+    func apply(to plan: inout BudgetSchedule) throws {
+        if kind == "bills", plan.bills.indices.contains(index) {
+            var marks = plan.bills[index].paidMonths ?? [:]
+            marks[month] = paid ? markedOn : nil
+            plan.bills[index].paidMonths = marks
+        } else if kind == "debts", plan.debts.indices.contains(index) {
+            var marks = plan.debts[index].paidMonths ?? [:]
+            marks[month] = paid ? markedOn : nil
+            plan.debts[index].paidMonths = marks
+        } else { throw Failure.invalid }
+    }
 }
 
 struct BudgetRequest: Encodable {

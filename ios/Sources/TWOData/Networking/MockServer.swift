@@ -401,6 +401,11 @@ actor MockServer: Transport {
                     let bytes = try JSONEncoder().encode(body["plan"])
                     replacement = .init(
                         revision: uuid, plan: try JSONDecoder().decode(BudgetSchedule.self, from: bytes))
+                } else if method == "PATCH", var plan = old?.plan {
+                    let bytes = try JSONEncoder().encode(body)
+                    let mark = try JSONDecoder().decode(BudgetPayment.self, from: bytes)
+                    try mark.apply(to: &plan)
+                    replacement = .init(revision: uuid, plan: plan)
                 } else if method != "DELETE" {
                     return try answer([:], 400)
                 }

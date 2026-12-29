@@ -203,6 +203,9 @@ struct FinancePlanner: View {
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: PlanSelection?
     @State private var offset = 0
+    @State private var marking = false
+    @State private var markError: String?
+    @State private var expanded = false
     @State private var adding = false
     private var feed: FinanceFeed { store.finance }
 
@@ -245,6 +248,76 @@ struct FinancePlanner: View {
             Issue(message: error)
             Button("Повторить") { Task { await feed.refresh(store, day: Dates.day(Date()), force: true) } }
                 .buttonStyle(SoftButton())
+        }
+    }
+
+    @ViewBuilder private func obligations(_ month: Plan.Month, _ data: BudgetReply, _ shared: Bool) -> some View {
+        let bills = month.entries.filter(\.canRecord)
+        if !bills.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Обязательные платежи").editorial(.title3)
+                Text(monthTitle(month.key) + " · Оплачено \(bills.filter { $0.paidOn != nil }.count) из \(bills.count)")
+                    .font(.footnote).foregroundStyle(Ink.detail)
+                let shown = expanded ? bills.count : min(bills.count, 4)
+                ForEach(0..<shown, id: \.self) { i in
+                    let entry = bills[i]
+                    if i != 0 { Divider() }
+                    HStack(spacing: 5) {
+                        Button {
+                            Task { await mark(entry, data, shared) }
+                        } label: {
+                            Image(systemName: entry.paidOn == nil ? "circle" : "checkmark.circle.fill")
+                                .font(.title2).foregroundStyle(entry.paidOn == nil ? Ink.detail : Ink.gold)
+                                .minimumTapTarget()
+                        }
+                        .accessibilityLabel((entry.paidOn == nil ? "Отметить оплату · " : "Отменить отметку · ") + entry.title)
+                        .accessibilityIdentifier("finance.paid.\(i)")
+                        Button { open(data, shared, .payment(entry)) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.title).font(.body.weight(.medium)).strikethrough(entry.paidOn != nil)
+                                    Text(entry.paidOn.map { "Оплачено " + shortDay($0, relative: false) }
+                                        ?? "До " + shortDay(entry.date, relative: false))
+                                        .font(.footnote).foregroundStyle(Ink.detail)
+                                }
+                                Spacer(minLength: 4)
+                                Text(money(-entry.value)).font(.subheadline.weight(.medium)).monospacedDigit()
+                            }.multilineTextAlignment(.leading).frame(minHeight: 48).contentShape(Rectangle())
+                        }
+                    }.buttonStyle(.plain).disabled(marking || store.busy || store.offline || feed.hidden)
+                }
+                if bills.count > 4 {
+                    Button(expanded ? "Свернуть" : "Все платежи · \(bills.count)") { expanded.toggle() }
+                        .minimumTapTarget()
+                }
+                if let markError { Issue(message: markError) }
+            }.padding(12).background(Ink.surface, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func mark(_ entry: Plan.Entry, _ data: BudgetReply, _ shared: Bool) async {
+        guard !marking, let key = entry.paymentKey,
+            let original = shared ? data.couple : data.personal, data.viewer == store.userID else { return }
+        let session = store.sessionID
+        marking = true
+        markError = nil
+        defer { marking = false }
+        let mark = BudgetPayment(viewer: data.viewer, scope: shared ? "couple" : "personal",
+            association: shared ? data.association : nil, revision: original.revision,
+            kind: key.kind, index: key.index, month: entry.month,
+            markedOn: Dates.day(Date()), paid: entry.paidOn == nil)
+        do {
+            try await store.mutation {
+                let response = try await store.client.raw(FinanceFeed.path, method: .patch,
+                    body: try JSONEncoder().encode(mark))
+                let result = try JSONDecoder().decode(BudgetReply.self, from: response.data)
+                guard session == store.sessionID, result.viewer == store.userID else { throw CancellationError() }
+                feed.saved(result, shared: shared, removed: false, in: store)
+            }
+        } catch {
+            guard session == store.sessionID else { return }
+            markError = Failure.message(error)
+            await feed.refresh(store, day: Dates.day(Date()), force: true)
         }
     }
 
@@ -325,6 +398,7 @@ struct FinancePlanner: View {
                     }.buttonStyle(.plain).accessibilityIdentifier("finance.upcoming.\(i)")
                 }
             }
+            obligations(m, data, shared)
             Button("Изменить план", systemImage: "pencil") { open(data, shared, .edit) }
                 .buttonStyle(SoftButton()).disabled(feed.hidden).accessibilityIdentifier("finance.edit")
             if !shared { goal(plan) }

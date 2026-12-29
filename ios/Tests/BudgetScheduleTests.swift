@@ -2,6 +2,23 @@ import XCTest
 @testable import TWOData
 
 final class BudgetScheduleTests: XCTestCase {
+    func testEarlyPaymentOnlyClearsOneOccurrenceAndKeepsForecast() throws {
+        var plan = BudgetSchedule(shared: false, start: "2027-01")
+        plan.bills = [.init(name: "Интернет", sum: "900", day: 10, meter: 12)]
+        let original = plan.project(0).total
+        func mark(_ paid: Bool) -> BudgetPayment {
+            .init(viewer: "me", scope: "personal", association: nil, revision: "a", kind: "bills",
+                  index: 0, month: "2027-01", markedOn: "2027-01-05", paid: paid)
+        }
+        try mark(true).apply(to: &plan)
+        let saved = try JSONDecoder().decode(BudgetSchedule.self, from: JSONEncoder().encode(plan))
+        XCTAssertEqual(saved.project(0).total, original)
+        XCTAssertEqual(saved.project(0).upcoming(on: "2027-01-05", recorded: []).map(\.day), [12])
+        XCTAssertEqual(saved.nextPayment(on: "2027-01-05", recorded: [])?.date, "2027-02-10")
+        try mark(false).apply(to: &plan)
+        XCTAssertEqual(plan.nextPayment(on: "2027-01-05", recorded: [])?.date, "2027-01-10")
+    }
+
     func testHomeExpiresAtEndRatherThanMidnight() throws {
         let start = "2026-12-27T19:00:00+03:00"
         let end = "2026-12-27T20:00:00+03:00"
