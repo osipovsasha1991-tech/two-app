@@ -1,5 +1,5 @@
 import { delivery } from "../../delivery";
-import { receive, notify } from "../../personal";
+import { receive, notify, forwardInvites } from "../../personal";
 import { db } from "@/lib/db";
 
 import { change, Invalid, type Board } from "../../board";
@@ -12,6 +12,8 @@ type Context = { params: Promise<{ path: string[] }> };
 async function handle(req: Request, ctx: Context) {
   const path = (await ctx.params).path.join("/");
   const method = req.method;
+  if (method === "POST" && path === "invite-delivery")
+    return forwardInvites(req);
   if (method === "POST" && path === "telegram") return receive(req);
   if ((method === "GET" || method === "POST") && path === "personal")
     return delivery(req, "personal");
