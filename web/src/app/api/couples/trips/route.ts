@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
-import { db } from "@/lib/db";
+import { db, inOfflineTransaction } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
@@ -92,13 +92,18 @@ export async function GET() {
         LEFT JOIN calendar_events e ON e.couple_id=t.couple_id AND e.trip_id=t.id
         LEFT JOIN couple_albums a ON a.couple_id=t.couple_id AND a.trip_id=t.id
         WHERE t.couple_id=$1 ORDER BY CASE t.status WHEN 'planned' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END,t.starts_on,t.created_at DESC`, [auth.coupleId]);
-      for (const trip of trips.rows) await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: trip.id, title: trip.title, description: trip.description, starts_on: trip.startsOn, ends_on: trip.endsOn, cities: trip.cities });
-      const lists = await Promise.all([
-        client.query(`SELECT id,trip_id AS "tripId",trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",completed,place_entry_id AS "placeEntryId",calendar_event_id AS "calendarEventId" FROM trip_itinerary_items WHERE couple_id=$1 ORDER BY trip_date,sort_order,starts_at NULLS FIRST`, [auth.coupleId]),
-        client.query(`SELECT id,trip_id AS "tripId",booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status FROM trip_bookings WHERE couple_id=$1 ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
-        client.query(`SELECT id,trip_id AS "tripId",category,title,quantity::text,assignee_id AS "assigneeId",ready,sort_order AS "sortOrder" FROM trip_packing_items WHERE couple_id=$1 ORDER BY trip_id,ready,sort_order,created_at`, [auth.coupleId]),
-        client.query(`SELECT id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,COALESCE(details->>'reminderDaysBefore','0') AS "reminderDaysBefore",completed_at AS "completedAt",trip_id AS "tripId" FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='task' ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
-      ]);
+      for (const trip of trips.rows) {
+        // Background snapshots must not rewrite healthy links or invalidate an
+        // existing calendar edit on another device.
+        if (inOfflineTransaction() && trip.calendarEventId && trip.albumId) continue;
+        await syncTripCalendar(client, auth.user.id, auth.coupleId, { id: trip.id, title: trip.title, description: trip.description, starts_on: trip.startsOn, ends_on: trip.endsOn, cities: trip.cities });
+      }
+      const lists = [
+        await client.query(`SELECT id,trip_id AS "tripId",trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",completed,place_entry_id AS "placeEntryId",calendar_event_id AS "calendarEventId" FROM trip_itinerary_items WHERE couple_id=$1 ORDER BY trip_date,sort_order,starts_at NULLS FIRST`, [auth.coupleId]),
+        await client.query(`SELECT id,trip_id AS "tripId",booking_type AS "bookingType",title,starts_at AS "startsAt",ends_at AS "endsAt",address,reference,amount::text,currency,url,comment,departure,arrival,status FROM trip_bookings WHERE couple_id=$1 ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
+        await client.query(`SELECT id,trip_id AS "tripId",category,title,quantity::text,assignee_id AS "assigneeId",ready,sort_order AS "sortOrder" FROM trip_packing_items WHERE couple_id=$1 ORDER BY trip_id,ready,sort_order,created_at`, [auth.coupleId]),
+        await client.query(`SELECT id,title,body AS description,details->>'dueDate' AS "dueDate",details->>'priority' AS priority,details->>'assignee' AS assignee,COALESCE(details->>'reminderDaysBefore','0') AS "reminderDaysBefore",completed_at AS "completedAt",trip_id AS "tripId" FROM couple_entries WHERE couple_id=$1 AND kind='collection' AND collection_category='task' ORDER BY starts_at NULLS LAST,created_at`, [auth.coupleId]),
+      ];
       await client.query("COMMIT");
       return NextResponse.json({ trips: trips.rows, itinerary: lists[0].rows, bookings: lists[1].rows, packing: lists[2].rows, tasks: lists[3].rows }, { headers: noStore });
     } catch (error) {

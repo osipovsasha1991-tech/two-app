@@ -23,7 +23,9 @@ test("service worker caches only public immutable assets and never private API o
 });
 
 test("offline privacy warning remains, updates are automatic, no prompt or unconditional reload", () => {
-  assert.match(runtime, /Личные данные не сохраняются на устройстве/u);
+  assert.match(runtime, /Офлайн доступны сохранённые покупки/u);
+  assert.match(serviceWorker, /data-shopping-shell="1"/u);
+  assert.match(serviceWorker, /credentials:"omit"/u);
   assert.match(runtime, /waiting\?\.postMessage\("TWO_SKIP_WAITING"\)/u);
   assert.doesNotMatch(runtime, /Обновить|Доступно обновление|Вышла новая версия|confirm\(/u);
   assert.match(runtime, /updateBlocked\(\)[\s\S]*rememberTransition\(current, target\)[\s\S]*location.reload\(/u);

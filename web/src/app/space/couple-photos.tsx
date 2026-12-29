@@ -1,6 +1,10 @@
 "use client";
 import ReportButton from "./report-button";
 import {useConfirmation} from "@/components/confirmation";
+import {useOfflineClient,useOfflineFetch,useOfflineState} from "./offline-provider";
+import {useOfflineAsset} from "./offline-asset";
+import {calendarPath} from "@/lib/offline-contract";
+import type {ComponentProps} from "react";
 import {ShareButton} from "./smart-cards";
 
 import { Fragment, useImperativeHandle, type Ref, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -24,8 +28,23 @@ type UploadProgress = {
 };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
+function SavedImage(props:ComponentProps<typeof RetryablePhotoImage>) {
+  const {url,loading,retry}=useOfflineAsset(props.src);
+  if(!url) return <div className={props.containerClassName}>
+    <div className="flex h-full items-center justify-center p-2 text-center text-xs text-[var(--muted)]">
+      {loading?"Загрузка…":retry&&props.onOpen?
+        <button type="button" className="min-h-11 underline" onClick={retry} aria-label={`Повторить загрузку: ${props.alt}`}>Повторить загрузку</button>:
+        "Фото не сохранено на устройстве"}
+    </div>
+  </div>;
+  return <RetryablePhotoImage key={url} {...props} src={url}/>;
+}
+
 export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { uploaderRef?: Ref<{ open: () => void }>; focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
   const ask = useConfirmation();
+  const client=useOfflineClient();
+  const fetch=useOfflineFetch();
+  const offline=useOfflineState();
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [events, setEvents] = useState<EventOption[]>([]);
@@ -46,7 +65,8 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const [loadingMore, setLoadingMore] = useState(false);
   const [caption, setCaption] = useState("");
   const [takenAt, setTakenAt] = useState("");
-  const [albumId, setAlbumId] = useState(initialAlbumId ?? "");
+  const [albumKey, setAlbumId] = useState(initialAlbumId ?? "");
+  const albumId=client?.resolveId(albumKey)??albumKey;
   const [calendarEventId, setCalendarEventId] = useState("");
   const [occurrenceStart, setOccurrenceStart] = useState("");
   const [visibility, setVisibility] = useState<"private" | "shared">("shared");
@@ -56,7 +76,8 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const [search, setSearch] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [albumVisibility, setAlbumVisibility] = useState<"shared" | "private">("shared");
-  const [selectedAlbumId, setSelectedAlbumId] = useState(initialAlbumId ?? "");
+  const [selectedAlbumKey, setSelectedAlbumId] = useState(initialAlbumId ?? "");
+  const selectedAlbumId=client?.resolveId(selectedAlbumKey)??selectedAlbumKey;
   const [showAlbumForm, setShowAlbumForm] = useState(false);
   const [showUploader, setShowUploader] = useState(false);
   const [editingAlbum, setEditingAlbum] = useState<Album | null>(null);
@@ -66,6 +87,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const [albumStartsOn, setAlbumStartsOn] = useState("");
   const [albumEndsOn, setAlbumEndsOn] = useState("");
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
+  const original=useOfflineAsset(selectedPhoto?.url);
   const [zoomed, setZoomed] = useState(false);
   const [photoCaption, setPhotoCaption] = useState("");
   const [photoTakenAt, setPhotoTakenAt] = useState("");
@@ -154,18 +176,15 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       ...(Array.isArray(recipeBody.entries) ? recipeBody.entries.map((entry: { id: string; title: string }) => ({ id: entry.id, title: entry.title, category: "recipe" as const })) : []),
       ...(Array.isArray(placeBody.entries) ? placeBody.entries.map((entry: { id: string; title: string }) => ({ id: entry.id, title: entry.title, category: "place" as const })) : []),
     ]);
-  }, [filter, galleryTab, monthFilter, search, selectedAlbumId,focusPhotoId,tripScoped]);
+  }, [fetch, filter, galleryTab, monthFilter, search, selectedAlbumId,focusPhotoId,tripScoped]);
 
   useEffect(() => {
     let active = true;
-    const now = new Date();
-    const from = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()).toISOString();
-    const to = new Date(now.getFullYear() + 1, now.getMonth(), now.getDate()).toISOString();
-    void fetch(`/api/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { cache: "no-store" }).then((response) => response.json()).then((body) => {
+    void fetch(calendarPath(), { cache: "no-store" }).then((response) => response.json()).then((body) => {
       if (active && Array.isArray(body.events)) setEvents(body.events);
     }).catch(() => undefined);
     return () => { active = false; };
-  }, []);
+  }, [fetch]);
 
   useEffect(() => {
     if (!initialAlbumId || !albums.length) return;
@@ -252,6 +271,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     setFailedUploads(new Set());
     const saved = new Set<File>();
     const failed = new Set<File>();
+    let queued=false;
     const totalBytes = files.reduce((total, file) => total + file.size, 0);
     let completedBytes = 0;
     let stopReason = "";
@@ -276,6 +296,17 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
               completedCount: saved.size, totalPercent });
           };
           progress("preparing", 0);
+          if(await client?.enqueueFile("/api/couples/photos",currentFile,{
+            visibility:photoVisibility,albumId:albumId||null,calendarEventId:calendarEventId||null,
+            occurrenceStart:occurrenceStart||null,entryId:recipeEntryId||null,confirmShare:photoVisibility==="shared",
+            caption,takenAt:takenAt?new Date(takenAt+"T12:00:00").toISOString():null
+          },uploadId)) {
+            queued=true;
+            saved.add(currentFile);
+            completedBytes+=currentFile.size;
+            progress("saved",100);
+            continue;
+          }
           const start = await post({
             action: "upload", id: uploadId, contentType: imageContentType(currentFile), visibility: photoVisibility,
             albumId: albumId || null, calendarEventId: calendarEventId || null, occurrenceStart: occurrenceStart || null,
@@ -336,7 +367,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     } else {
       setCaption(""); setTakenAt(""); resetUploaderDefaults(); setCalendarEventId(""); setOccurrenceStart(""); setRecipeEntryId("");
       setShowUploader(false);
-      summary = saved.size === 1 ? "Воспоминание сохранено." : "Сохранено фотографий: " + saved.size + ".";
+      summary = queued ? "Сохранено на устройстве." : saved.size === 1 ? "Воспоминание сохранено." : "Сохранено фотографий: " + saved.size + ".";
       if (skipped) summary += " Пропущено при выборе: " + skipped + ".";
       setSkipped(0);
     }
@@ -483,7 +514,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       if (!response.ok) throw new Error(result.error || "Не удалось изменить доступ к фотографии.");
       setSelectedPhoto(null);
       await load();
-      setMessage(next === "shared" ? "Воспоминание теперь общее." : "Воспоминание теперь личное.");
+      setMessage(offline?.disconnected ? "Доступ изменится после синхронизации." : next === "shared" ? "Воспоминание теперь общее." : "Воспоминание теперь личное.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось изменить доступ к фотографии."); }
     finally { setBusy(false); }
   }
@@ -653,7 +684,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       {visibleAlbums.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {visibleAlbums.map((album) => <article key={album.id} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]">
           <button type="button" onClick={() => openAlbum(album)} className="group block w-full text-left">
-            <div className="relative aspect-[1.45] overflow-hidden bg-[#e9e6dc]">{album.coverUrl ? <Image src={album.coverUrl} alt="" width={900} height={620} unoptimized loading="lazy" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#e7e2d5] to-[#d7dfd7]"><span className="font-serif text-5xl text-[var(--forest)]/40">T</span></div>}<span className="absolute bottom-3 left-3 rounded-full bg-[#1f3028]/75 px-3 py-1 text-[11px] text-white">{album.visibility === "shared" ? "Общий альбом" : "Личный альбом"}</span></div>
+            <div className="relative aspect-[1.45] overflow-hidden bg-[#e9e6dc]">{album.coverUrl ? <SavedImage src={album.coverUrl} alt="" width={900} height={620} containerClassName="h-full w-full" imageClassName="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#e7e2d5] to-[#d7dfd7]"><span className="font-serif text-5xl text-[var(--forest)]/40">T</span></div>}<span className="absolute bottom-3 left-3 rounded-full bg-[#1f3028]/75 px-3 py-1 text-[11px] text-white">{album.visibility === "shared" ? "Общий альбом" : "Личный альбом"}</span></div>
             <div className="p-4"><div className="flex items-start justify-between gap-3"><h4 className="font-serif text-xl">{album.title}</h4><span className="shrink-0 rounded-full bg-[#efece3] px-3 py-1 text-xs text-[var(--forest)]">{album.photoCount} фото</span></div>{album.tripTitle && <p className="mt-1 text-xs uppercase tracking-wide text-[var(--gold)]">{album.tripTitle}</p>}{album.description && <p className="mt-2 line-clamp-2 text-sm leading-5 text-[var(--muted)]">{album.description}</p>}{(album.startsOn || album.endsOn) && <p className="mt-2 text-xs text-[var(--muted)]">{album.startsOn ? formatTripDate(album.startsOn) : "Без даты"}{album.endsOn ? " — " + formatTripDate(album.endsOn) : ""}</p>}</div>
           </button>
           {album.visibility==="shared"&&<ShareButton id={album.id} type="album"/>}
@@ -709,9 +740,9 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
           return <Fragment key={photo.id}>
             {monthKey !== previousMonth && <h3 className="col-span-full mt-4 border-b border-[var(--line)] pb-2 font-serif text-xl capitalize">{date.toLocaleDateString("ru-RU", { year: "numeric", month: "long" })}</h3>}
             <article className="group overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]"><div className="relative">
-              <RetryablePhotoImage src={photo.thumbnailUrl} alt={photo.caption || "Воспоминание"} width={640} height={640} onOpen={() => openPhoto(photo)} containerClassName="aspect-square w-full overflow-hidden bg-[#e9e6dc]" imageClassName="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" />
+              <SavedImage src={photo.thumbnailUrl} alt={photo.caption || "Воспоминание"} width={640} height={640} onOpen={() => openPhoto(photo)} containerClassName="aspect-square w-full overflow-hidden bg-[#e9e6dc]" imageClassName="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" />
               <span className="absolute left-2 top-2 rounded-full bg-[#19291f]/75 px-2 py-1 text-[10px] text-white">{photo.visibility === "shared" ? "Общее" : "Личное"}</span><button type="button" aria-label={photo.isFavorite ? "Убрать из избранного" : "Добавить в избранное"} aria-pressed={photo.isFavorite} onClick={() => void toggleFavorite(photo)} className="absolute right-2 top-2 flex size-9 items-center justify-center rounded-full bg-white/90 text-lg text-[var(--forest)] shadow">{photo.isFavorite ? "♥" : "♡"}</button>
-            </div><div className="p-3"><p className="line-clamp-2 min-h-10 text-sm">{photo.caption || "Без подписи"}</p>{photo.visibility==="shared"&&<ShareButton id={photo.id} type="photo"/>}<p className="mt-1 text-[11px] text-[var(--muted)]">{date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</p><p className="mt-1 truncate text-[10px] uppercase tracking-wide text-[var(--gold)]">{linkedAlbums.map((album) => album.title).join(" · ") || (photo.tripIds.length ? "Путешествие" : "Архив")}</p><button type="button" onClick={() => openPhoto(photo)} className="mt-2 min-h-9 w-full rounded-lg border border-[var(--line)] text-xs text-[var(--forest)]">Открыть воспоминание</button></div></article>
+            </div><div className="p-3"><p className="line-clamp-2 min-h-10 text-sm">{photo.caption || "Без подписи"}</p>{offline?.uploads.includes(photo.id)?<span className="text-xs text-[var(--muted)]">Ожидает отправки</span>:photo.visibility==="shared"&&!offline?.disconnected&&<ShareButton id={photo.id} type="photo"/>}<p className="mt-1 text-[11px] text-[var(--muted)]">{date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</p><p className="mt-1 truncate text-[10px] uppercase tracking-wide text-[var(--gold)]">{linkedAlbums.map((album) => album.title).join(" · ") || (photo.tripIds.length ? "Путешествие" : "Архив")}</p><button type="button" onClick={() => openPhoto(photo)} className="mt-2 min-h-9 w-full rounded-lg border border-[var(--line)] text-xs text-[var(--forest)]">Открыть воспоминание</button></div></article>
           </Fragment>;
         })}
       </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-12 text-center"><p className="font-serif text-2xl">{search || monthFilter || filter === "favorites" ? "Воспоминаний не найдено" : selectedAlbum ? "Этот альбом пока пуст" : galleryTab === "personal" ? "Личных фотографий пока нет" : galleryTab === "shared" ? "Общих фотографий пока нет" : "Ваша история начинается здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search || monthFilter || filter === "favorites" ? "Измените фильтр или выберите другой месяц." : "Добавьте фотографии — снимки останутся в приватном хранилище, а доступ можно выбрать отдельно."}</p>{!showUploader && <button data-button-variant="primary" type="button" onClick={openUploader} className="mt-4 min-h-11 rounded-xl bg-[var(--forest)] px-4 text-sm font-medium text-white">Добавить первую фотографию</button>}</div>}
@@ -730,9 +761,9 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       <div className="photo-viewer grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,.8fr)]">
         <div>
           <div className="relative flex min-h-[45dvh] items-center justify-center overflow-hidden rounded-2xl bg-[#111713] sm:min-h-[60dvh]" onTouchStart={(event) => { touchStartX.current = event.touches.length === 1 ? event.touches[0]?.clientX ?? null : null; if (event.touches.length === 2) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; pinchStartDistance.current = Math.hypot(dx, dy); } }} onTouchMove={(event) => { if (event.touches.length === 2 && pinchStartDistance.current !== null) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; const distance = Math.hypot(dx, dy); if (Math.abs(distance - pinchStartDistance.current) > 24) setZoomed(distance > pinchStartDistance.current); } }} onTouchEnd={(event) => { pinchStartDistance.current = null; const startX = touchStartX.current; const endX = event.changedTouches[0]?.clientX; touchStartX.current = null; if (startX !== null && endX !== undefined && Math.abs(endX - startX) > 55) stepPhoto(endX < startX ? 1 : -1); }}>
-            <RetryablePhotoImage src={selectedPhoto.url} alt={photoCaption || "Фотография"} width={1800} height={1800} onDoubleClick={() => setZoomed((current) => !current)} containerClassName="flex min-h-[45dvh] w-full items-center justify-center sm:min-h-[60dvh]" imageClassName={"max-h-[70dvh] w-full rounded-xl object-contain transition-transform duration-200 " + (zoomed ? "scale-150" : "scale-100")} />
+            {original.url?<RetryablePhotoImage key={original.url} src={original.url} alt={photoCaption || "Фотография"} width={1800} height={1800} onDoubleClick={() => setZoomed((current) => !current)} containerClassName="flex min-h-[45dvh] w-full items-center justify-center sm:min-h-[60dvh]" imageClassName={"max-h-[70dvh] w-full rounded-xl object-contain transition-transform duration-200 " + (zoomed ? "scale-150" : "scale-100")} />:original.loading?<p>Загрузка…</p>:<SavedImage src={selectedPhoto.thumbnailUrl} alt="Миниатюра" width={640} height={640} containerClassName="w-full" imageClassName="w-full object-contain"/>}
           </div>
-          {selectedPhoto.visibility==="shared"&&<ShareButton id={selectedPhoto.id} type="photo"/>}
+          {!original.pending&&!offline?.disconnected&&selectedPhoto.visibility==="shared"&&<ShareButton id={selectedPhoto.id} type="photo"/>}
           <div className="photo-controls mt-3 flex justify-between gap-2"><button type="button" disabled={selectedPhotoIndex <= 0} onClick={() => stepPhoto(-1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">← Предыдущее</button><button type="button" onClick={() => setZoomed((current) => !current)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm">{zoomed ? "Уменьшить" : "Увеличить"}</button><button type="button" disabled={selectedPhotoIndex < 0 || selectedPhotoIndex >= visiblePhotos.length - 1} onClick={() => stepPhoto(1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Следующее →</button></div>
           <p className="mt-2 text-center text-xs text-[var(--muted)]">Свайпните для переключения · двойное касание или щипок для увеличения</p>
         </div>
@@ -753,9 +784,9 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
             </div>}
             {photoAlbumId && selectedPhoto.albumIds.includes(photoAlbumId) && <div className="mt-2 flex gap-2"><button type="button" disabled={busy || selectedPhotoIndex <= 0} onClick={() => void movePhoto(selectedPhoto, "up")} className="min-h-10 flex-1 rounded-lg border border-[var(--line)] px-2 text-xs">Выше</button><button type="button" disabled={busy || selectedPhotoIndex >= visiblePhotos.length - 1} onClick={() => void movePhoto(selectedPhoto, "down")} className="min-h-10 flex-1 rounded-lg border border-[var(--line)] px-2 text-xs">Ниже</button></div>}
           </div>}
-          {canManageCoupleCover && selectedPhoto.visibility === "shared" && <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void setCoupleCover(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)]">Сделать общей фотографией пары</button>}
+          {!offline?.disconnected && !original.pending && canManageCoupleCover && selectedPhoto.visibility === "shared" && <button data-button-variant="primary" disabled={busy} type="button" onClick={() => void setCoupleCover(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)]">Сделать общей фотографией пары</button>}
           {selectedPhoto.isMine && <button type="button" disabled={busy} onClick={() => void changePhotoVisibility(selectedPhoto, selectedPhoto.visibility === "shared" ? "private" : "shared")} className="min-h-11 rounded-xl border border-[var(--gold)]/50 px-4 py-3 text-sm text-[var(--forest)]">{selectedPhoto.visibility === "shared" ? "Сделать личной" : "Поделиться с партнёром"}</button>}
-          <div className="grid grid-cols-2 gap-2"><a href={selectedPhoto.url + "?download=1"} download referrerPolicy="no-referrer" className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Скачать</a><button type="button" onClick={() => void sharePhoto(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Поделиться</button></div>
+          <div className="grid grid-cols-2 gap-2">{original.download?<a href={original.download} download referrerPolicy="no-referrer" className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Скачать</a>:<span className="text-xs text-[var(--muted)]">{original.loading?"Загрузка…":original.retry?<button className="min-h-11 underline" onClick={original.retry}>Повторить загрузку</button>:"Оригинал не сохранён"}</span>}<button disabled={offline?.disconnected||original.pending} type="button" onClick={() => void sharePhoto(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Поделиться</button></div>
           {!selectedPhoto.isMine && selectedPhoto.visibility === "shared" && <ReportButton kind="photo" id={selectedPhoto.id} key={selectedPhoto.id}/>}
           {(selectedPhoto.isMine || selectedPhoto.visibility === "shared") && <button type="button" disabled={busy} onClick={() => setPendingDelete(selectedPhoto)} className="min-h-11 rounded-xl border border-[var(--color-error)]/30 px-4 py-3 text-sm text-[var(--color-error)]">Удалить фотографию</button>}
         </div>

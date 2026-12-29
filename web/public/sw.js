@@ -1,5 +1,31 @@
 const CACHE_NAME = "two-public-static-v4";
 const OFFLINE_URL = "/offline.html";
+const SHOPPING_URL = "/offline-shopping";
+
+// Only the public document shared by all offline sections can be used as the app
+// shell. Publish it last, after its complete versioned JS/CSS is available.
+async function prepareShopping(cache, build) {
+  const previous = await cache.match(SHOPPING_URL);
+  if (previous && build && (await previous.text()).includes('data-two-build="' + build + '"')) return;
+  const response = await fetch(SHOPPING_URL, {cache:"no-store",redirect:"error",credentials:"omit"});
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html") ||
+      /private|no-store/i.test(response.headers.get("cache-control") || "")) return;
+  const html = await response.clone().text();
+  if (!html.includes('data-shopping-shell="1"')) return;
+  const assets = new Set();
+  for (const match of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+?\.(?:js|css)(?:\?[^"]*)?)"/g)) {
+    assets.add(match[1].replaceAll("&amp;", "&"));
+  }
+  if (!assets.size) return;
+  await Promise.all([...assets].map(async path => {
+    if (await cache.match(path)) return;
+    const asset = await fetch(path,{redirect:"error",credentials:"omit"});
+    if (!asset.ok || !/javascript|text\/css/i.test(asset.headers.get("content-type") || "") ||
+        /private|no-store/i.test(asset.headers.get("cache-control") || "")) throw Error("shopping asset");
+    await cache.put(path,asset);
+  }));
+  await cache.put(SHOPPING_URL,response);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -7,6 +33,7 @@ self.addEventListener("install", (event) => {
     const response = await fetch(OFFLINE_URL, {cache:"no-store"});
     if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) throw Error("offline shell");
     await cache.put(OFFLINE_URL, response);
+    await prepareShopping(cache).catch(()=>{}); // Keep the generic offline page during a partial rollout.
     await self.skipWaiting();
   })());
 });
@@ -19,6 +46,9 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data === "TWO_SKIP_WAITING") self.skipWaiting();
+  if (event.data?.type === "TWO_PREPARE_SHOPPING" && /^[a-f0-9-]{36}$/.test(event.data.build)) {
+    event.waitUntil(caches.open(CACHE_NAME).then(cache=>prepareShopping(cache,event.data.build)).catch(()=>{}));
+  }
 });
 
 self.addEventListener("pushsubscriptionchange",event=>{
@@ -116,7 +146,14 @@ self.addEventListener("fetch", (event) => {
   // Never cache API, navigation, RSC or personalized responses.
   if (url.pathname.startsWith("/api/") || request.mode === "navigate" || url.searchParams.has("_rsc") || request.headers.has("RSC")) {
     if (request.mode === "navigate") {
-      event.respondWith(fetch(request).catch(async () => (await (await caches.open(CACHE_NAME)).match(OFFLINE_URL)) || Response.error()));
+      event.respondWith(fetch(request).catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        if (["/", "/space", SHOPPING_URL].includes(url.pathname)) {
+          const shell = await cache.match(SHOPPING_URL);
+          if (shell) return shell;
+        }
+        return (await cache.match(OFFLINE_URL)) || Response.error();
+      }));
     }
     return;
   }

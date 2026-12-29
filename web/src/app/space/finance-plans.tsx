@@ -1,4 +1,5 @@
 "use client";
+import {useOfflineState} from "./offline-provider";
 
 import {useEffect, useState, type FormEvent} from "react";
 import {useConfirmation} from "@/components/confirmation";
@@ -27,6 +28,7 @@ function Field({label,value,set,type="text",optional=false}:{
 }
 
 export default function FinancePlans(){
+  const offline=useOfflineState()?.disconnected===true;
   const [plans,setPlans]=useState<SavedPlan[]|null>(null);
   const [draft,setDraft]=useState<SavedPlan|null>(null);
   const [section,select]=useState<Kind|null>(null);
@@ -36,6 +38,7 @@ export default function FinancePlans(){
   const ask=useConfirmation();
   useUpdateBlocker(busy || !!draft);
   useEffect(()=>{
+    if(offline)return;
     const controller=new AbortController();
     fetch(endpoint,{cache:"no-store",signal:controller.signal}).then(async response=>{
       const data=await response.json();
@@ -43,7 +46,7 @@ export default function FinancePlans(){
       if (!controller.signal.aborted) setPlans(data.plans);
     }).catch(error=>{if(!controller.signal.aborted) report(error.message || "Не удалось загрузить графики.");});
     return ()=>controller.abort();
-  },[retry]);
+  },[retry,offline]);
 
   async function save(item:SavedPlan,remove=false){
     if (remove && !await ask("Удалить график?", "Все события «"+item.name+"» по этому графику исчезнут из календаря пары.")) return;
@@ -72,6 +75,7 @@ export default function FinancePlans(){
     if (draft) setDraft({...draft,...changes});
     report("");
   }
+  if(offline&&!draft)return <p>Для графиков платежей нужен интернет.</p>;
   const salary=draft?.kind==="salary", debt=draft?.kind==="debt", bills=draft?.kind==="bills";
   const utility=bills && draft.service==="ЖКХ";
   const status=message && <p role="status" className="text-sm text-[var(--ink)]">{message}</p>;

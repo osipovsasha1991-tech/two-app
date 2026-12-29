@@ -1,4 +1,5 @@
 "use client";
+import {useOfflineState} from "./offline-provider";
 
 import {useEffect, useRef, useState, type ReactNode} from "react";
 import AppDialog from "@/components/app-dialog";
@@ -390,11 +391,12 @@ function Payments({data,update,refresh,open}:{data:BudgetReply;update:(x:BudgetR
 }
 
 export default function BudgetPanel(){
+  const offline=useOfflineState()?.disconnected===true;
   const [data,setData]=useState<BudgetReply|null>(null);
   const [error,setError]=useState(false),[retry,setRetry]=useState(0);
   const [open,setOpen]=useState<{scope:Scope|null}|null>(null);
   useEffect(()=>{
-    if(open)return;
+    if(open||offline)return;
     const c=new AbortController();
     fetch(endpoint,{cache:"no-store",signal:c.signal}).then(async res=>{
       if(!res.ok)throw Error();
@@ -402,10 +404,10 @@ export default function BudgetPanel(){
       if(!c.signal.aborted){setData(body);setError(false)}
     }).catch(()=>{if(!c.signal.aborted){setError(true);setData(null)}});
     return ()=>c.abort();
-  },[retry,open]);
+  },[retry,open,offline]);
   return <section className={styles.panel} aria-label="Финансовый план">
     <h2>План на месяц</h2>
-    {data?<>
+    {offline&&!open?<p>Для финансового плана нужен интернет.</p>:data?<>
     {(data.personal||data.couple)&&<Payments key={data.viewer+String(!!data.personal)+String(!!data.couple)}
       data={data} update={setData} refresh={()=>setRetry(r=>r+1)} open={scope=>setOpen({scope})}/>}
     {(!data.personal||(!data.couple&&data.association))&&<button className={styles.primary} onClick={()=>setOpen({scope:null})}>Настроить бюджет</button>}

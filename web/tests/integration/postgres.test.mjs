@@ -210,7 +210,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
         assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
           ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql", "2026122002_vehicle_file_authorship.sql", "2026122003_account_erasure.sql", "2026122004_safety.sql",
-           "2026122601_finance_schedules.sql"]);
+           "2026122601_finance_schedules.sql", "2026122901_offline_receipts.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -365,6 +365,20 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     ]);
     assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
     const partnerIndex = joined[0] ? 1 : 2;
+    const receipts=await runtimePool.connect();
+    try {
+      await receipts.query("BEGIN");
+      await setContext(receipts,fixtureUsers[0],firstCoupleId,{owner:true});
+      const {rows:[membership]}=await receipts.query("SELECT membership_id FROM couple_members WHERE user_id=$1",[fixtureUsers[0]]);
+      const key=randomUUID();
+      const insert="INSERT INTO offline_receipts(user_id,operation_id,membership_id,request_hash,result_id) VALUES($1,$2,$3,'test',$4)";
+      await receipts.query(insert,[fixtureUsers[0],key,membership.membership_id,randomUUID()]);
+      const visible=()=>receipts.query("SELECT operation_id FROM offline_receipts WHERE operation_id=$1",[key]);
+      assert.equal((await visible()).rowCount,1);
+      await setContext(receipts,fixtureUsers[partnerIndex],firstCoupleId);
+      assert.equal((await visible()).rowCount,0,"The partner cannot read another user's retry receipts.");
+      await assert.rejects(receipts.query(insert,[fixtureUsers[partnerIndex],randomUUID(),membership.membership_id,randomUUID()]),{code:"42501"});
+    } finally {await receipts.query("ROLLBACK");receipts.release();}
     const finance = await runtimePool.connect();
     try {
       await finance.query("BEGIN");

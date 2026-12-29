@@ -4,6 +4,7 @@ import {notifyCalendarDataUpdated} from "@/lib/calendar-refresh.mjs";
 import {ChatPhoto} from "./chat-photo";
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
 import AppDialog from "@/components/app-dialog";
+import {useOfflineClient,useOfflineState} from "./offline-provider";
 import {chatApi,MessagingFailure} from "@/lib/messaging/transport";
 import {labels,reference} from "@/lib/messaging/cards.mjs";
 
@@ -80,6 +81,8 @@ export function ShareProvider({account,children}:{account:string;children:ReactN
 }
 
 function Picker({account,options,close}:{account:string;options:Options;close:()=>void}){
+ const offline=useOfflineClient();
+ const state=useOfflineState();
  const [chat,setChat]=useState(options.chat);
  const [ref,choose]=useState(options.ref);
  const [category,filter]=useState("");
@@ -91,7 +94,8 @@ function Picker({account,options,close}:{account:string;options:Options;close:()
  const [busy,block]=useState(false);
  const [sent,finish]=useState(false);
  const [clientMessageId]=useState(()=>crypto.randomUUID());
- const submitted=useRef<object|null>(null);
+ const submitted=useRef<{clientMessageId:string;card:CardRef;text:string;replyId?:string}|null>(null);
+ const outgoing=state?.chat?.pending.find(item=>item.clientMessageId===clientMessageId);
  useEffect(()=>{
    const req=new AbortController();
    const timer=setTimeout(async()=>{
@@ -111,12 +115,14 @@ function Picker({account,options,close}:{account:string;options:Options;close:()
    block(true);warn("");
    submitted.current??={clientMessageId,card:data[0].ref,text:comment.trim(),replyId:options.replyId};
    try{
-     await chatApi(account,"conversations/"+chat+"/messages",submitted.current);
+     const sender=await offline?.chatFor(account);
+     if(sender)await sender.enqueue({...submitted.current,conversation:chat});
+     else await chatApi(account,"conversations/"+chat+"/messages",submitted.current);
      options.sent?.();finish(true);
    }catch(e){warn(e instanceof MessagingFailure&&[404,409].includes(e.status)?"Объект или чат больше недоступен":"Не удалось подтвердить отправку. Повторите попытку.");}
    finally{block(false);}
  }
- return <div className="smart-dialog"><AppDialog title={sent?"Карточка отправлена":ref?"Поделиться в чате":"Из TWO"} onClose={close} closeDisabled={busy}>
+ return <div className="smart-dialog"><AppDialog title={sent?(outgoing?.error?"Не удалось отправить карточку":outgoing?"Карточка в очереди":"Карточка отправлена"):ref?"Поделиться в чате":"Из TWO"} onClose={close} closeDisabled={busy}>
  <div className="grid min-w-0 gap-3">
  {sent?<>{!options.chat&&<a className="smart-primary" href={"/space?tab=chats&conversation="+chat}>Открыть переписку</a>}<button onClick={close}>Готово</button></>:<>
  {!ref&&<>

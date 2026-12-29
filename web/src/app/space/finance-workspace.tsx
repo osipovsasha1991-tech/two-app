@@ -2,6 +2,7 @@
 import {useConfirmation} from "@/components/confirmation";
 import BudgetPanel from "./budget";
 import FinancePlans from './finance-plans';
+import {useOfflineFetch} from "./offline-provider";
 import {ShareButton} from "./smart-cards";
 import { useUpdateBlocker } from "../pwa-activity";
 
@@ -22,13 +23,14 @@ const localDate=()=>{const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"UTC"
 
 export default function FinanceWorkspace({currentUserId}:{currentUserId?:string}) {
   const ask = useConfirmation();
+  const fetch=useOfflineFetch();
   const [data,setData]=useState<FinanceData>({});const [trips,setTrips]=useState<TripOption[]>([]);const [period,setPeriod]=useState(()=>typeof window!=="undefined"&&new URLSearchParams(location.search).has("expense")?"all":"month");const [search,setSearch]=useState("");const [categoryFilter,setCategoryFilter]=useState("");const [message,setMessage]=useState("");const [busy,setBusy]=useState(false);const [editingId,setEditingId]=useState("");
   const [expense,setExpense]=useState({title:"",amount:"",currency:"RUB",category:"Дом",paidOn:localDate(),paidBy:currentUserId??"",splitMethod:"equal" as Expense["splitMethod"],tripId:"",comment:""});
   const [distribution,setDistribution]=useState<Record<string,string>>({});
   useUpdateBlocker(busy || !!editingId);
   const [settlement,setSettlement]=useState({fromUserId:currentUserId??"",toUserId:"",amount:"",currency:"RUB",settledOn:localDate(),note:""});
   const [budget,setBudget]=useState({name:"",amount:"",currency:"RUB",category:"",tripId:"",startsOn:localDate(),endsOn:localDate()});
-  const load=useCallback(async()=>{try{const [financeResponse,tripResponse]=await Promise.all([fetch(`/api/couples/finance?period=${period}`,{cache:"no-store"}),fetch("/api/couples/trips",{cache:"no-store"})]);const [financeBody,tripBody]=await Promise.all([financeResponse.json(),tripResponse.json()]);if(!financeResponse.ok)throw new Error(financeBody.error||"Не удалось загрузить финансы.");setData(financeBody);setTrips((tripBody.trips??[]).map((trip:TripOption)=>({id:trip.id,title:trip.title})));}catch(error){setMessage(error instanceof Error?error.message:"Не удалось загрузить финансы.");}},[period]);
+  const load=useCallback(async()=>{try{const [financeResponse,tripResponse]=await Promise.all([fetch(`/api/couples/finance?period=${period}`,{cache:"no-store"}),fetch("/api/couples/trips",{cache:"no-store"})]);const [financeBody,tripBody]=await Promise.all([financeResponse.json(),tripResponse.json()]);if(!financeResponse.ok)throw new Error(financeBody.error||"Не удалось загрузить финансы.");setData(financeBody);setTrips((tripBody.trips??[]).map((trip:TripOption)=>({id:trip.id,title:trip.title})));}catch(error){setMessage(error instanceof Error?error.message:"Не удалось загрузить финансы.");}},[period,fetch]);
   useEffect(()=>{void Promise.resolve().then(load);},[load]);
   const members=data.members??[];const expenses=useMemo(()=>data.expenses??[],[data.expenses]);const filtered=useMemo(()=>expenses.filter((item)=>(!categoryFilter||item.category===categoryFilter)&&`${item.title} ${item.category} ${item.comment}`.toLocaleLowerCase("ru-RU").includes(search.toLocaleLowerCase("ru-RU"))),[expenses,categoryFilter,search]);
   async function send(method:string,body:unknown,url="/api/couples/finance") {const response=await fetch(url,{method,headers:{"Content-Type":"application/json"},...(method==="DELETE"?{}:{body:JSON.stringify(body)})});const result=await response.json();if(!response.ok)throw new Error(result.error||"Не удалось сохранить данные.");return result;}

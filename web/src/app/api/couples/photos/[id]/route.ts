@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, inOfflineTransaction } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
-import { objectStorage } from "@/lib/object-storage";
+import { objectStorage, getPrivatePhoto } from "@/lib/object-storage";
 import { consumeRateLimit, jsonTooManyRequests } from "@/lib/security";
 import { isUuid } from "@/lib/image-upload";
 
@@ -26,6 +26,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
        WHERE p.id = $1 AND cm.user_id = $2`, [id, user.id]);
     if (!result.rows[0]) return NextResponse.json({ error: "Фотография не найдена." }, { status: 404, headers: { "Cache-Control": "no-store" } });
     const key = variant === "thumbnail" && result.rows[0].thumbnail_key ? result.rows[0].thumbnail_key : result.rows[0].object_key;
+    // The authenticated offline reader needs bytes, never a signed URL.
+    if (inOfflineTransaction()) {
+      const file=await getPrivatePhoto(key);
+      if(!file) return NextResponse.json({error:"Фото недоступно."},{status:404,headers:{"Cache-Control":"no-store"}});
+      return new Response(new Uint8Array(file.body),{headers:{
+        "Content-Type":file.contentType,"X-Content-Type-Options":"nosniff","Cache-Control":"private, no-store",Vary:"Cookie"
+      }});
+    }
     const url = await objectStorage.createPrivateImageUrl(key, 60, download);
     if (!url) return NextResponse.json({ error: "Хранилище фотографий не настроено." }, { status: 503, headers: { "Cache-Control": "no-store" } });
     return NextResponse.redirect(url, { status: 302, headers: { "Cache-Control": "no-store, private", "Referrer-Policy": "no-referrer" } });

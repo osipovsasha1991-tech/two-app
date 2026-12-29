@@ -1,9 +1,10 @@
 "use client";
+import {useOfflineFetch} from "./offline-provider";
 import {ShareButton} from "./smart-cards";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import AppDialog from "@/components/app-dialog";
-import Image from "next/image";
+import Image from "./offline-cover";
 import { summarizeHabitProgress } from "@/lib/collection-core.mjs";
 import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
 import { useUpdateBlocker } from "../pwa-activity";
@@ -155,6 +156,7 @@ const labels: Record<EntryKind, string> = {
 };
 
 export default function CoupleEntries({ kind, title, onAddPhoto, compact = false, fixedCategory, focusEntryId, onFocused, currentUserId, members = [] }: { kind: EntryKind; title: string; onAddPhoto?: () => void; compact?: boolean; fixedCategory?: CollectionCategory; focusEntryId?: string | null; onFocused?: () => void; currentUserId?: string; members?: Array<{ user_id: string; display_name: string | null }> }) {
+  const fetch=useOfflineFetch();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [shoppingLists, setShoppingLists] = useState<ShoppingList[]>([]);
   const [taskLists, setTaskLists] = useState<TaskList[]>([]);
@@ -204,7 +206,7 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
     const lists = result.lists as ShoppingList[];
     setShoppingLists(lists);
     setSelectedShoppingListId((current) => current && lists.some((list) => list.id === current) ? current : lists[0]?.id ?? "");
-  }, []);
+  }, [fetch]);
 
   const loadTaskLists = useCallback(async () => {
     const response = await fetch("/api/couples/task-lists", { cache: "no-store" });
@@ -213,7 +215,7 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
     const lists = result.lists as TaskList[];
     setTaskLists(lists);
     setSelectedTaskListId((current) => current && lists.some((list) => list.id === current) ? current : lists[0]?.id ?? "");
-  }, []);
+  }, [fetch]);
 
   const load = useCallback(async () => {
     const activeCategory = fixedCategory ?? (filter !== "all" ? filter : null);
@@ -225,7 +227,7 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
     setHabitCompletions(Array.isArray(result.habitCompletions) ? result.habitCompletions : []);
     if (kind === "collection" && (fixedCategory === "shopping" || fixedCategory === "recipe")) await loadShoppingLists();
     if (kind === "collection" && fixedCategory === "task") await loadTaskLists();
-  }, [filter, fixedCategory, kind, loadShoppingLists, loadTaskLists]);
+  }, [fetch, filter, fixedCategory, kind, loadShoppingLists, loadTaskLists]);
 
   useEffect(() => {
     let active = true;
@@ -394,7 +396,8 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось обновить запись.");
-      if (action === "transfer-ingredients") setMessage(`В список «${result.listName}» добавлено ингредиентов: ${result.count}.`);
+      if (action === "transfer-ingredients") setMessage(result.queued ? "Перенос ингредиентов в покупки сохранён. Обновим список при подключении." :
+        `В список «${result.listName}» добавлено ингредиентов: ${result.count}.`);
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось обновить запись.");

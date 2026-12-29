@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import {resetOfflineSelection} from "@/lib/offline-selection";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { planCoupleDeparture, rollbackAndReleaseClient } from "@/lib/api-safety-core.mjs";
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
       await enqueueObjectDeletions(client, photoKeys.rows.flatMap((row) => [row.object_key, row.thumbnail_key].filter((key): key is string => typeof key === "string")));
       await client.query("DELETE FROM couples WHERE id = $1", [coupleId]);
       await client.query("COMMIT");
+      await resetOfflineSelection();
       await processObjectDeletionQueue(10).catch(() => undefined);
       return NextResponse.json({ success: true, spaceDeleted: true, message: "Пространство и его записи удалены." }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -106,6 +108,7 @@ export async function POST(request: Request) {
     const removed = await client.query("DELETE FROM couple_members WHERE couple_id = $1 AND user_id = $2", [coupleId, user.id]);
     if (removed.rowCount !== 1) throw new Error("Member changed");
     await client.query("COMMIT");
+    await resetOfflineSelection();
     return NextResponse.json({ success: true, spaceDeleted: false, ownershipTransferred: Boolean(departure.newOwnerId), message: "Вы вышли из пространства. Оно и общие записи остались второму участнику." }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     if (client) {

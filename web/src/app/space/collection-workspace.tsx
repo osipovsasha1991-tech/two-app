@@ -1,4 +1,5 @@
 "use client";
+import {useOfflineFetch} from "./offline-provider";
 
 import { russianEntryNoun } from "@/lib/home-summary-core.mjs";
 
@@ -72,6 +73,7 @@ export default function CollectionWorkspace({
   const matches = modules.filter(item => (item.title + " " + item.description).toLocaleLowerCase("ru").includes(term));
   const recentKey = "two.collection.recent:" + currentUserId;
   const [recent, setRecent] = useState<string[]>(() => currentUserId ? readRecent(recentKey) : []);
+  const fetch=useOfflineFetch();
   const [activeModule, setActiveModule] = useState<string | null>(null);
   const [summary, setSummary] = useState<SummaryEntry[]>([]);
   const [loadingSummary, setLoadingSummary] = useState(true);
@@ -144,7 +146,7 @@ export default function CollectionWorkspace({
     }
     void loadSummary();
     return () => { active = false; };
-  }, [summaryVersion]);
+  }, [summaryVersion, fetch]);
 
   const focusedEntry = focusEntryId ? summary.find((item) => item.id === focusEntryId) : undefined;
   const focusedModule = focusedEntry

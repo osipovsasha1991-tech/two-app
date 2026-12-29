@@ -1,10 +1,11 @@
 "use client";
+import {useOfflineFetch} from "./offline-provider";
 import {useConfirmation} from "@/components/confirmation";
 import {ShareButton} from "./smart-cards";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useUpdateBlocker } from "../pwa-activity";
-import Image from "next/image";
+import Image from "./offline-cover";
 import ui from "./trip-detail.module.css";
 import Link from "next/link";
 import CouplePhotos from "@/app/space/couple-photos";
@@ -97,6 +98,8 @@ function TicketPreview({id}:{id:string}) {
 
 export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserId, members, onBackToCollection }: { focusEntryId?: string | null; focusTripId?: string | null; currentUserId?: string; members: Array<{ user_id: string; display_name: string | null }>; onBackToCollection?: () => void }) {
   const ask = useConfirmation();
+  const fetch=useOfflineFetch();
+
   const [data, setData] = useState<Payload>({});
   const [places,setPlaces]=useState<Place[]>([]);
   const [loading, setLoading] = useState(true);
@@ -124,7 +127,7 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     try { const [response,placeResponse] = await Promise.all([fetch("/api/couples/trips", { cache: "no-store" }),fetch("/api/couples/entries?kind=collection&category=place",{cache:"no-store"})]); const [body,placeBody]=await Promise.all([response.json() as Promise<Payload>,placeResponse.json()]); if (!response.ok) throw new Error(body.error || "Не удалось загрузить путешествия."); setData(body); setPlaces(Array.isArray(placeBody.entries)?placeBody.entries:[]); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось загрузить путешествия."); }
     finally { setLoading(false); }
-  }, []);
+  }, [fetch]);
   useEffect(() => { void Promise.resolve().then(() => load()); }, [load]);
   const trips = useMemo(() => data.trips ?? [], [data.trips]);
   const selected = trips.find((trip) => trip.id === selectedId)
@@ -196,7 +199,7 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     let active = true;
     if (selected && activeTab === "Бюджет") void fetch(`/api/couples/finance?tripId=${encodeURIComponent(selected.id)}&period=all`, { cache: "no-store" }).then((response) => response.json()).then((body) => { if (active) setFinance(body); }).catch(() => { if (active) setFinance({ error: "Не удалось загрузить бюджет." }); });
     return () => { active = false; };
-  }, [selected, activeTab]);
+  }, [selected, activeTab, fetch]);
   const filteredTrips = useMemo(() => trips.filter((trip) => {
     const status = effectiveTripStatus(trip, localDate());
     if (statusFilter === "all") return true;
@@ -293,13 +296,13 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     finally { setBusy(false); }
   }
   async function createBudgetExpense(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!selected) return; const form = new FormData(event.currentTarget); setBusy(true);
-    try { await send("/api/couples/finance", "POST", { kind: "expense", title: form.get("title"), amount: form.get("amount"), currency: form.get("currency"), category: form.get("category"), paidBy: currentUserId, paidOn: localDate(), splitMethod: "equal", tripId: selected.id }); const response = await fetch(`/api/couples/finance?tripId=${selected.id}&period=all`, { cache: "no-store" }); setFinance(await response.json()); event.currentTarget.reset(); }
+    event.preventDefault(); if (!selected) return; const element=event.currentTarget; const form = new FormData(element); setBusy(true);
+    try { await send("/api/couples/finance", "POST", { kind: "expense", title: form.get("title"), amount: form.get("amount"), currency: form.get("currency"), category: form.get("category"), paidBy: currentUserId, paidOn: localDate(), splitMethod: "equal", tripId: selected.id }); const response = await fetch(`/api/couples/finance?tripId=${selected.id}&period=all`, { cache: "no-store" }); setFinance(await response.json()); element.reset(); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось записать расход."); } finally { setBusy(false); }
   }
   async function createTripBudget(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!selected) return; const form=new FormData(event.currentTarget); setBusy(true);
-    try { await send("/api/couples/finance","POST",{kind:"budget",name:form.get("budgetName"),amount:form.get("budgetAmount"),currency:form.get("budgetCurrency"),category:form.get("budgetCategory")||null,tripId:selected.id,startsOn:selected.startsOn,endsOn:selected.endsOn}); const response=await fetch(`/api/couples/finance?tripId=${selected.id}&period=all`,{cache:"no-store"});setFinance(await response.json());event.currentTarget.reset(); }
+    event.preventDefault(); if (!selected) return; const element=event.currentTarget; const form=new FormData(element); setBusy(true);
+    try { await send("/api/couples/finance","POST",{kind:"budget",name:form.get("budgetName"),amount:form.get("budgetAmount"),currency:form.get("budgetCurrency"),category:form.get("budgetCategory")||null,tripId:selected.id,startsOn:selected.startsOn,endsOn:selected.endsOn}); const response=await fetch(`/api/couples/finance?tripId=${selected.id}&period=all`,{cache:"no-store"});setFinance(await response.json());element.reset(); }
     catch(error){setMessage(error instanceof Error?error.message:"Не удалось сохранить бюджет поездки.");}finally{setBusy(false);}
   }
   async function archiveTrip() {

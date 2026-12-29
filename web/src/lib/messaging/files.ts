@@ -18,14 +18,28 @@ export async function beginUpload(client:PoolClient,user:string,id:string,dek:Bu
   let info;
   try {info=describe(name,mime,size);}catch{throw new ChatError(400,"invalid_file");}
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,341))",[user]);
+  // Offline clients reserve one position at a time. If the POST response
+  // is lost, return that still-empty reservation without spending quota twice.
+  const position=body.offlinePosition;
+  if(position!==undefined){
+    if(typeof position!=="number"||!Number.isInteger(position)||position<0||position>=10)
+      throw new ChatError(400,"invalid_request");
+    const prior=(await client.query(`SELECT * FROM messaging.files
+      WHERE sender_id=$1 AND client_id=$2 AND conversation_id=$3 AND position=$4
+        AND state='pending' AND expires>now() FOR UPDATE`,[user,clientMessageId,id,position])).rows[0];
+    if(prior){
+      if(prior.bytes!==size||JSON.stringify(metadata(prior,dek))!==JSON.stringify(info))throw new ChatError(409,"idempotency_conflict");
+      return {id:prior.id};
+    }
+  }
   const {rows:[q]}=await client.query(`SELECT coalesce(sum(bytes),0) total,
     count(*) FILTER(WHERE client_id=$2) amount, coalesce(sum(bytes) FILTER(WHERE client_id=$2),0) batch
     FROM messaging.files WHERE sender_id=$1 AND state<>'discard'`,[user,clientMessageId]);
   if(Number(q.amount)>=10||Number(q.total)+Number(size)>512*1024*1024||Number(q.batch)+Number(size)>32*1024*1024)throw new ChatError(409,"quota");
   const file={id:randomUUID(),sender_id:user,conversation_id:id,client_id:clientMessageId};
   const sealed=codec(dek,file).seal(Buffer.from(JSON.stringify(info)),"metadata");
-  await client.query("INSERT INTO messaging.files(id,conversation_id,sender_id,client_id,bytes,metadata) VALUES($1,$2,$3,$4,$5,$6)",
-    [file.id,id,user,clientMessageId,size,sealed]);
+  await client.query("INSERT INTO messaging.files(id,conversation_id,sender_id,client_id,bytes,metadata,position) VALUES($1,$2,$3,$4,$5,$6,$7)",
+    [file.id,id,user,clientMessageId,size,sealed,position??null]);
   return {id:file.id};
 }
 

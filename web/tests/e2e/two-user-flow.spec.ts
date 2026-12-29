@@ -1169,9 +1169,9 @@ test("messaging: two independent clients, receipts, reconnect and personal archi
     await expect(input).toHaveValue("Текст черновика");
     await a.setOffline(true);
     await page.getByRole("button",{name:"Отправить"}).click();
-    await expect(page.getByText(/Ошибка отправки/)).toBeVisible();
+    await expect(page.locator("[data-chat-pending]")).toContainText("Ожидает отправки");
     await a.setOffline(false);
-    await page.getByText(/Ошибка отправки/).click();
+    await expect(page.locator("[data-chat-pending]")).toHaveCount(0,{timeout:15000});
     await expect(other.getByText("Текст черновика",{exact:true})).toBeVisible({timeout:10000});
     await other.getByRole("textbox",{name:"Сообщение"}).fill("Ответ ☀");
     await other.getByRole("button",{name:"Отправить"}).click();
@@ -1256,6 +1256,9 @@ test("booking documents: picker, private upload, retry and deletion", async ({ p
       address: "Тест", reference: "TWO", amount: "1000", currency: "RUB", url: "", status: "planned",
     }, 201);
     const path = "/api/couples/trips/bookings/" + asRecord(booking.data.item).id + "/attachments";
+    // Exercise the existing XHR fallback on browsers without Web Locks.
+    // The persistent queue and automatic retries are covered by media-offline.spec.ts.
+    await page.addInitScript(()=>Object.defineProperty(navigator,"locks",{value:undefined}));
     await page.goto(appOrigin + "/space?tab=collection");
     await page.getByRole("button", { name: "Путешествия" }).click();
     await page.getByRole("button", { name: /Тест билетов/ }).click();

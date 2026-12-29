@@ -7,7 +7,7 @@ import { birthdaySources } from "@/lib/birthday-sources";
 import { isSharedCategory } from "@/lib/calendar-reminder";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";

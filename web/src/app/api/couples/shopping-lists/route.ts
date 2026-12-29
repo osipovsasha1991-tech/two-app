@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
+import { parseChange } from "@/lib/shopping-sync";
+import { shoppingSnapshot, syncShopping } from "@/lib/shopping-server";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
@@ -60,11 +62,13 @@ async function allow(userId: string, operation: "read" | "write") {
   return consumeRateLimit(`shopping-lists:${operation}:user:${userId}`, userLimit, 3600);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const membership = await getMembership();
     if ("response" in membership) return membership.response;
     if (!(await allow(membership.user.id, "read"))) return jsonTooManyRequests();
+    if (request.headers.has("X-Two-Shopping"))
+      return await shoppingSnapshot(request, membership.user.id, membership.coupleId);
     const result = await db.query(
       `SELECT list.id, list.name, list.created_at AS "createdAt", list.updated_at AS "updatedAt",
               COUNT(entry.id)::integer AS "itemCount",
@@ -90,6 +94,33 @@ export async function POST(request: Request) {
     const membership = await getMembership();
     if ("response" in membership) return membership.response;
     if (!(await allow(membership.user.id, "write"))) return jsonTooManyRequests();
+    if (request.headers.has("X-Two-Shopping")) {
+      const body = await readBoundedJson(request, 32 * 1024);
+      let change;
+      try { change = parseChange(body ?? {}); }
+      catch { return NextResponse.json({error:"Проверьте изменения покупок."}, {status:400}); }
+      const transaction = await beginMembershipTransaction(membership.user.id);
+      if ("response" in transaction) return transaction.response;
+      const {client, coupleId} = transaction;
+      let destroy = false;
+      try {
+        const scope = membership.user.id + ":" + coupleId;
+        if (scope !== request.headers.get("X-Two-Shopping")) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({error:"Пространство изменилось."}, {status:403});
+        }
+        const result = await syncShopping(client, membership.user.id, coupleId, change);
+        await client.query("COMMIT");
+        return NextResponse.json({...result, scope}, {
+          status:result.error ? 409 : 200, headers:{"Cache-Control":"private, no-store"}
+        });
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { destroy = true; }
+        if ((error as {code?:string})?.code === "23505")
+          return NextResponse.json({error:"Запись уже существует."}, {status:409});
+        throw error;
+      } finally { client.release(destroy); }
+    }
     const input = await readInput(request);
     const name = typeof input?.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 100) return NextResponse.json({ error: "Название списка должно содержать от 1 до 100 символов." }, { status: 400 });

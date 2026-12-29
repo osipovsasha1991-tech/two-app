@@ -250,7 +250,8 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     const [restoredAlbum] = await Promise.all([
       page.waitForResponse((response) => {
         const url = new URL(response.url());
-        return url.pathname === "/api/couples/photos" && url.searchParams.get("albumId") === sharedAlbumId;
+        const route = url.pathname === "/api/offline" ? new URL(url.searchParams.get("path") ?? "",url) : url;
+        return route.pathname === "/api/couples/photos" && route.searchParams.get("albumId") === sharedAlbumId;
       }),
       page.reload(),
     ]);
@@ -271,27 +272,39 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     const privateDenied = await partner.request.get(`${appOrigin}/api/couples/photos/${privateId}`);
     expect(privateDenied.status()).toBe(404);
 
-    const failingThumbnail = (url: URL) => url.pathname === `/api/couples/photos/${sharedIds[0]}` && url.searchParams.get("variant") === "thumbnail";
-    expectedPhotoFailurePath = `/api/couples/photos/${sharedIds[0]}`;
-    await page.route(failingThumbnail, async (route) => {
-      intentionallyAbortedStorageRequests.add(route.request());
-      await route.abort();
-    });
-    await page.goto(`${appOrigin}/space`);
-    await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
-    const failingPhotoCard = page.locator("article").filter({ hasText: "two-photo-jpeg.jpg" }).first();
-    await expect(failingPhotoCard).toBeVisible();
-    await failingPhotoCard.scrollIntoViewIfNeeded();
-    await expect.poll(() => intentionalPhotoFailureCount).toBe(1);
-    const retry = page.getByRole("button", { name: "Повторить загрузку: two-photo-jpeg.jpg" });
-    await expect(retry).toBeVisible();
-    await retry.scrollIntoViewIfNeeded();
-    await page.unroute(failingThumbnail);
-    await retry.click();
-    const retriedImage = page.locator('img[alt="two-photo-jpeg.jpg"]');
-    await expect(retriedImage).toBeVisible();
-    await retriedImage.scrollIntoViewIfNeeded();
-    expect(await retriedImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
+    // Use an authenticated browser profile with no cached image, otherwise
+    // reopening a thumbnail can correctly avoid the network entirely.
+    const empty = await browser.newContext({baseURL:appOrigin,ignoreHTTPSErrors:true,serviceWorkers:"block",storageState:await owner.storageState()});
+    try {
+      const fresh=await empty.newPage();
+      fresh.on("requestfailed",request=>{
+        if(intentionallyAbortedStorageRequests.has(request)) intentionalPhotoFailureCount++;
+      });
+      const failingThumbnail = (url:URL) => {
+        const route = url.pathname === "/api/offline" ? new URL(url.searchParams.get("path") ?? "",url) : url;
+        return route.pathname === `/api/couples/photos/${sharedIds[0]}` && route.searchParams.get("variant") === "thumbnail";
+      };
+      expectedPhotoFailurePath = `/api/couples/photos/${sharedIds[0]}`;
+      await fresh.route(failingThumbnail, async (route) => {
+        intentionallyAbortedStorageRequests.add(route.request());
+        await route.abort();
+      });
+      await fresh.goto(`${appOrigin}/space`);
+      await fresh.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
+      const failingPhotoCard = fresh.locator("article").filter({ hasText: "two-photo-jpeg.jpg" }).first();
+      await expect(failingPhotoCard).toBeVisible();
+      await failingPhotoCard.scrollIntoViewIfNeeded();
+      await expect.poll(() => intentionalPhotoFailureCount).toBe(1);
+      const retry = fresh.getByRole("button", { name: "Повторить загрузку: two-photo-jpeg.jpg" });
+      await expect(retry).toBeVisible();
+      await retry.scrollIntoViewIfNeeded();
+      await fresh.unroute(failingThumbnail);
+      await retry.click();
+      const retriedImage = fresh.locator('img[alt="two-photo-jpeg.jpg"]');
+      await expect(retriedImage).toBeVisible();
+      await retriedImage.scrollIntoViewIfNeeded();
+      expect(await retriedImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
+    } finally {await empty.close();}
 
     expect(storageFailures).toEqual([]);
     expect(intentionalPhotoFailureCount).toBe(1);

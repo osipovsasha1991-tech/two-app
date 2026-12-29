@@ -220,18 +220,27 @@ export async function putPrivateTripAttachment(key: string, body: Buffer, conten
   }
 }
 
-export async function getPrivateTripAttachment(key: string): Promise<{ body: Buffer; contentType: string; size: number } | null> {
+export function getPrivateTripAttachment(key:string) {
+  return readPrivateObject(key,MAX_TRIP_ATTACHMENT_BYTES);
+}
+
+export async function getPrivatePhoto(key:string) {
+  const stored=await readPrivateObject(key,MAX_IMAGE_BYTES);
+  return stored && ALLOWED_IMAGE_TYPES.has(stored.contentType) ? stored : null;
+}
+
+async function readPrivateObject(key:string,limit:number): Promise<{ body: Buffer; contentType: string; size: number } | null> {
   const config = getObjectStorageConfig();
   const s3 = getClient();
   if (!config || !s3 || !assertAllowedStagingObjectKey(key)) return null;
   const head = await imageStage("read_trip_attachment_head", () => s3.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key })));
   const size = Number(head.ContentLength ?? 0);
   const contentType = head.ContentType ?? "";
-  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_TRIP_ATTACHMENT_BYTES
+  if (!Number.isSafeInteger(size) || size < 1 || size > limit
       || (!(key.startsWith("vehicles/") && contentType === "application/octet-stream") && !["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"].includes(contentType))) return null;
   const object = await imageStage("read_trip_attachment", () => s3.send(new GetObjectCommand({ Bucket: config.bucket, Key: key })));
   if (!object.Body) return null;
-  const body = await imageStage("read_trip_attachment", () => readCappedBody(object.Body as AsyncIterable<Uint8Array>, MAX_TRIP_ATTACHMENT_BYTES));
+  const body = await imageStage("read_trip_attachment", () => readCappedBody(object.Body as AsyncIterable<Uint8Array>, size));
   if (!body || body.length !== size) return null;
   return { body, contentType, size };
 }

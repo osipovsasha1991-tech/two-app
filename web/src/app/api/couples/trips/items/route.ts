@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
@@ -29,7 +29,7 @@ async function getContext() {
 }
 
 function safeUrl(value: unknown): string | null | undefined {
-  if (value === null || value === "") return null;
+  if (value == null || value === "") return null;
   if (typeof value !== "string" || value.length > 2048) return undefined;
   try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.toString() : undefined; } catch { return undefined; }
 }
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
         const calendarEventId = String(event.rows[0].id);
         diagnosticStage = "insert_itinerary_item";
         const result = await client.query(`INSERT INTO trip_itinerary_items (couple_id,trip_id,place_entry_id,trip_date,title,starts_at,location,description,url,sort_order,calendar_event_id,created_by)
-          VALUES ($1,$2,$3,$4::date,$5,$6::time,NULLIF($7,''),$8,$9,COALESCE((SELECT max(sort_order)+1 FROM trip_itinerary_items WHERE couple_id=$1 AND trip_id=$2),0),$10,$11)
+          VALUES ($1,$2,$3,$4::date,$5,$6::time,$7,$8,$9,COALESCE((SELECT max(sort_order)+1 FROM trip_itinerary_items WHERE couple_id=$1 AND trip_id=$2),0),$10,$11)
           RETURNING id,trip_date::text AS "tripDate",title,starts_at AS "startsAt",location,description,url,sort_order AS "sortOrder",calendar_event_id AS "calendarEventId",place_entry_id AS "placeEntryId"`,
         [auth.coupleId,tripId,placeId,date,title,time,location,description,url,calendarEventId,auth.user.id]);
         diagnosticStage = "commit_trip_item";
@@ -299,7 +299,7 @@ export async function PATCH(request: Request) {
         const url=Object.hasOwn(input,"url")?safeUrl(input.url):saved.url;
         const placeId=Object.hasOwn(input,"placeEntryId")?(input.placeEntryId==null||input.placeEntryId===""?null:input.placeEntryId):saved.placeEntryId;
         const completed=typeof input.completed==="boolean"?input.completed:saved.completed;
-        if(!title||title.length>180||typeof date!=="string"||!isValidDateOnly(date)||date<trip.starts_on||date>trip.ends_on||time!==null&&(typeof time!=="string"||!timePattern.test(time))||location.length>240||description.length>3000||url===undefined||placeId!==null&&!isUuid(placeId)){
+        if(!title||title.length>180||typeof date!=="string"||!isValidDateOnly(date)||date<trip.starts_on||date>trip.ends_on||Object.hasOwn(input,"startsAt")&&time!==null&&(typeof time!=="string"||!timePattern.test(time))||location.length>240||description.length>3000||url===undefined||placeId!==null&&!isUuid(placeId)){
           await client.query("ROLLBACK");return NextResponse.json({error:"Проверьте название, дату и место пункта маршрута."},{status:400,headers:noStore});
         }
         if(placeId){const place=await client.query("SELECT 1 FROM couple_entries WHERE id=$1 AND couple_id=$2 AND kind='collection' AND collection_category='place'",[placeId,auth.coupleId]);if(!place.rowCount){await client.query("ROLLBACK");return NextResponse.json({error:"Выбранное место не найдено в пространстве пары."},{status:404,headers:noStore});}}

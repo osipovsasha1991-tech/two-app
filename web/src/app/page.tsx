@@ -1,6 +1,8 @@
 
 import Link from "next/link";
 import Image from "next/image";
+import { ResumeShopping } from "./space/shopping-provider";
+import { ResumeSpace } from "./space/offline-provider";
 
 const features = [
   {
@@ -36,6 +38,7 @@ const features = [
 export default function LandingPage() {
   return (
     <main className="landing">
+      <ResumeShopping/><ResumeSpace/>
       <header className="landing-header">
         <Link href="/" className="landing-logo">
           TWO<span>.</span>

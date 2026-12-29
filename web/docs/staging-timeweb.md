@@ -348,7 +348,7 @@ Before enabling cleanup scheduling, confirm `object_storage_deletions` exists on
 
 - iPhone/iPad: open the HTTPS staging site in Safari, use **Share → Add to Home Screen**, launch it standalone and in Safari, and sign in with a test account.
 - Android: open in Chrome, install from the browser prompt/menu, launch standalone and sign in.
-- On both: verify offline shows only the generic offline message; Cache Storage contains only public static assets, manifest/icon, and `offline.html`, with no `/api/` responses, private pages, or photos.
+- On both devices, check that Cache Storage contains only public assets, manifest/icon, `offline.html` and the public `/offline-shopping` shell, with no `/api/` responses, private pages or photos. A staging challenge may prevent anonymous preloading of the shell. Keep authentication in place and verify offline shopping on an isolated HTTPS build using the [device checklist](operations.md).
 - Publish a later staging revision and verify the update prompt appears, activation happens only after tapping **Update**, then sign out and confirm no prior user's data is displayed.
 
 ## SMTP isolation

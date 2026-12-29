@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import {uploadIdentity,uploadReceipt,recordUpload} from "@/lib/offline-server";
+import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
-import { db } from "@/lib/db";
+import { db } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { isUuid } from "@/lib/image-upload";
@@ -111,6 +112,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ boo
     }
     const name = sanitizeTripAttachmentName(file.name);
     const fileName = stored.contentType === contentType ? name : name.replace(/\.hei[cf]$/i,"").slice(0,236)+".jpg";
+    const scoped=request.headers.has("X-Two-Operation")||request.headers.has("X-Two-Scope");
+    const hash=createHash("sha256").update(JSON.stringify(["booking",bookingId,fileName,contentType,
+      request.headers.get("X-Two-Membership")])).update(bytes).digest("hex");
     const id = randomUUID();
     const uploadedKey = `trips/${auth.coupleId}/bookings/${bookingId}/${id}`;
     client = await db.connect();
@@ -123,6 +127,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ boo
     await enqueueObjectDeletions(client,[uploadedKey],600);
     await client.query("COMMIT");
     await client.query("BEGIN");
+    const actor=scoped?await uploadIdentity(client,request,auth.user.id):null;
+    if(scoped&&!actor) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({locked:true,error:"Изменился состав пары."},{status:403,headers:noStore});
+    }
+    if(actor) {
+      const receipt=await uploadReceipt(client,actor,hash);
+      if(receipt) {
+        await client.query("ROLLBACK");
+        return NextResponse.json(receipt,{status:receipt.error?409:200,headers:noStore});
+      }
+    }
     const booking = await client.query("SELECT trip_id FROM trip_bookings WHERE id=$1 AND couple_id=$2 FOR KEY SHARE", [bookingId, auth.coupleId]);
     if (!booking.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Бронирование не найдено." }, { status: 404, headers: noStore }); }
     // Lock just this server-generated reservation until metadata commits.
@@ -137,8 +153,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ boo
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
       RETURNING id,file_name AS "fileName",content_type AS "contentType",byte_size::text AS "byteSize",created_at AS "createdAt"`,
     [id,auth.coupleId,booking.rows[0].trip_id,bookingId,fileName,stored.contentType,stored.body.length,uploadedKey,auth.user.id]);
+    const version=actor?await recordUpload(client,actor,hash,"attachments",id):undefined;
     await client.query("COMMIT");
-    return NextResponse.json({ attachment: saved.rows[0] }, { status: 201, headers: noStore });
+    return NextResponse.json({ attachment: saved.rows[0], ...(actor?{id,version}:{}) }, { status: 201, headers: noStore });
   } catch {
     if (client) {
       try { await client.query("ROLLBACK"); } catch { destroy = true; }

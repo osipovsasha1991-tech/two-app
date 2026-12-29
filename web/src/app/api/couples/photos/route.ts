@@ -1,7 +1,8 @@
+import {digest,uploadIdentity,uploadReceipt,recordUpload,versions} from "@/lib/offline-server";
 import { randomUUID } from "node:crypto";
 import { unsafeText } from "@/lib/safety.mjs";
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, inOfflineTransaction } from "@/lib/offline-db";
 import { getCurrentUser } from "@/lib/session";
 import { objectStorage } from "@/lib/object-storage";
 import { isImageType, isUuid } from "@/lib/image-upload";
@@ -172,6 +173,8 @@ export async function POST(request: Request) {
     const phase = input.action === "complete" || input.action === "cancel" ? input.action : "upload";
     if (!await consumeRateLimit(`couple-photos:${phase}:user:${user.id}`, phase === "upload" ? 150 : 300, 3600))
       return jsonTooManyRequests();
+    const scoped=request.headers.has("X-Two-Operation")||request.headers.has("X-Two-Scope");
+    const hash=digest(JSON.stringify(["photo",input.id,request.headers.get("X-Two-Membership")]));
     if (input.action === "upload") {
       failureStage = "create_upload";
       if (!isImageType(input.contentType)) return NextResponse.json({ error: "Поддерживаются JPEG, PNG, WebP, HEIC и HEIF." }, { status: 400, headers: noStore });
@@ -196,7 +199,20 @@ export async function POST(request: Request) {
         failureStage = "verify_upload_context";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-        const membership = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))",[coupleId]);
+        const actor=scoped?await uploadIdentity(client,request,user.id):null;
+        if(scoped&&!actor) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({error:"Состав пары изменился.",locked:true},{status:403,headers:noStore});
+        }
+        if(actor) {
+          const receipt=await uploadReceipt(client,actor,hash);
+          if(receipt) {
+            await client.query("ROLLBACK");
+            return NextResponse.json({...receipt,alreadyCompleted:true},{status:receipt.error?409:200,headers:noStore});
+          }
+        }
+        const membership = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2", [user.id, coupleId]);
         if (!membership.rowCount) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         let albumVisibility: "shared" | "private" | null = null;
         let albumOwnerId: string | null = null;
@@ -249,8 +265,9 @@ export async function POST(request: Request) {
         } else {
           const completed = await client.query("SELECT 1 FROM couple_photos WHERE id=$1 AND couple_id=$2 AND created_by=$3", [id,coupleId,user.id]);
           if (completed.rowCount) {
+            const version=actor?(await versions(client,"photos",[id]))[id]:undefined;
             await client.query("COMMIT");
-            return NextResponse.json({ id, alreadyCompleted: true }, { headers: noStore });
+            return NextResponse.json({ id, alreadyCompleted: true,version }, { headers: noStore });
           }
         }
         if (!existingUpload.rowCount) {
@@ -306,6 +323,7 @@ export async function POST(request: Request) {
       let destroy = false;
       let promotionAttempted = false;
       let commitAttempted = false;
+      let version:string|undefined;
       let pendingKey = "";
       let thumbnailKey: string | null = null;
       try {
@@ -322,9 +340,15 @@ export async function POST(request: Request) {
         };
         failureStage = "read_pending_object";
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
-        const member = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1 FOR UPDATE", [user.id]);
-        if (member.rows[0]?.couple_id !== coupleId) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))",[coupleId]);
+        const actor=scoped?await uploadIdentity(client,request,user.id):null;
+        if(scoped&&!actor) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({error:"Состав пары изменился.",locked:true},{status:403,headers:noStore});
+        }
+        const member = await client.query("SELECT couple_id FROM couple_members WHERE user_id=$1", [user.id]);
+        if (member.rows[0]?.couple_id !== coupleId) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore }); }
         const upload = await client.query(`SELECT pending_key,declared_type,visibility,album_id,entry_id,calendar_event_id,occurrence_start,expires_at
           FROM couple_photo_uploads WHERE id=$1 AND user_id=$2 AND couple_id=$3 FOR UPDATE`, [input.id,user.id,coupleId]);
         if (!upload.rowCount) {
@@ -374,6 +398,7 @@ export async function POST(request: Request) {
         }
         failureStage = "delete_upload_row";
         await client.query("DELETE FROM couple_photo_uploads WHERE id=$1", [input.id]);
+        if(actor) version=await recordUpload(client,actor,hash,"photos",input.id);
         commitAttempted = true;
         failureStage = "commit_metadata";
         await client.query("COMMIT");
@@ -386,7 +411,7 @@ export async function POST(request: Request) {
         throw error;
       } finally { client.release(destroy); }
       await objectStorage.deleteStoredImage(pendingKey).catch(() => undefined);
-      return NextResponse.json({ success: true, id: input.id }, { status: 201, headers: noStore });
+      return NextResponse.json({ success: true, id: input.id, version }, { status: 201, headers: noStore });
     }
     return NextResponse.json({ error: "Неизвестное действие." }, { status: 400, headers: noStore });
   } catch (error) {
@@ -422,7 +447,8 @@ export async function PATCH(request: Request) {
           return NextResponse.json({ error: "Вы уже не состоите в этом пространстве." }, { status: 409, headers: noStore });
         }
         await client.query("SELECT id FROM couples WHERE id=$1 FOR UPDATE", [coupleId]);
-        const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2 FOR UPDATE", [user.id, coupleId]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))",[coupleId]);
+        const stillMember = await client.query("SELECT 1 FROM couple_members WHERE user_id=$1 AND couple_id=$2", [user.id, coupleId]);
         if (!stillMember.rowCount) {
           await client.query("ROLLBACK");
           return NextResponse.json({ error: "Сначала создайте общее пространство." }, { status: 403, headers: noStore });
@@ -577,7 +603,8 @@ export async function DELETE(request: Request) {
       await client.query("BEGIN");
       await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [user.id]);
       await client.query("SELECT id FROM couples WHERE id = $1 FOR UPDATE", [coupleId]);
-      const member = await client.query("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2 FOR UPDATE", [user.id, coupleId]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,340))",[coupleId]);
+      const member = await client.query("SELECT 1 FROM couple_members WHERE user_id = $1 AND couple_id = $2", [user.id, coupleId]);
       if (!member.rowCount) {
         await client.query("ROLLBACK");
         return NextResponse.json({ error: "Фотография не найдена." }, { status: 404, headers: noStore });
@@ -594,7 +621,7 @@ export async function DELETE(request: Request) {
       try { await client.query("ROLLBACK"); } catch { destroy = true; }
       throw error;
     } finally { client.release(destroy); }
-    await processObjectDeletionQueue(10).catch(() => undefined);
+    if (!inOfflineTransaction()) await processObjectDeletionQueue(10).catch(() => undefined);
     return NextResponse.json({ success: true }, { headers: noStore });
   } catch {
     console.error("Couple photo could not be deleted.");

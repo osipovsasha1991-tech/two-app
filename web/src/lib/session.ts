@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import {resetOfflineSelection} from "./offline-selection";
 import { db } from "@/lib/db";
 import { createToken, hashToken } from "@/lib/auth";
 
@@ -27,6 +28,7 @@ export async function createSession(userId: string, deadline?: number): Promise<
     [userId, tokenHash, expiresAt]
   );
 
+  await resetOfflineSelection();
   cookieStore.set(COOKIE_NAME, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -79,5 +81,6 @@ export async function deleteCurrentSession(): Promise<void> {
     if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
   } finally {
     cookieStore.delete(COOKIE_NAME);
+    await resetOfflineSelection();
   }
 }

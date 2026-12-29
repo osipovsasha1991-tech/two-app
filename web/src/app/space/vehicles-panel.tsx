@@ -1,4 +1,5 @@
 "use client";
+import {useOfflineState} from "./offline-provider";
 import { NotificationHint } from "./notification-device";
 
 import { useEffect, useRef, useState } from "react";
@@ -317,13 +318,14 @@ function VehicleList({ hasCouple, focusId, openAdd, onCount }: Props & {
 }
 
 export default function VehiclesPanel({ hasCouple, initialOpen = false, focusId }: Props) {
+  const offline=useOfflineState()?.disconnected===true;
   const [open, setOpen] = useState(initialOpen);
   const [openAdd, setOpenAdd] = useState(false);
   const [count, setCount] = useState<number | null>(null);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     // The expanded list supplies its own total after loading or editing.
-    if (open) return;
+    if (open || offline) return;
     let request: AbortController | undefined;
     async function refreshCount() {
       request?.abort();
@@ -345,10 +347,11 @@ export default function VehiclesPanel({ hasCouple, initialOpen = false, focusId 
       request?.abort();
       document.removeEventListener("visibilitychange", refreshCount);
     };
-  }, [open]);
+  }, [open, offline]);
   useEffect(() => {
     if (initialOpen) panel.current?.scrollIntoView({ block: "start" });
   }, [initialOpen]);
+  if (offline && !open) return <p className="p-3 text-sm text-[var(--muted)]">Для раздела «Автомобили» нужен интернет.</p>;
   return <section ref={panel} id="vehicles" className={styles.panel} aria-label="Автомобиль">
     <div className={styles.banner}>
       <h3><button type="button" aria-expanded={open} aria-label="Автомобили" aria-controls="vehicle-list"

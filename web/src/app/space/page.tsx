@@ -1,4 +1,7 @@
 "use client";
+import {ShoppingProvider} from "./shopping-provider";
+import {confirmShoppingExit,forgetShopping,selectedShopping} from "./shopping-storage";
+import {OfflineProvider,OfflineStatus} from "./offline-provider";
 import BudgetPanel from "./budget";
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
@@ -208,6 +211,8 @@ export default function Home() {
     : "—";
 
   async function handleSignOut() {
+    if (!await confirmShoppingExit()) return;
+    const shopping = selectedShopping();
     setSigningOut(true);
     setSignOutError(false);
 
@@ -238,6 +243,7 @@ export default function Home() {
         throw new Error("Не удалось выйти из аккаунта.");
       }
 
+      await forgetShopping(shopping);
       setUnread(0);
       void navigator.clearAppBadge?.().catch(()=>{});
       setChatAccount("");
@@ -316,6 +322,8 @@ export default function Home() {
   }
 
   async function handleLeaveCouple() {
+    if (!await confirmShoppingExit()) return;
+    const shopping = selectedShopping();
     const solo = members.length === 1;
     setLeavingCouple(true);
     setLeaveMessage("");
@@ -327,6 +335,7 @@ export default function Home() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось выйти из пространства.");
+      await forgetShopping(shopping);
       setConfirmLeave(false);
       setBlockTarget("");
       setCouple(null);
@@ -484,6 +493,10 @@ export default function Home() {
         }
       } catch {
         if (!active) return;
+        if (selectedShopping()) {
+          window.location.replace("/offline-shopping" + window.location.search);
+          return;
+        }
         router.replace("/auth");
       }
     }
@@ -688,6 +701,8 @@ export default function Home() {
   return (
     <main className="app-shell" data-home-design={homeDesign}>
 
+      <OfflineProvider key={profileId+":"+(couple?.id??"")} scope={profileId+":"+(couple?.id??"")}>
+      <ShoppingProvider scope={couple && profileId ? profileId+":"+couple.id : ""}>
       <NotificationDeviceProvider account={signingOut ? "" : profileId} onSettings={() => {
         activateTab("profile", false);
         setProfileSettings(true);
@@ -702,6 +717,7 @@ export default function Home() {
           {activeTab==="home" && <NotificationCenter />}
         </header>
         <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
+        <OfflineStatus/>
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
@@ -934,6 +950,8 @@ export default function Home() {
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
       </ShareProvider></ConfirmationProvider>
       </NotificationDeviceProvider>
+      </ShoppingProvider>
+      </OfflineProvider>
     </main>
   );
 }

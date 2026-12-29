@@ -113,8 +113,8 @@ function Preview({item}:{item:Upload}){
   if(file.type.startsWith("audio/"))return <audio controls src={url} onPlay={e=>document.querySelectorAll("audio").forEach(a=>{if(a!==e.currentTarget)a.pause();})}/>;
   return <span>{file.name}</span>;
 }
-type Props={share?:()=>void;route:string;account:string;change:(files:Upload[],cid:string)=>void};
-export function Attach({route,account,change,share}:Props){
+type Props={defer?:boolean;share?:()=>void;route:string;account:string;change:(files:Upload[],cid:string)=>void};
+export function Attach({defer,route,account,change,share}:Props){
   const [menu,showMenu]=useState(false);
   const list=useRef<Upload[]>([]);
   const cid=useRef("");
@@ -191,7 +191,7 @@ export function Attach({route,account,change,share}:Props){
     }
     warn("");
     if(!list.current.length)cid.current=crypto.randomUUID();
-    for(const file of files)list.current.push({file,url:URL.createObjectURL(file),key:crypto.randomUUID(),progress:0,state:"Выбрано"});
+    for(const file of files)list.current.push({file,url:URL.createObjectURL(file),key:crypto.randomUUID(),progress:0,state:defer?"На устройстве":"Выбрано"});
     refresh();void pump();
   }
   function remove(item:Upload){
@@ -256,7 +256,7 @@ export function Attach({route,account,change,share}:Props){
       </button>}
     {(error||!!items.length)&&<div className="chat-previews">
       {error&&<p role="alert">{error}</p>}
-      {items.map(item=><div key={item.key}><Preview item={item}/><span>{item.state} {item.progress}%</span>
+      {items.map(item=><div key={item.key}><Preview item={item}/><span>{item.state}{item.state==="На устройстве"?"":" "+item.progress+"%"}</span>
         {item.state==="Ошибка"&&<button type="button" onClick={()=>{item.id=undefined;item.state="Выбрано";void pump();}}>Повторить</button>}
         <button type="button" aria-label="Убрать файл" onClick={()=>remove(item)}>×</button></div>)}
     </div>}

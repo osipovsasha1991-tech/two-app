@@ -1,18 +1,19 @@
 "use client";
 
-import {useEffect, useRef, useState, type FormEvent} from "react";
+import {useRef, useState, type FormEvent} from "react";
 import AppDialog from "@/components/app-dialog";
 import {ShareButton} from "./smart-cards";
 import {formatCurrencyAmount} from "@/lib/finance-core.mjs";
 import styles from "./shopping.module.css";
 
+import {isItem, target, type Item, type Row, type Change} from "@/lib/shopping-sync";
+import {useShopping} from "./shopping-provider";
+import {useUpdateBlocker} from "../pwa-activity";
+
 type List = {id:string; name:string; itemCount:number; purchasedCount:number};
-type Item = {id:string; title:string; completedAt:string|null; updatedAt:string; details:Record<string,string|number|boolean>};
-type Editor = {kind:"list"|"item"; item?:Item; remove?:boolean; rename?:boolean};
-const listsUrl="/api/couples/shopping-lists";
-const entriesUrl="/api/couples/entries";
+type Editor = {kind:"list"|"item"; item?:Item; list?:List; remove?:boolean; rename?:boolean};
 const all="/space?tab=collection&module=shopping";
-const bought=(item:Item)=>Boolean(item.completedAt||item.details.purchased);
+const bought=(item:Item)=>Boolean(item.details.purchased);
 const quantity=(item?:Item)=>[item?.details.quantity,item?.details.unit].filter(Boolean).join(" ");
 const paths={
   bag:"M3 7h18l-2 14H5z M8 10V6a4 4 0 0 1 8 0v4",
@@ -31,59 +32,35 @@ function Progress({list,compact}:{list:List;compact?:boolean}){
   </>;
 }
 
-async function request(url:string,method="GET",body?:object,signal?:AbortSignal){
-  const res=await fetch(url,{method,signal,cache:"no-store",...(body?{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
-  const data=await res.json();
-  if(!res.ok)throw new Error(data.error||"Не удалось обновить покупки");
-  return data;
+function describe(row:Row|null) {
+  if (!row) return "Удалено";
+  if (!isItem(row)) return row.name;
+  const {price,currency,purchaseDate,store}=row.details;
+  return [row.name,quantity(row),price!=null && formatCurrencyAmount(String(price),String(currency)),
+    purchaseDate,store,bought(row)?"Куплено":"В списке"].filter(Boolean).join(" · ");
 }
 
 export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
+  const sync=useShopping();
   const id=home||typeof window==="undefined"?null:new URLSearchParams(location.search).get("shopping");
-  const [lists,setLists]=useState<List[]>();
-  const [items,setItems]=useState<Item[]>([]);
   const [editor,open]=useState<Editor>();
   const [busy,setBusy]=useState(false);
   const [message,warn]=useState("");
-  const [failure,fail]=useState("");
-  const [version,refresh]=useState(0);
+  useUpdateBlocker(busy);
   const lock=useRef(false);
+  const rows=sync?.rows;
+  const products=rows?.filter(isItem) ?? [];
+  const lists=rows?.filter(r=>!isItem(r)).map(r=>{
+    const group=products.filter(p=>p.listId===r.id);
+    return {...r,itemCount:group.length,purchasedCount:group.filter(bought).length};
+  }).sort((a,b)=>a.name.localeCompare(b.name,"ru"));
   const list=lists?.find(l=>l.id===id);
-  useEffect(()=>{
-    const controller=new AbortController();
-    const signal=controller.signal;
-    let loading=false;
-    async function read(){
-      if(loading||lock.current||document.hidden)return;
-      loading=true;
-      try{
-        const result:List[]=(await request(listsUrl,"GET",undefined,signal)).lists;
-        const selected=result.find(l=>l.id===id);
-        const entries:Item[]=[];
-        if(selected){
-          for(let offset=0;offset<=selected.itemCount;offset+=200){
-            const page=await request(entriesUrl+"?kind=collection&category=shopping&shoppingListId="+selected.id+"&offset="+offset,"GET",undefined,signal);
-            entries.push(...page.entries);
-            if(page.entries.length<200)break;
-          }
-        }
-        if(!signal.aborted&&!lock.current){
-          setItems([...new Map(entries.map(i=>[i.id,i])).values()]);
-          setLists(result);
-          fail("");
-        }
-      }catch{if(!signal.aborted)fail("Не удалось обновить покупки");}
-      finally{loading=false;}
-    }
-    void read();
-    const timer=setInterval(read,home?30000:15000);
-    window.addEventListener("focus",read);
-    document.addEventListener("visibilitychange",read);
-    return ()=>{controller.abort();clearInterval(timer);window.removeEventListener("focus",read);document.removeEventListener("visibilitychange",read);};
-  },[id,home,version]);
+  const items=products.filter(p=>p.listId===id);
+  const failure=sync?.error;
+  const conflict=sync?.conflict;
 
   async function save(change:Editor,form?:FormData){
-    if(lock.current)return;
+    if(lock.current || !sync)return;
     lock.current=true;
     setBusy(true);
     warn("");
@@ -91,37 +68,80 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     try{
       const item=change.item;
       if(change.kind==="list"){
-        if(change.remove)await request(listsUrl+"?id="+list!.id,"DELETE");
-        else await request(listsUrl,change.rename?"PATCH":"POST",{id:change.rename?list!.id:undefined,name:value("name")});
+        if(change.remove && items.length)throw Error("Сначала переместите или удалите товары из списка.");
+        const before=change.list ?? null;
+        await sync.save({before,after:change.remove?null:{id:before?.id ?? crypto.randomUUID(),name:value("name")}});
       }else if(change.remove){
-        await request(entriesUrl+"?kind=collection&id="+item!.id,"DELETE");
+        await sync.save({before:item!,after:null});
       }else{
         const done=item?(form?bought(item):!bought(item)):false;
-        const details={currency:"RUB",...item?.details,shoppingListId:list!.id,listName:list!.name,purchased:done};
         const changed=form&&value("quantity")!==quantity(item);
-        await request(entriesUrl,item?"PATCH":"POST",{
-          ...item,kind:"collection",collectionCategory:"shopping",title:form?value("name"):item?.title,completed:done,
-          details:{...details,...(changed?{quantity:value("quantity"),unit:""}:{}),
+        await sync.save({before:item ?? null,after:{
+          id:item?.id ?? crypto.randomUUID(),listId:list!.id,name:form?value("name"):item!.name,
+          details:{currency:"RUB",...item?.details,purchased:done,...(changed?{quantity:value("quantity"),unit:""}:{}),
             ...(form?{price:value("price").replace(",","."),purchaseDate:value("purchaseDate"),store:value("store")}:{})}
-        });
+        }});
       }
-      open(undefined);
-      if(change.kind==="list"&&change.remove){location.replace(all);return;}
-      refresh(v=>v+1);
-    }catch(e){warn(e instanceof Error&&!(e instanceof TypeError||e instanceof SyntaxError)?e.message:"Не удалось сохранить. Проверьте подключение и повторите.");}
+      if (form) open(undefined);
+      if(change.kind==="list"&&change.remove)location.replace(all);
+    }catch(e){warn(e instanceof Error&&e.name==="Error"?e.message:"Не удалось сохранить. Проверьте сеть и свободное место на устройстве.");}
     finally{lock.current=false;setBusy(false);}
+  }
+  async function choose(replacement?:Change){
+    if(!sync||!conflict||busy)return;
+    setBusy(true);
+    try{await sync.resolve(conflict.entry,replacement);warn("");}
+    catch{warn("Не удалось применить выбор. Обновите покупки.");}
+    finally{setBusy(false);}
   }
   function show(next?:Editor){warn("");open(next);}
   function action(name:keyof typeof paths,label:string,click:()=>void){
     return <button type="button" className={styles.icon} disabled={busy} title={label} aria-label={label} onClick={click}><Icon name={name}/></button>;
   }
-  const error=failure&&<p role="alert">{failure} <button onClick={()=>refresh(v=>v+1)}>Повторить</button></p>;
+  const error=failure&&<p role="alert">{failure} {sync.retry && <button onClick={sync.retry}>Повторить</button>}</p>;
+  const status=sync && rows && <div className={styles.status} role="status" data-waiting={sync.offline || !!sync.pending}>
+    {sync.volatile?"Доступно только с интернетом":conflict?"Нужно проверить изменения":
+      sync.offline?"Нет сети · Сохранено на устройстве":sync.pending?"Синхронизация…":failure?"Сохранено на устройстве":"Синхронизировано"}
+    {!!sync.pending && <span> · В очереди {sync.pending}</span>}
+  </div>;
+  const review=conflict&&<div className={styles.review} role="alert">
+    <strong>{conflict.error}</strong>
+    <p>На устройстве · {describe(conflict.entry.after)}</p>
+    <p>На сервере · {describe(conflict.current)}</p>
+    <button disabled={busy} onClick={()=>void choose()}>Оставить с сервера</button>
+    {conflict.resolution==="choose" &&
+      <button disabled={busy} onClick={()=>void choose({before:conflict.current,after:conflict.entry.after})}>Применить моё</button>}
+    {conflict.resolution==="missing-list" && !conflict.current && !!lists?.length &&
+      <form className={styles.form} onSubmit={e=>{
+        e.preventDefault();
+        const row=conflict.entry.after;
+        const listId=String(new FormData(e.currentTarget).get("listId"));
+        if(row && isItem(row))void choose({before:null,after:{...row,listId}});
+      }}>
+        <label>Сохранить товар в другом списке
+          <select name="listId" required defaultValue="">
+            <option value="" disabled>Выберите список</option>
+            {lists.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </label>
+        <button disabled={busy}>Сохранить товар</button>
+      </form>}
+    {conflict.resolution==="rename" &&
+      <form className={styles.form} onSubmit={e=>{
+        e.preventDefault();
+        const name=String(new FormData(e.currentTarget).get("name") ?? "");
+        void choose({before:conflict.current,after:{id:target(conflict.entry).id,name}});
+      }}>
+        <label>Другое название<input name="name" required maxLength={100}/></label>
+        <button disabled={busy}>Переименовать</button>
+      </form>}
+  </div>;
   const cards=<div className={styles.grid}>{lists?.filter(list=>!home || list.itemCount>list.purchasedCount).slice(0,home?4:undefined).map(l=>
     <a className={styles.card} key={l.id} href={all+"&shopping="+l.id}>
       <span><Icon name="bag"/><strong>{l.name}</strong></span>
       <Progress list={l} compact={home}/>
     </a>)}</div>;
-  if(home)return <section className={styles.home}><header><h2>Покупки</h2><a href={all}>Все списки →</a></header>{error}{cards}</section>;
+  if(home)return <section className={styles.home}><header><h2>Покупки</h2><a href={all}>Все списки →</a></header>{error}{(sync?.pending||sync?.offline)?status:null}{cards}</section>;
 
   const current=editor?.item;
   const fields=current?.details;
@@ -130,18 +150,20 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     e.preventDefault();
     if(editor)void save(editor,new FormData(e.currentTarget));
   }
-  return <section className={styles.panel}>
-    {id?<a href={all}>← Все списки</a>:<button onClick={onBack}>← Вся коллекция</button>}
+  if (!sync) return <p>Загружаем покупки…</p>;
+  return <section className={styles.panel} data-shopping-panel="">
+    {id?<a href={all}>← Все списки</a>:onBack?<button onClick={onBack}>← Вся коллекция</button>:null}
+    {status}{review}
     {error}
     {!editor&&message&&<p role="alert">{message}</p>}
     {!lists?(!failure&&"Загружаем…"):!id?<><header><h1>Покупки</h1><button className={styles.primary} onClick={()=>show({kind:"list"})}>+ Новый список</button></header>
       {cards}{!lists.length&&<p>Создайте первый список покупок.</p>}</>:!list?<p>Список недоступен</p>:<>
       <header><h1>{list.name}</h1>
-        {action("edit","Переименовать список",()=>show({kind:"list",rename:true}))}
-        {action("remove","Удалить список",()=>show({kind:"list",remove:true}))}
+        {action("edit","Переименовать список",()=>show({kind:"list",rename:true,list}))}
+        {action("remove","Удалить список",()=>show({kind:"list",remove:true,list}))}
       </header>
       <Progress list={list}/>
-      <header><button className={styles.primary} onClick={()=>show({kind:"item"})}>+ Добавить товар</button><ShareButton type="shopping" id={list.id}/></header>
+      <header><button className={styles.primary} disabled={busy} onClick={()=>show({kind:"item"})}>+ Добавить товар</button>{!sync?.offline && !sync?.pending && <ShareButton type="shopping" id={list.id}/>}</header>
       {!items.length&&<p>В этом списке пока нет товаров.</p>}
       {[false,true].map(done=>{
         const group=items.filter(i=>bought(i)===done);
@@ -154,9 +176,9 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
               <button type="button" className={styles.icon} disabled={busy}
                 title={done?"Вернуть в активные":"Куплено"} aria-label={done?"Вернуть в активные":"Куплено"}
                 onClick={()=>void save({kind:"item",item})}><Icon name={done?"undo":"check"}/></button>
-              <div><div className={done?styles.done:undefined}>{item.title} <span>{quantity(item)}</span></div>{extra&&<small>{extra}</small>}</div>
+              <div><div className={done?styles.done:undefined}>{item.name} <span>{quantity(item)}</span></div>{extra&&<small>{extra}</small>}</div>
               <details className={styles.actions}>
-                <summary aria-label={"Действия с товаром "+item.title}>•••</summary>
+                <summary aria-label={"Действия с товаром "+item.name}>•••</summary>
                 <div>
               {action("edit","Изменить товар",()=>show({kind:"item",item}))}
               {action("remove","Удалить товар",()=>show({kind:"item",item,remove:true}))}
@@ -169,8 +191,8 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     </>}
     {editor&&(!id||list)&&<AppDialog title={title} onClose={()=>show()} closeDisabled={busy}>
       <form className={styles.form} onSubmit={submit}>
-        {editor.remove?<p>{current?.title||list?.name}</p>:<>
-          <label>Название<input name="name" required maxLength={editor.kind==="list"?100:160} defaultValue={editor.rename?list?.name:current?.title}/></label>
+        {editor.remove?<p>{current?.name||list?.name}</p>:<>
+          <label>Название<input name="name" required maxLength={editor.kind==="list"?100:160} defaultValue={editor.rename?list?.name:current?.name}/></label>
           {editor.kind==="item"&&<>
             <label>Количество<input name="quantity" maxLength={Math.max(40,quantity(current).length)} placeholder="Например, 2 кг" defaultValue={quantity(current)}/></label>
             <details><summary>Дополнительные параметры</summary>

@@ -1,4 +1,5 @@
 "use client";
+import {useOfflineFetch} from "./offline-provider";
 import { NotificationHint } from "./notification-device";
 import { PartnerReminderButton } from "./partner-reminder-button";
 import {ShareButton} from "./smart-cards";
@@ -118,6 +119,7 @@ const monthTitle = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "nume
 const weekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 export default function CalendarView({ accountKey,hasCouple, focusEventId, focusEventDate, onFocused, openCreateEvent = false, onCreateEventHandled }: { accountKey:string;hasCouple: boolean; focusEventId?: string | null; focusEventDate?: string | null; onFocused?: () => void; openCreateEvent?: boolean; onCreateEventHandled?: () => void }) {
+  const fetch=useOfflineFetch();
   const [savedReminder, setSavedReminder] = useState(false);
   const [choosingPeriod, setChoosingPeriod] = useState(false);
   const [month, setMonth] = useState(() => {
@@ -204,7 +206,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     } catch (error) {
       if (revision===latestLoad.current) setMessage(error instanceof Error ? error.message : "Не удалось загрузить календарь.");
     } finally { if(revision===latestLoad.current) setLoading(false); }
-  }, [month]);
+  }, [month, fetch]);
 
   // The effect starts an async refresh; state changes occur after the fetch resolves.
   // eslint-disable-next-line react-hooks/set-state-in-effect
