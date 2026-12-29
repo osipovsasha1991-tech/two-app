@@ -36,7 +36,8 @@ export class ChatOutbox {
   private account:string;
 
   constructor(private selector:string,readonly scope:string,readonly membership:string,
-    private render:()=>void,private lock:()=>void,private failure:()=>void,private reachable:()=>boolean) {
+    private render:()=>void,private lock:()=>void,private failure:()=>void,private reachable:()=>boolean,
+    private reconnect:()=>void) {
     this.account=scope.split(":")[0];
   }
 
@@ -86,8 +87,14 @@ export class ChatOutbox {
     this.render();
   }
 
+  // Polling can observe the old conversation closing before the network retry.
+  // Leave the encrypted queue untouched until the account is verified again.
+  private hasPending(id:string) {
+    return this.snapshot?.pending.some(item=>item.conversation===id);
+  }
   rememberList(current?:Chat) {
     const old=this.snapshot?.current;
+    if(old && old.id!==current?.id && this.hasPending(old.id))return this.lock();
     if(JSON.stringify(old)===JSON.stringify(current))return;
     return this.update(s=>{
       const next=s.current&&s.current.id!==current?.id?closeThread(s,s.current.id):s;
@@ -95,10 +102,12 @@ export class ChatOutbox {
     }).catch(this.failed);
   }
   remember(batch:Batch,initial:boolean) {
+    if(batch.archived&&this.hasPending(batch.id))return this.lock();
     if(!initial&&!batch.archived&&!batch.messages.length&&!batch.changes?.length&&!batch.pins)return;
     return this.update(old=>rememberBatch(old,batch,initial)).catch(this.failed);
   }
   close(id:string) {
+    if(this.hasPending(id))return this.lock();
     void this.update(old=>closeThread(old,id),undefined,true).catch(this.failed);
   }
 
@@ -148,7 +157,7 @@ export class ChatOutbox {
           this.delay=1000;
         }catch(error){
           if(this.controller.signal.aborted)return;
-          if(error instanceof MessagingFailure&&error.status===401)return this.lock();
+          if(error instanceof MessagingFailure&&(error.status===401||error.message==="archived"))return this.lock();
           if(error instanceof MessagingFailure&&!transient(error)) {
             await this.replace(item,{error:messageFor(error)},true);
             continue;
@@ -158,7 +167,7 @@ export class ChatOutbox {
           this.delay=Math.min(this.delay*2,60000);
           this.retryAt=Date.now()+(wait||this.delay);
           clearTimeout(this.timer);
-          this.timer=window.setTimeout(()=>{this.retryAt=0;this.wake();},wait||this.delay);
+          this.timer=window.setTimeout(()=>{this.retryAt=0;this.reconnect();},wait||this.delay);
           break;
         }finally{
           this.sending=undefined;

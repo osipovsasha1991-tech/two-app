@@ -135,6 +135,10 @@ test("Смена партнёра останавливает доставку в
   try {
     const {id,history}=await prepare(page,context,partner);
     await registerAndVerify(other,"Лена");
+    // WebKit can lose connectivity without changing navigator.onLine.
+    await page.evaluate(()=>{
+      for(const type of ["online","offline"]) window.addEventListener(type,event=>event.stopImmediatePropagation(),{capture:true});
+    });
     await context.setOffline(true);
     await submit(page,"Только прежнему адресату");
     await expect(page.locator("[data-chat-pending]")).toHaveCount(1);

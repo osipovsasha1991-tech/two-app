@@ -141,7 +141,7 @@ export class OfflineClient {
         this.chat.stop();this.chat=undefined;
       }
       if(!space?.chatEnabled||this.chat)return;
-      this.chat=new ChatOutbox(this.selector,space.scope,space.membership,()=>this.render(),this.lock,this.failure,()=>!this.disconnected);
+      this.chat=new ChatOutbox(this.selector,space.scope,space.membership,()=>this.render(),this.lock,this.failure,()=>!this.disconnected,this.wake);
       try{await this.chat.start();}catch{
         this.chat?.stop();this.chat=undefined;
         if(!this.stopped)this.failure();
@@ -226,7 +226,8 @@ export class OfflineClient {
     if(this.selector&&this.space&&this.selector!==selectedShopping()) return this.lock();
     clearTimeout(this.timer);
     void (async()=>{
-      if(!this.space || this.disconnected) this.ready=undefined;
+      // A retry can follow a network failure without any browser connectivity event.
+      if(!this.space || this.disconnected || this.chat?.snapshot?.pending.length) this.ready=undefined;
       else if(!this.resumeOnly) await this.recheckMedia();
       await this.init();
       if(this.stopped||!this.space||this.locked||this.disconnected) return;
