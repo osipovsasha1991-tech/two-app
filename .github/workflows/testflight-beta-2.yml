@@ -1,4 +1,5 @@
 name: TWO TestFlight 1.0.0 (24)
+run-name: TWO 1.0.0 (24) for only-two.ru · TestFlight
 on:
   push:
     branches: [codex/two-ios-1-0]
