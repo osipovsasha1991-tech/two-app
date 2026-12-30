@@ -1,5 +1,5 @@
 name: TWO TestFlight 1.0.0 (25)
-run-name: TWO 1.0.0 (25) for only-two.ru · TestFlight
+run-name: TWO 1.0.0 (25) · TestFlight · verified signing inputs
 on:
   push:
     branches: [codex/two-ios-1-0]
