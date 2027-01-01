@@ -1,11 +1,14 @@
 import {test, expect, type Page} from "@playwright/test";
 import {budgetError,markPayment,newBudget,type BudgetReply} from "../../src/lib/budget.mjs";
 
-async function open(page:Page,withBills=false){
+async function open(page:Page,withBills:boolean|"single"=false){
   const viewer="11b9d260-8ccf-4128-8531-e1b862e75505";
   const pair={id:"07ad0690-9923-42d2-8ea2-61a04456c095",name:"Двое"};
   const book:BudgetReply={viewer,partner:"Аня",association:"two",couple:null,personal:null};
-  if(withBills){
+  if(withBills==="single"){
+    book.association=null;
+    book.partner=null;
+  }else if(withBills){
     const plan=newBudget("2027-01",true);
     plan.bills=[{name:"Интернет",cat:1,owner:2,sum:"900",day:10,approx:false,meter:0},
       {name:"Связь",cat:2,owner:2,sum:"650",day:15,approx:false,meter:0}];
@@ -66,6 +69,17 @@ test("monthly check, early payment, undo and fresh February",async({page},info)=
   await internet.click();
   await expect(internet).not.toBeChecked();
   await expect(scope.getByRole("button",{name:/Интернет.*10 января ·/})).toBeVisible();
+});
+
+test("До вступления партнёра личный план не закрывает расходы и графики пространства",async({page})=>{
+  const plans=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/couples/finance/plans"&&r.ok());
+  await open(page,"single");
+  await plans;
+  await expect(page.getByRole("heading",{name:"Личный план",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Общий",exact:true})).toHaveCount(0);
+  await page.getByText("Отдельные графики в календаре",{exact:true}).click();
+  await page.getByRole("button",{name:"＋ Расход"}).click();
+  await expect(page.getByRole("dialog",{name:"Добавить расход"})).toBeVisible();
 });
 
 test("Из главной в платёж и расходы — без повтора и автоматической галочки",async({page},info)=>{

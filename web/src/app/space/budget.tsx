@@ -461,7 +461,7 @@ function Payments({data,scope,notes,update,refresh,open,onRecord}:{onRecord?:Rec
   </fieldset>;
 }
 
-export default function BudgetPanel({notes=new Set<string>(),onPersonal,onRecord}:{onRecord?:RecordPayment;notes?:Set<string>;onPersonal?:(personal:boolean)=>void}){
+export default function BudgetPanel({notes=new Set<string>(),onPersonalTab,onRecord}:{onRecord?:RecordPayment;notes?:Set<string>;onPersonalTab?:(personal:boolean)=>void}){
   const offline=useOfflineState()?.disconnected===true;
   const [data,setData]=useState<BudgetReply|null>(null);
   const [error,setError]=useState(false),[retry,setRetry]=useState(0);
@@ -469,7 +469,9 @@ export default function BudgetPanel({notes=new Set<string>(),onPersonal,onRecord
   const [picked,setPicked]=useState<Scope|null>(null);
   const {hidden}=useAmounts();
   const scope=picked??(data?.couple||data?.association&&!data.personal?"couple":"personal");
-  useEffect(()=>{if(data)onPersonal?.(scope==="personal")},[data,onPersonal,scope]);
+  // The ledger belongs to a space even before a second member joins.
+  // Only the explicit private tab hides it, never the sole available plan.
+  useEffect(()=>{if(data)onPersonalTab?.(!!data.association&&scope==="personal")},[data,onPersonalTab,scope]);
   useEffect(()=>{
     if(open||offline)return;
     const c=new AbortController();

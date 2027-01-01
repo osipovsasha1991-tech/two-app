@@ -66,7 +66,7 @@ export default function FinanceWorkspace({currentUserId,onBack}:{currentUserId?:
       {onBack?<button type="button" onClick={onBack} aria-label="← Дела">‹</button>:<span/>}
       <h1>Финансы</h1><AmountButton/>
     </header>
-    <BudgetPanel key={link.id} notes={notes} onPersonal={setPersonal}
+    <BudgetPanel key={link.id} notes={notes} onPersonalTab={setPersonal}
       onRecord={data.expenses?(entry,reference)=>{
         setMessage("");
         setPlanned(true);
