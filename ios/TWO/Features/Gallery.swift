@@ -612,6 +612,7 @@ struct PhotoUploader: View {
                 }
             }
             .disabled(queue.remaining == 0)
+            .padding(.top,4)
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
         }
         .confirmationDialog("Показать выбранные фотографии партнёру?",isPresented:$confirm,titleVisibility:.visible) {
@@ -694,6 +695,8 @@ struct PhotoUploader: View {
         return GalleryTransfer(queue:queue,fields:meta,caption:caption,takenAt:useDate ? date : nil) { index in
             #if TWO_MOCK
             if synthetic {
+                // Simulate opening a library asset so the navigation test can observe a live transfer.
+                try await Task.sleep(for:.milliseconds(200))
                 guard let image = Platform.artwork(index) else { throw Failure.http(415) }
                 return try MediaFile.photo(image)
             }

@@ -433,6 +433,7 @@ final class Store {
     }
 
     func logout() async throws {
+        guard galleryUpload == nil else { throw Failure.input("Сначала завершите загрузку фотографий или отмените оставшиеся снимки.") }
         guard queued.isEmpty else { throw Failure.input("Сначала отправьте или отмените отложенные изменения.") }
         guard !busy else { throw Failure.busy }
         busy = true

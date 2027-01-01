@@ -217,5 +217,11 @@ final class ProductionParityTests: XCTestCase {
         XCTAssertNotNil(current.completedAt)
         XCTAssertEqual(again.entries.first { $0.id == item.id }?.completedAt,current.completedAt)
         do { try await b.change(.shopping,.delete,query:["id":list.id]); XCTFail() } catch Failure.conflict {}
+        try await b.change(.shopping,.delete,query:["id":list.id,"deleteItems":"1"])
+        let removed = try await a.products(list)
+        let refreshed: NamedLists = try await a.get(.shopping)
+        XCTAssertTrue(removed.entries.isEmpty)
+        XCTAssertFalse(refreshed.lists.contains { $0.id == list.id })
+        XCTAssertEqual(refreshed.lists.count,lists.lists.count-1)
     }
 }

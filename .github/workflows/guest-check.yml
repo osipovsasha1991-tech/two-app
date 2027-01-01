@@ -66,7 +66,7 @@ jobs:
           folder = pathlib.Path(os.environ["RUNNER_TEMP"]) / "images"
           for test in json.loads((folder/"manifest.json").read_text()):
               for image in test["attachments"]:
-                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest","gallery-forty","compact-packing","today-compact-finance","expense-from-plan","finance-overview"):
+                  for name in ("store-home","store-collection","store-calendar","store-albums","space-home","space-profile","space-chat","space-keyboard","space-background","space-above","space-latest","gallery-forty","gallery-sync","gallery-options","compact-packing","today-compact-finance","expense-from-plan","finance-overview"):
                       if image["suggestedHumanReadableName"].startswith(name):
                           shutil.copyfile(folder/image["exportedFileName"],"review/"+name+".png")
           PY

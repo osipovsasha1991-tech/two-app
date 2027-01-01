@@ -18,6 +18,7 @@ final class MediaOwnershipTests: XCTestCase {
         summary.memoryDay = "2027-01-01"
         summary.memoryPeriod = "day"
         XCTAssertEqual(summary.memories(on:"2027-01-01").title,"В этот день год назад")
+        XCTAssertEqual(summary.memories(on:"2027-01-01").photos.map(\.id),["same"])
         XCTAssertEqual(summary.memories(on:"2027-01-02").title,"Недавние воспоминания")
     }
 

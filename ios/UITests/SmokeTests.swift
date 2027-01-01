@@ -520,7 +520,10 @@ final class SmokeTests: XCTestCase {
         tap(app,"album.1423b36b-b690-42ca-acdd-b7a3d8d719cf")
         tap(app,"photos.add")
         XCTAssertTrue(app.staticTexts["Выбрано · 40"].waitForExistence(timeout:8))
-        XCTAssertEqual(element(app,"photos.consent").value as? String,"1")
+        let permission = app.switches["photos.consent"]
+        XCTAssertTrue(permission.waitForExistence(timeout:5))
+        XCTAssertEqual(permission.value as? String,"1")
+        capture("gallery-options")
         tap(app,"photos.uploadBackground")
         XCTAssertFalse(app.buttons["Показать и загрузить"].exists)
         let closed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),
@@ -528,11 +531,16 @@ final class SmokeTests: XCTestCase {
         wait(for:[closed],timeout:35)
         XCTAssertFalse(app.alerts["TWO"].exists)
         let banner = element(app,"offline")
-        if banner.exists {
-            XCTAssertTrue(app.navigationBars.buttons.firstMatch.isHittable)
-            let finished = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:banner)
-            wait(for:[finished],timeout:40)
-        }
+        XCTAssertTrue(banner.waitForExistence(timeout:5))
+        let add = element(app,"photos.add")
+        XCTAssertTrue(add.isHittable)
+        XCTAssertLessThanOrEqual(banner.frame.maxY,add.frame.minY + 1)
+        capture("gallery-sync")
+        banner.tap()
+        XCTAssertTrue(app.navigationBars["Синхронизация"].waitForExistence(timeout:5))
+        app.buttons["Готово"].firstMatch.tap()
+        let finished = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:banner)
+        wait(for:[finished],timeout:40)
         let more = element(app,"photos.next")
         for _ in 0..<4 {
             if more.waitForExistence(timeout:2) { break }

@@ -119,7 +119,7 @@ struct Summary: Codable {
 
     func memories(on day: String) -> (title:String, photos:[Memory]) {
         let randomTitle = "Недавние воспоминания"
-        let recent = recentMemories ?? []
+        let recent = memoryPeriod == "day" ? (onThisDay ?? []) : (recentMemories ?? [])
         if let memoryPeriod {
             guard memoryDay == day else { return (randomTitle,recent) }
             switch memoryPeriod {

@@ -250,9 +250,10 @@ actor MockServer: Transport {
             let photos = tables["photos",default:[]]
             let folders = tables["albums",default:[]].map { row -> Value in
                 var item = row
-                let linked = photos.filter { $0["albumIds"]?.items.contains(item["id"] ?? .null) == true }
+                let linked = photos.filter { $0["visibility"] == item["visibility"] && $0["albumIds"]?.items.contains(item["id"] ?? .null) == true }
                 item["photoCount"] = .number(Double(linked.count))
-                if let cover = item["coverPhotoId"], !linked.contains(where:{ $0["id"] == cover }) { item["coverUrl"] = nil }
+                let preview = linked.first { $0["id"] == item["coverPhotoId"] } ?? linked.randomElement()
+                item["coverUrl"] = preview?["thumbnailUrl"] ?? preview?["url"]
                 return .object(item)
             }
             return try answer(["albums":.list(folders)])
@@ -537,7 +538,8 @@ actor MockServer: Transport {
             }
             if action == "archive" || action == "restore" { body["status"] = action == "archive" ? "archived" : "planned" }
             if r == .shopping && method == "DELETE", tables["entries"]?.contains(where: { $0["shoppingListId"]?.text == id }) == true {
-                return try answer([:],409)
+                guard params["deleteItems"] == "1" else { return try answer([:],409) }
+                tables["entries"]?.removeAll { $0["collectionCategory"] == "shopping" && $0["shoppingListId"]?.text == id }
             }
             if r == .entries, let flag = body["completed"] {
                 let old = tables[table]?.first(where:{ $0["id"]?.text == id })?["completedAt"]?.text
