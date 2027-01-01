@@ -175,23 +175,29 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
 
     const home = await api(owner, "GET", "/api/home/summary");
     const recent = (home.data.recentMemories as JsonRecord[] | undefined) ?? [];
-    const homePhoto = recent.find((photo) => sharedIds.includes(String(photo.id)));
-    expect(homePhoto).toBeTruthy();
+    expect(home.data.memoryPeriod).toBe("random");
+    expect(recent).toHaveLength(3);
+    expect(new Set(recent.map(photo => photo.id)).size).toBe(3);
+    for (const photo of recent) expect([...sharedIds, privateId]).toContain(photo.id);
     await page.reload();
     await expect(page.locator("main.app-shell")).toBeVisible();
-    const homeImage = page.locator(`img[alt=${JSON.stringify(String(homePhoto?.caption))}]`).first();
-    await expect(homeImage).toBeVisible();
-    await homeImage.scrollIntoViewIfNeeded();
-    expect(await homeImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
+    // Reload samples the library again. Check the rendered selection, not the previous draw.
+    const homeImages = page.locator('[data-space-tab="home"] img[alt^="two-photo-"]');
+    await expect(homeImages).toHaveCount(3);
+    for (const homeImage of await homeImages.all()) {
+      await expect(homeImage).toBeVisible();
+      await homeImage.scrollIntoViewIfNeeded();
+      expect(await homeImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
+    }
 
     await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
-    const galleryImage = page.locator('img[alt="two-photo-jpeg.jpg"]');
+    const galleryImage = page.locator('[data-space-tab="memories"] img[alt="two-photo-jpeg.jpg"]');
     await expect(galleryImage).toBeVisible();
     await galleryImage.scrollIntoViewIfNeeded();
     expect(await galleryImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
     await page.getByRole("tab", { name: "Общие альбомы" }).click();
     await page.getByRole("button", { name: /TWO browser photo album/u }).click();
-    const albumImage = page.locator('img[alt="two-photo-jpeg.jpg"]');
+    const albumImage = page.locator('[data-space-tab="memories"] img[alt="two-photo-jpeg.jpg"]');
     await expect(albumImage).toBeVisible();
     await albumImage.scrollIntoViewIfNeeded();
     expect(await albumImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
@@ -264,7 +270,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     await partnerPage.goto(`${appOrigin}/space`);
     await expect(partnerPage.locator("main.app-shell")).toBeVisible();
     await partnerPage.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
-    const partnerImage = partnerPage.locator('img[alt="two-photo-jpeg.jpg"]');
+    const partnerImage = partnerPage.locator('[data-space-tab="memories"] img[alt="two-photo-jpeg.jpg"]');
     await expect(partnerImage).toBeVisible();
     await partnerImage.scrollIntoViewIfNeeded();
     expect(await partnerImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
@@ -300,7 +306,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
       await retry.scrollIntoViewIfNeeded();
       await fresh.unroute(failingThumbnail);
       await retry.click();
-      const retriedImage = fresh.locator('img[alt="two-photo-jpeg.jpg"]');
+      const retriedImage = fresh.locator('[data-space-tab="memories"] img[alt="two-photo-jpeg.jpg"]');
       await expect(retriedImage).toBeVisible();
       await retriedImage.scrollIntoViewIfNeeded();
       expect(await retriedImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);

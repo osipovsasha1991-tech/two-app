@@ -756,7 +756,7 @@ export default function Home() {
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             {homeDesign !== "classic" ? (
               <StyledHome design={homeDesign} key={profileId+":"+couple?.id} account={profileId} active={activeTab==="home"} summary={homeSummary} failed={homeSummaryLoadError}
-                retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")} memories={memorySection}
+                retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")}
                 hasCouple={!!couple} name={coupleNames || couple?.name || profileName || "Ваше пространство"} />
             ) : <div className="home-overview">
               <section className="welcome relative has-[img]:pr-16">
