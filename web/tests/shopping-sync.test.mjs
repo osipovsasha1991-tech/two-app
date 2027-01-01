@@ -43,6 +43,19 @@ test("partner price and name survive concurrent purchase, conflicting edits requ
   assert.ok(reconcile([list],{before:null,after:{id:randomUUID(),name:"дом"}}).error);
 });
 
+test("only confirmed list deletion removes its products, including bought ones, across replay",()=>{
+  const other={id:randomUUID(),name:"Другой"};
+  const kept={...item,id:randomUUID(),listId:other.id};
+  const rows=[list,item,{...purchased,id:randomUUID()},other,kept];
+  const change=parseChange({before:list,after:null,deleteItems:true});
+  assert.equal(reconcile(rows,{before:list,after:null}).resolution,"not-empty");
+  assert.deepEqual(projected({rows,pending:[change]}),[other,kept]);
+  assert.deepEqual(reconcile([other,kept],change),{});
+  assert.equal(reconcile([{...list,name:"Новое имя"},item],change).resolution,"choose");
+  assert.throws(()=>parseChange({before:item,after:null,deleteItems:true}));
+  assert.throws(()=>parseChange({before:list,after:null,deleteItems:"true"}));
+});
+
 test("rejects cross-list updates, invalid inputs and edits of another entity",()=>{
   for(const after of [{...item,id:randomUUID()},{...item,listId:randomUUID()},{...item,name:" "},
     {...item,details:{price:-1}},{...item,details:{store:"x".repeat(121)}},list]){

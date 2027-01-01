@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { albumOverviewSQL } from "../src/lib/photo-overview.mjs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import exifr from "exifr";
@@ -161,8 +162,10 @@ test("photo and album APIs preserve privacy, association, ordering and outbox co
   assert.match(storage, /thumbnailKey = destinationMatch/u);
   assert.match(storage, /width: 640, height: 640/u);
   assert.match(storage, /verifiedThumbnail/u);
-  assert.match(albumsApi, /count\(ap\.photo_id\)::int AS "photoCount"/u);
-  assert.match(albumsApi, /LEFT JOIN couple_album_photos/u);
+  assert.match(albumsApi, /db\.query\(albumOverviewSQL/u);
+  assert.match(albumOverviewSQL, /count\(p\.id\)::int AS "photoCount"/u);
+  assert.match(albumOverviewSQL, /LEFT JOIN couple_album_photos/u);
+  assert.match(albumOverviewSQL, /p\.visibility=a\.visibility/u);
   assert.doesNotMatch(albumsApi, /deleteStoredImage|enqueueObjectDeletions/u);
   assert.match(calendarApi, /couple_photo_calendar_links/u);
 });

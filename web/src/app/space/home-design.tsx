@@ -74,6 +74,7 @@ type Props = {
   active: boolean;
   hasCouple: boolean;
   summary: HomeSummary | null;
+  memories: React.ReactNode;
   failed: boolean;
   retry: () => void;
   navigate: (tab: string) => void;
@@ -95,7 +96,7 @@ export function Shortcuts(){
   </section>;
 }
 
-export function StyledHome({ design, name, account, active, hasCouple, summary, failed, retry, navigate, setup }: Props) {
+export function StyledHome({ design, name, account, active, hasCouple, summary, failed, retry, navigate, setup, memories }: Props) {
   const {hidden}=useAmounts();
   const [expanded,setExpanded]=useState(false);
   const cover = summary?.couple?.coverPhotoUrl;
@@ -137,5 +138,6 @@ export function StyledHome({ design, name, account, active, hasCouple, summary, 
       </button>
     </section>
     {hasCouple&&<HomePlan summary={summary} active={active} account={account} open={()=>openSection("finance")}/>}
+    {hasCouple&&memories}
   </div>;
 }

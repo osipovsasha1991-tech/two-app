@@ -4,7 +4,7 @@ type Details = Record<string, string | number | boolean>;
 export type List = { id: string; name: string };
 export type Item = List & { listId: string; details: Details };
 export type Row = List | Item;
-export type Change = { before: Row | null; after: Row | null };
+export type Change = { before: Row | null; after: Row | null; deleteItems?: true };
 export type Pending = Change & { key: string };
 export type Snapshot = { scope: string; rows: Row[]; pending: Pending[] };
 
@@ -34,13 +34,17 @@ export function parseChange(value: Record<string,unknown>): Change {
   if ((!before && !after) || (before && after && (before.id !== after.id ||
       isItem(before) !== isItem(after) || (isItem(before) && isItem(after) && before.listId !== after.listId))))
     throw Error("Проверьте изменения.");
+  if (value.deleteItems !== undefined) {
+    if (value.deleteItems !== true || !before || isItem(before) || after) throw Error("Проверьте удаление списка.");
+    return {before, after, deleteItems:true};
+  }
   return {before, after};
 }
 
 export function apply(rows: Row[], change: Change): Row[] {
   const {after} = change;
   const id = target(change).id;
-  if (!after) return rows.filter(r => r.id !== id);
+  if (!after) return rows.filter(r => r.id !== id && !(change.deleteItems && isItem(r) && r.listId === id));
   return rows.some(r => r.id === id) ? rows.map(r => r.id === id ? after : r) : [...rows, after];
 }
 
@@ -84,7 +88,7 @@ export function reconcile(rows: Row[], change: Change): {change?: Change; error?
     return {error:"Список удалён на другом устройстве.",resolution:"missing-list"};
   if (after && !isItem(after) && rows.some(r => !isItem(r) && r.id !== after.id && r.name.toLowerCase() === after.name.toLowerCase()))
     return {error:"Список с таким названием уже есть.",resolution:"rename"};
-  if (!after && !isItem(row) && rows.some(r => isItem(r) && r.listId === row.id))
+  if (!after && !isItem(row) && !change.deleteItems && rows.some(r => isItem(r) && r.listId === row.id))
     return {error:"Сначала переместите или удалите товары из списка.",resolution:"not-empty"};
   if (same(current, before)) return {change};
   if (before && after && current && isItem(before) && isItem(after) && isItem(current)) {

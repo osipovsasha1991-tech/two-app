@@ -68,9 +68,9 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     try{
       const item=change.item;
       if(change.kind==="list"){
-        if(change.remove && items.length)throw Error("Сначала переместите или удалите товары из списка.");
         const before=change.list ?? null;
-        await sync.save({before,after:change.remove?null:{id:before?.id ?? crypto.randomUUID(),name:value("name")}});
+        await sync.save(change.remove ? {before,after:null,deleteItems:true}
+          : {before,after:{id:before?.id ?? crypto.randomUUID(),name:value("name")}});
       }else if(change.remove){
         await sync.save({before:item!,after:null});
       }else{
@@ -110,7 +110,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     <p>На сервере · {describe(conflict.current)}</p>
     <button disabled={busy} onClick={()=>void choose()}>Оставить с сервера</button>
     {conflict.resolution==="choose" &&
-      <button disabled={busy} onClick={()=>void choose({before:conflict.current,after:conflict.entry.after})}>Применить моё</button>}
+      <button disabled={busy} onClick={()=>void choose({before:conflict.current,after:conflict.entry.after,deleteItems:conflict.entry.deleteItems})}>Применить моё</button>}
     {conflict.resolution==="missing-list" && !conflict.current && !!lists?.length &&
       <form className={styles.form} onSubmit={e=>{
         e.preventDefault();
@@ -191,7 +191,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
     </>}
     {editor&&(!id||list)&&<AppDialog title={title} onClose={()=>show()} closeDisabled={busy}>
       <form className={styles.form} onSubmit={submit}>
-        {editor.remove?<p>{current?.name||list?.name}</p>:<>
+        {editor.remove?<p>{current?.name || `«${list?.name}» и все товары, включая купленные, удалятся у обоих участников.`}</p>:<>
           <label>Название<input name="name" required maxLength={editor.kind==="list"?100:160} defaultValue={editor.rename?list?.name:current?.name}/></label>
           {editor.kind==="item"&&<>
             <label>Количество<input name="quantity" maxLength={Math.max(40,quantity(current).length)} placeholder="Например, 2 кг" defaultValue={quantity(current)}/></label>

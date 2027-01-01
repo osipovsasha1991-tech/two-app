@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { albumOverviewSQL } from "../src/lib/photo-overview.mjs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -148,7 +149,8 @@ test("album migration preserves memories and photo objects, scopes links, and fo
 
 test("album and photo APIs enforce same-couple scope and the UI uses explicit albums", () => {
   assert.match(albumApi, /if \(!isSameOriginRequest\(request\)\)/u);
-  assert.match(albumApi, /WHERE a\.couple_id=\$1/u);
+  assert.match(albumApi, /db\.query\(albumOverviewSQL, \[context\.coupleId, context\.user\.id\]/u);
+  assert.match(albumOverviewSQL, /WHERE a\.couple_id=\$1/u);
   assert.match(albumApi, /WHERE id=\$1 AND couple_id=\$2/u);
   assert.match(albumApi, /coverPhotoId.*context\.coupleId.*input\.id/u);
   assert.match(photoApi, /FROM couple_albums WHERE id=\$1 AND couple_id=\$2/u);

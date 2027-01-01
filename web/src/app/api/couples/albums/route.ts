@@ -5,6 +5,7 @@ import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/li
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { isValidDateOnly } from "@/lib/calendar-core.mjs";
 import { isUuid } from "@/lib/image-upload";
+import { albumOverviewSQL } from "@/lib/photo-overview.mjs";
 
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store, private", Vary: "Cookie" };
@@ -38,17 +39,7 @@ export async function GET() {
   try {
     const context = await requestContext();
     if ("response" in context) return context.response;
-    const result = await db.query(`SELECT a.id, a.title, a.description, a.starts_on AS "startsOn", a.ends_on AS "endsOn", a.calendar_event_id AS "calendarEventId",
-        a.cover_photo_id AS "coverPhotoId", a.visibility, (a.owner_user_id=$2) AS "isMine", a.trip_id AS "tripId", t.title AS "tripTitle", a.created_at AS "createdAt",
-        count(ap.photo_id)::int AS "photoCount",
-        CASE WHEN a.cover_photo_id IS NOT NULL THEN '/api/couples/photos/'||a.cover_photo_id::text||'?variant=thumbnail' ELSE NULL END AS "coverUrl"
-      FROM couple_albums a
-      LEFT JOIN couple_trips t ON t.id=a.trip_id AND t.couple_id=a.couple_id
-      LEFT JOIN couple_album_photos ap ON ap.album_id=a.id AND ap.couple_id=a.couple_id
-      WHERE a.couple_id=$1
-      GROUP BY a.id, t.title
-      ORDER BY a.starts_on DESC NULLS LAST, a.created_at DESC
-      LIMIT 200`, [context.coupleId, context.user.id]);
+    const result = await db.query(albumOverviewSQL, [context.coupleId, context.user.id]);
     return NextResponse.json({ albums: result.rows }, { headers: noStore });
   } catch {
     console.error("Couple albums could not be loaded.");

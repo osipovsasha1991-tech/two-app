@@ -116,7 +116,9 @@ test("recent memory cards open the selected private photo in the memories viewer
   assert.match(photos, /photos\.find\(\(item\) => item\.id === focusPhotoId\)/u);
   assert.match(photos, /handledFocusPhotoId\.current = focusPhotoId;[\s\S]*openPhoto\(photo\)/u);
   assert.match(photos, /requestAnimationFrame\([\s\S]*openPhoto\(photo\)[\s\S]*cancelAnimationFrame\(frame\)/u);
-  assert.match(home, /homeSummary\.onThisDay\.map\(\(photo\) => <RetryablePhotoImage[\s\S]*onOpen=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
+  assert.match(home, /anniversary \? homeSummary\?\.onThisDay : homeSummary\?\.recentMemories/u);
+  assert.match(home, /memories\.map\(\(photo\) => <RetryablePhotoImage[\s\S]*onOpen=\{\(\) => openRecentMemory\(photo\.id\)\}/u);
+  assert.match(home, /В этот день год назад[\s\S]*В этом месяце год назад[\s\S]*Недавние воспоминания/u);
   assert.match(retryablePhoto, /Фото временно недоступно/u);
   assert.match(retryablePhoto, /Повторить загрузку/u);
   assert.match(retryablePhoto, /setAttempt\(\(current\) => current \+ 1\)/u);
@@ -165,7 +167,7 @@ test("home block DOM order stays fixed on mobile and desktop despite data states
   const trip = home.indexOf('<section data-home-trip>', content);
   const tasks = home.indexOf('<section data-home-tasks>', content);
   const wishlist = home.indexOf('ИДЕИ ДЛЯ ПАРТНЁРА', content);
-  const memories = home.indexOf('Недавние моменты', content);
+  const memories = home.indexOf('{memorySection}', content);
   assert.ok(welcome >= 0 && cover > welcome && days > feature && event > days);
   assert.ok(createEvent > event && content > createEvent && trip > content && tasks > trip);
   assert.ok(shopping > tasks && wishlist > shopping && memories > wishlist);

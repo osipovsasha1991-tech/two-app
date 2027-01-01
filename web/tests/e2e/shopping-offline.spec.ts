@@ -76,6 +76,15 @@ test("Покупки переживают перезапуск без сети �
     await expect(landing.getByText("Яблоки зелёные")).toHaveCount(0);
     await landing.goto(shopping+"&shopping="+id);
     await sync(landing);
+    await context.setOffline(true);
+    await landing.getByRole("button",{name:"Удалить список",exact:true}).click();
+    await expect(landing.getByText(/все товары, включая купленные/)).toBeVisible();
+    await landing.getByRole("button",{name:"Удалить",exact:true}).click();
+    await expect(landing.getByText(/В очереди 1/)).toBeVisible();
+    await context.setOffline(false);
+    await expect.poll(async()=> (await api(partner,"GET",lists)).data.lists,{timeout:15000})
+      .not.toContainEqual(expect.objectContaining({id}));
+    await expect.poll(async()=> (await read()).length,{timeout:15000}).toBe(0);
     await api(context,"POST","/api/auth/logout");
     await context.setOffline(true);
     await landing.reload();

@@ -157,7 +157,10 @@ export function forgetMedia(space:Space,ids:Set<string>):Space {
       if(Array.isArray(rows)) payload[key]=rows.filter(item=>!ids.has(item.id));
     }
     const covers=payload.albums;
-    if(Array.isArray(covers)) payload.albums=covers.map(a=>ids.has(a.coverPhotoId)?{...a,coverPhotoId:null,coverUrl:null}:a);
+    if(Array.isArray(covers)) payload.albums=covers.map(a=>{
+      const preview = typeof a.coverUrl==="string" ? a.coverUrl.split("?")[0].split("/").pop() : undefined;
+      return ids.has(a.coverPhotoId) || (preview && ids.has(preview)) ? {...a,coverPhotoId:null,coverUrl:null} : a;
+    });
     for(const id of ids) delete versions[id];
     pages[path]={...page,payload,versions};
   }

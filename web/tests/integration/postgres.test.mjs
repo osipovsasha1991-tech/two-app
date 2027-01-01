@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { encrypt, keyring, wrap } from "../../src/lib/messaging/crypto.mjs";
 import { runMigrationQueueOnClient, sortMigrationFiles } from "../../scripts/migration-queue-core.mjs";
 import { processObjectDeletionBatch } from "../../src/lib/storage-cleanup-core.mjs";
+import { albumOverviewSQL, selectMemories } from "../../src/lib/photo-overview.mjs";
 
 const enabled = process.env.TWO_ENABLE_PG_INTEGRATION_TESTS === "1";
 const confirmDisposable = "I_UNDERSTAND_THIS_DATABASE_IS_FOR_TESTS_ONLY";
@@ -487,6 +488,23 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       assert.deepEqual(ownAlbums.rows, [{ id: albumFixtures.first, title: "Album A" }, { id: memoriesFixtures.privateAlbum, title: "Personal A" }]);
       const ownerPrivateLink = await verify.query("SELECT photo_id FROM couple_album_photos WHERE album_id=$1", [memoriesFixtures.privateAlbum]);
       assert.deepEqual(ownerPrivateLink.rows, [{ photo_id: memoriesFixtures.privatePhoto }]);
+      const albumCard = async (user, id) => (await verify.query(albumOverviewSQL,[firstCoupleId,user])).rows.find(a=>a.id===id);
+      const preview = await albumCard(fixtureUsers[0], memoriesFixtures.privateAlbum);
+      assert.equal(preview.photoCount, 1);
+      assert.equal(preview.coverPhotoId, null);
+      assert.equal(preview.coverUrl, `/api/couples/photos/${memoriesFixtures.privatePhoto}?variant=thumbnail`);
+      await verify.query("UPDATE couple_albums SET cover_photo_id=$1 WHERE id=$2",
+        [memoriesFixtures.privatePhoto,memoriesFixtures.privateAlbum]);
+      assert.equal((await albumCard(fixtureUsers[0],memoriesFixtures.privateAlbum)).coverPhotoId,memoriesFixtures.privatePhoto);
+      await verify.query("UPDATE couple_photos SET taken_at='2012-02-28T22:30:00Z' WHERE id=$1",[memoriesFixtures.privatePhoto]);
+      const recall = (user,day,zone="Europe/Moscow") => selectMemories(verify.query.bind(verify),firstCoupleId,user,zone,day);
+      const yesterday = await recall(fixtureUsers[0],"2013-02-28","UTC");
+      assert.deepEqual(yesterday.map(p=>[p.id,p.priority]),[[memoriesFixtures.privatePhoto,0]]);
+      const month = await recall(fixtureUsers[0],"2013-02-28");
+      assert.deepEqual(month.map(p=>[p.id,p.priority]),[[memoriesFixtures.privatePhoto,1]]);
+      const random = await recall(fixtureUsers[0],"2013-03-01");
+      assert.equal(new Set(random.map(p=>p.id)).size,3);
+      assert.ok(random.every(p=>p.priority===2));
       const hiddenAlbum = await verify.query("SELECT id FROM couple_albums WHERE id=$1", [albumFixtures.second]);
       assert.equal(hiddenAlbum.rowCount, 0, "albums from another couple must remain hidden");
       const hiddenAlbumUpdate = await verify.query("UPDATE couple_albums SET title='stolen' WHERE id=$1", [albumFixtures.second]);
@@ -498,6 +516,9 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
       assert.equal(eventPhoto.rows[0]?.is_favorite, true);
       await setContext(verify, fixtureUsers[partnerIndex], firstCoupleId);
       assert.equal((await verify.query("SELECT id FROM couple_photos WHERE id=$1", [memoriesFixtures.privatePhoto])).rowCount, 0, "the other partner cannot read a private photo by ID");
+      assert.equal(await albumCard(fixtureUsers[partnerIndex],memoriesFixtures.privateAlbum),undefined);
+      const partnerMemories = await recall(fixtureUsers[partnerIndex],"2013-02-28","UTC");
+      assert.ok(partnerMemories.length && partnerMemories.every(p=>p.priority===2 && p.id!==memoriesFixtures.privatePhoto));
       assert.equal((await verify.query("SELECT id FROM couple_albums WHERE id=$1", [memoriesFixtures.privateAlbum])).rowCount, 0, "the other partner cannot read a private album by ID");
       assert.equal((await verify.query("SELECT photo_id FROM couple_album_photos WHERE photo_id=$1", [memoriesFixtures.privatePhoto])).rowCount, 0, "the other partner cannot read private album links");
       assert.equal((await verify.query("UPDATE couple_photos SET caption='stolen' WHERE id=$1", [memoriesFixtures.privatePhoto])).rowCount, 0, "the other partner cannot edit a private photo by ID");

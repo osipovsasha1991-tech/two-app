@@ -4,7 +4,7 @@ import { getCurrentUser } from "@/lib/session";
 import { consumeRateLimit, isSameOriginRequest, jsonTooManyRequests } from "@/lib/security";
 import { readBoundedJson } from "@/lib/request-input.mjs";
 import { parseChange } from "@/lib/shopping-sync";
-import { shoppingSnapshot, syncShopping } from "@/lib/shopping-server";
+import { deleteShoppingList, shoppingSnapshot, syncShopping } from "@/lib/shopping-server";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
@@ -210,11 +210,12 @@ export async function DELETE(request: Request) {
         return NextResponse.json({ error: "Список не найден." }, { status: 404 });
       }
       const count = await transaction.client.query("SELECT COUNT(*)::integer AS count FROM couple_entries WHERE couple_id=$1 AND shopping_list_id=$2 AND kind='collection' AND collection_category='shopping'", [transaction.coupleId, id]);
-      if (Number(count.rows[0]?.count) > 0) {
+      const deleteItems = new URL(request.url).searchParams.get("deleteItems") === "1";
+      if (!deleteItems && Number(count.rows[0]?.count) > 0) {
         await transaction.client.query("ROLLBACK");
         return NextResponse.json({ error: "Сначала переместите или удалите товары из списка." }, { status: 409 });
       }
-      await transaction.client.query("DELETE FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2", [transaction.coupleId, id]);
+      await deleteShoppingList(transaction.client,transaction.coupleId,id,deleteItems);
       await transaction.client.query("COMMIT");
       return NextResponse.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {

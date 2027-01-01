@@ -1,6 +1,7 @@
 import { buildVehicleEvents, vehicleSelect } from "@/lib/vehicle-core.mjs";
 import { birthdaySources } from "@/lib/birthday-sources";
 import { randomUUID } from "node:crypto";
+import { selectMemories } from "@/lib/photo-overview.mjs";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
@@ -143,13 +144,7 @@ export async function GET(request: Request) {
         const index = result.rows.length ? Math.floor(Date.now() / (7 * 86400000)) % result.rows.length : -1;
         return index >= 0 ? [{ category: result.rows[index].category_label, answer: result.rows[index].answer }] : [];
       },
-      recentMemories: async () => (await queryAtStage("load_recent_memories", "SELECT id, caption, taken_at, created_at FROM couple_photos ORDER BY created_at DESC LIMIT 3")).rows
-        .map((photo) => ({ ...photo, url: `/api/couples/photos/${photo.id}` })),
-      onThisDay: async () => (await queryAtStage("load_on_this_day", `SELECT id, caption, taken_at FROM couple_photos
-        WHERE taken_at IS NOT NULL AND EXTRACT(MONTH FROM taken_at)=EXTRACT(MONTH FROM CURRENT_DATE)
-          AND EXTRACT(DAY FROM taken_at)=EXTRACT(DAY FROM CURRENT_DATE)
-          AND EXTRACT(YEAR FROM taken_at)<EXTRACT(YEAR FROM CURRENT_DATE)
-        ORDER BY taken_at DESC LIMIT 3`)).rows.map((photo) => ({ ...photo, url: `/api/couples/photos/${photo.id}` })),
+      recentMemories: () => selectMemories(queryAtStage.bind(null,"load_recent_memories"), couple?.id, user.id, timeZone, todayDate),
       financeOverview: async () => (await queryAtStage("load_finance", `SELECT currency,SUM(amount)::numeric(18,4)::text AS amount,COUNT(*)::int AS "expenseCount"
         FROM couple_finance_expenses WHERE couple_id=(SELECT couple_id FROM couple_members WHERE user_id=$1 LIMIT 1)
           AND paid_on >= date_trunc('month', CURRENT_DATE)::date GROUP BY currency ORDER BY currency`, [user.id])).rows,
@@ -158,6 +153,8 @@ export async function GET(request: Request) {
     });
 
     const data = sections.data as Record<string, unknown>;
+    const memories = data.recentMemories as Array<{priority:number}> | undefined;
+    const memoryPeriod = memories?.[0]?.priority === 0 ? "day" : memories?.[0]?.priority === 1 ? "month" : "random";
     const relationship = data.relationship as { sourceId?: string; daysTogether: number | null; daysInTwo: number | null; daysFromRelationshipStart: boolean; duration: { years: number; months: number; days: number } | null; startDate: string | null } | undefined;
     return NextResponse.json({
       couple: couple ? {
@@ -170,8 +167,11 @@ export async function GET(request: Request) {
       ...(Object.hasOwn(data, "nextTasks") ? { nextTasks: data.nextTasks } : {}),
       ...(Object.hasOwn(data, "partnerWishlist") ? { partnerWishlist: data.partnerWishlist } : {}),
       ...(Object.hasOwn(data, "suggestions") ? { suggestions: data.suggestions } : {}),
-      ...(Object.hasOwn(data, "recentMemories") ? { recentMemories: data.recentMemories } : {}),
-      ...(Object.hasOwn(data, "onThisDay") ? { onThisDay: data.onThisDay } : {}),
+      ...(memories ? {
+        memoryDay:todayDate, memoryPeriod,
+        recentMemories:memoryPeriod === "day" ? [] : memories,
+        onThisDay:memoryPeriod === "day" ? memories : [],
+      } : {}),
       ...(Object.hasOwn(data, "financeOverview") ? { financeOverview: data.financeOverview } : {}),
       errors: sections.errors,
     }, { headers: noStore });

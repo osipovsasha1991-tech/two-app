@@ -76,6 +76,7 @@ export type HomeSummary = {
   nextTasks?: Array<{ id: string; title: string; dueDate: string; priority: string; assignee: string }>;
   partnerWishlist?: Array<{ id: string; title: string; category: string; priority: number }>;
   suggestions?: Array<{ category: string; answer: string }>;
+  memoryPeriod?: "day" | "month" | "random";
   recentMemories?: Array<{ id: string; caption: string; taken_at: string | null; url: string }>;
   onThisDay?: Array<{ id: string; caption: string; taken_at: string; url: string }>;
   financeOverview?: Array<{ currency: string; amount: string; expenseCount: number }>;
@@ -680,6 +681,26 @@ export default function Home() {
     return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", resume); window.removeEventListener("focus", refresh); window.removeEventListener(CALENDAR_DATA_UPDATED_EVENT, refresh); };
   }, [checkingAuth, couple?.id, homeSummaryRetryCount]);
 
+  const anniversary = !!homeSummary?.onThisDay?.length;
+  const memories = anniversary ? homeSummary?.onThisDay : homeSummary?.recentMemories;
+  const memoryTitle = anniversary ? "В этот день год назад" :
+    homeSummary?.memoryPeriod === "month" ? "В этом месяце год назад" : "Недавние воспоминания";
+  const memorySection = homeSummary?.errors?.includes("recentMemories") ? (
+    <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминания.</p>
+      <button type="button" onClick={retryHomeSummary}>Повторить</button></section>
+  ) : memories?.length ? (
+    <section className="rounded-[1.75rem] border border-[var(--line)] p-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-serif text-2xl">{memoryTitle}</h2>
+        <button type="button" onClick={() => activateTab("memories")} className="text-sm">Все фото</button>
+      </div>
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        {memories.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Момент из вашей истории"}
+          width={240} height={240} onOpen={() => openRecentMemory(photo.id)}
+          containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}
+      </div>
+    </section>
+  ) : null;
   const firstEvent = homeSummary?.nextEvents?.[0];
   useEffect(() => {
     if (!firstEvent || firstEvent.allDay) return;
@@ -735,7 +756,7 @@ export default function Home() {
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             {homeDesign !== "classic" ? (
               <StyledHome design={homeDesign} key={profileId+":"+couple?.id} account={profileId} active={activeTab==="home"} summary={homeSummary} failed={homeSummaryLoadError}
-                retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")}
+                retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")} memories={memorySection}
                 hasCouple={!!couple} name={coupleNames || couple?.name || profileName || "Ваше пространство"} />
             ) : <div className="home-overview">
               <section className="welcome relative has-[img]:pr-16">
@@ -806,13 +827,10 @@ export default function Home() {
               {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("partnerWishlist") ? <section role="status" className="home-section-error"><p>Не удалось загрузить желания партнёра.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.partnerWishlist?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{item.category} · желание партнёра</span></button>)}</div></section>}
-              {homeSummary?.errors?.includes("recentMemories") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминания.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : !!homeSummary?.recentMemories?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><div className="flex items-center justify-between gap-3"><div><p className="eyebrow">ВАША ИСТОРИЯ</p><h2 className="mt-2 font-serif text-2xl">Недавние моменты</h2></div><button type="button" onClick={() => activateTab("memories")} className="text-sm text-[var(--color-primary)]">Все воспоминания</button></div><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.recentMemories.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Момент из вашей истории"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
+              {memorySection}
               {couple && <CoupleEntries kind="plan" title="В планах" compact />}
               {homeSummary?.errors?.includes("suggestions") ? <section role="status" className="home-section-error"><p>Не удалось загрузить подсказку.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.suggestions?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
-              {homeSummary?.errors?.includes("onThisDay") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминание за этот день.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
 
             </div>
         </div>}

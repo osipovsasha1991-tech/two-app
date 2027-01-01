@@ -119,12 +119,15 @@ test("collection migration is additive, repeatable, and pair-scopes new records"
   for (const object of ["couple_shopping_lists", "couple_habit_completions", "shopping_list_id", "two_couple_habit_completions_delete"]) assert.ok(schema.includes(object), `schema missing ${object}`);
 });
 
-test("shopping list API serializes pair writes and never deletes lists with items", () => {
+test("shopping list API serializes pair writes and requires explicit consent to delete items", async () => {
   assert.match(listsApi, /isSameOriginRequest/u);
   assert.match(listsApi, /SELECT id FROM couples WHERE id=\$1 FOR UPDATE/u);
   assert.match(listsApi, /lower\(name\)=lower\(\$2\)/u);
   assert.match(listsApi, /SELECT COUNT\(\*\)::integer AS count FROM couple_entries/u);
-  assert.ok(listsApi.includes("if (Number(count.rows[0]?.count) > 0)"));
+  assert.ok(listsApi.includes('searchParams.get("deleteItems") === "1"'));
+  assert.ok(listsApi.includes("if (!deleteItems && Number(count.rows[0]?.count) > 0)"));
+  const server = await readFile(new URL("../src/lib/shopping-server.ts",import.meta.url),"utf8");
+  assert.match(server,/if \(deleteItems\)[\s\S]*DELETE FROM couple_entries WHERE couple_id=\$1 AND shopping_list_id=\$2[\s\S]*collection_category='shopping'[\s\S]*DELETE FROM couple_shopping_lists WHERE couple_id=\$1 AND id=\$2/u);
   assert.match(listsApi, /Сначала переместите или удалите товары/u);
   assert.match(listsApi, /WHERE couple_id=\$1 AND id=\$2/u);
   assert.match(listsApi, /Cache-Control.*no-store/u);

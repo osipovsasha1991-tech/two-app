@@ -30,6 +30,16 @@ export async function shoppingSnapshot(request: Request, userId: string, coupleI
   return response;
 }
 
+// Both write paths hold the membership and pair locks for the whole transaction.
+// The FK alone would leave unassigned products behind.
+export async function deleteShoppingList(client: PoolClient, coupleId: string, id: string, deleteItems: boolean) {
+  if (deleteItems) {
+    await client.query(`DELETE FROM couple_entries WHERE couple_id=$1 AND shopping_list_id=$2
+      AND kind='collection' AND collection_category='shopping'`, [coupleId,id]);
+  }
+  await client.query("DELETE FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2", [coupleId,id]);
+}
+
 // The caller holds the same pair / membership locks as legacy list and entry
 // writers. Entity UUIDs are stable across retries and across dependent creates.
 export async function syncShopping(client: PoolClient, userId: string, coupleId: string, input: Change) {
@@ -40,7 +50,7 @@ export async function syncShopping(client: PoolClient, userId: string, coupleId:
   const row = target(change);
   if (!isItem(row)) {
     if (!after) {
-      await client.query("DELETE FROM couple_shopping_lists WHERE couple_id=$1 AND id=$2", [coupleId,row.id]);
+      await deleteShoppingList(client,coupleId,row.id,change.deleteItems === true);
     } else if (before) {
       await client.query("UPDATE couple_shopping_lists SET name=$3, updated_at=now() WHERE couple_id=$1 AND id=$2",
         [coupleId,row.id,row.name]);
