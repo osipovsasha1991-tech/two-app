@@ -189,11 +189,14 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (pendingScrollRestore.current === null) return;
     const scrollY = pendingScrollRestore.current;
     pendingScrollRestore.current = null;
-    requestAnimationFrame(() => window.scrollTo({ top: scrollY, behavior: "instant" }));
-  }, [activeTab]);
+    // A vehicle deep link scrolls to its panel on mount, including the list-only
+    // link (empty string). Restoring the tab position would undo that scroll.
+    if (scrollY === null || vehicleTarget !== null) return;
+    const frame = requestAnimationFrame(() => window.scrollTo({ top: scrollY, behavior: "instant" }));
+    return () => cancelAnimationFrame(frame);
+  }, [activeTab, vehicleTarget]);
 
   function openPartnerWishlistItem(itemId: string) {
     setProfileSection("wishlist");

@@ -94,7 +94,11 @@ test("the app link opens the vehicle list without a selected car", async ({ page
   await vehicleFixture(page);
   await page.goto("/space?tab=profile&vehicles=1");
   const panel = page.getByRole("region", { name: "Автомобиль", exact: true });
-  await expect(panel.getByRole("button", { name: "Автомобили", exact: true })).toBeInViewport();
+  const card = panel.getByRole("button", { name: "Автомобили", exact: true });
+  await expect(card).toHaveAttribute("aria-expanded", "true");
+  // Include a full paint so a pending scroll restoration cannot mask a broken link.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(card).toBeInViewport();
   await expect(panel.getByRole("button", { name: "Добавить автомобиль" })).toBeVisible();
   await expect(panel.getByText("Автомобиль больше недоступен.")).toHaveCount(0);
 });
