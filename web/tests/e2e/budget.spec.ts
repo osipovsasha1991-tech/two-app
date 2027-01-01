@@ -56,8 +56,8 @@ test("monthly check, early payment, undo and fresh February",async({page},info)=
   const internet=scope.getByRole("checkbox",{name:/Интернет/});
   await internet.click();
   await expect(internet).toBeChecked();
-  await expect(internet).toContainText("Оплачено 5 января");
-  await expect(scope.getByRole("button",{name:/Связь.*15 января/})).toBeVisible();
+  await expect(scope.getByRole("button",{name:/Интернет.*Оплачено 5 января/})).toBeVisible();
+  await expect(scope.getByRole("button",{name:/Связь.*15 января ·/})).toBeVisible();
   await scope.screenshot({path:info.outputPath("paid.png")});
   await scope.getByRole("button",{name:"Следующий месяц"}).click();
   await expect(internet).not.toBeChecked();
@@ -65,7 +65,50 @@ test("monthly check, early payment, undo and fresh February",async({page},info)=
   await expect(internet).toBeChecked();
   await internet.click();
   await expect(internet).not.toBeChecked();
-  await expect(scope.getByRole("button",{name:/Интернет.*10 января/})).toBeVisible();
+  await expect(scope.getByRole("button",{name:/Интернет.*10 января ·/})).toBeVisible();
+});
+
+test("Из главной в платёж и расходы — без повтора и автоматической галочки",async({page},info)=>{
+  test.setTimeout(80000);
+  await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+  const book=await open(page,true);
+  const records:Record<string,unknown>[]=[];
+  await page.route("**/api/couples/finance**",route=>{
+    const req=route.request();
+    if(new URL(req.url()).pathname!=="/api/couples/finance")return route.fallback();
+    if(req.method()==="POST"){
+      records.push({...req.postDataJSON(),id:"exp",splits:[]});
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.fulfill({json:{members:[{userId:book.viewer,displayName:"Саша"}],expenses:records,spending:[],categories:[]}});
+  });
+  const home=page.locator(".bottom-nav").getByRole("button",{name:"Сегодня"});
+  await home.click();
+  const strip=page.getByRole("region",{name:"Общий финансовый план"});
+  await strip.getByRole("button",{name:/10 января · Интернет/}).click();
+  const detail=page.getByRole("dialog",{name:"Интернет"});
+  await expect(detail.getByText("Ежемесячный платёж")).toBeVisible();
+  await detail.screenshot({path:info.outputPath("payment.png"),scale:"css"});
+  await detail.getByRole("button",{name:"Записать в расходы"}).click();
+  const expense=page.getByRole("dialog",{name:"Добавить расход"});
+  await expect(expense.getByLabel("Сумма",{exact:true})).toHaveValue("900");
+  await expect(expense.getByLabel("За что заплатили")).toHaveValue("Интернет");
+  await expect(expense.getByLabel("Комментарий")).toHaveValue("Платёж по плану · 2027-01-10 · Интернет");
+  expect(records).toHaveLength(0);
+  await expense.getByRole("button",{name:"Добавить расход"}).click();
+  await expect(expense).toHaveCount(0);
+  const panel=page.getByRole("region",{name:"Финансовый план"});
+  await expect(panel.getByRole("checkbox",{name:"Интернет"})).not.toBeChecked();
+  await panel.getByRole("button",{name:/Интернет.*До 10 января/}).click();
+  await expect(detail.getByText("Расход записан")).toBeVisible();
+  await expect(detail.getByRole("button",{name:"Записать в расходы"})).toHaveCount(0);
+  await detail.getByRole("button",{name:"Закрыть окно"}).click();
+  await home.click();
+  await expect(strip).toContainText("15 января · Связь");
+  await strip.getByRole("button",{name:/15 января · Связь/}).click();
+  await page.getByRole("button",{name:"Изменить запись"}).click();
+  await expect(page.getByRole("dialog").getByRole("button",{name:"Готово"})).toBeVisible();
+  expect(records).toHaveLength(1);
 });
 
 test("Расход пары открывается отдельно, сохраняется и не попадает в личный план",async({page})=>{

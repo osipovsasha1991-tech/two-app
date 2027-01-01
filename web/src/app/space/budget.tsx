@@ -12,7 +12,7 @@ import {
   type Bill,type BudgetEvent,type BudgetPlan,type BudgetReply,type Debt,type Goal,type Income
 } from "@/lib/budget.mjs";
 import styles from "./budget.module.css";
-import {useAmounts,monthDetails,shortDate,isRecorded,showMoney} from "./plan-preview";
+import {useAmounts,monthDetails,shortDate,isRecorded,showMoney,paymentReference} from "./plan-preview";
 
 type Scope="couple"|"personal";
 type Item={row:Bill|Debt;index:number};
@@ -110,7 +110,7 @@ function Goals({g,set}:{g:Goal;set:(v:Goal)=>void}){
   </>;
 }
 
-type PlanMode={offset?:number;daily?:boolean;edit?:boolean};
+type PlanMode={offset?:number;daily?:boolean;edit?:boolean;change?:BudgetEvent};
 function Projection({plan,names,edit,remove,mode}:{plan:BudgetPlan;names:string[];edit:()=>void;remove:()=>void;mode?:PlanMode}){
   const [offset,setOffset]=useState(mode?.offset??0);
   const [daily,setDaily]=useState(mode?.daily??false);
@@ -162,14 +162,20 @@ function Projection({plan,names,edit,remove,mode}:{plan:BudgetPlan;names:string[
 
 function Planner({data,initial,close,update,mode}:{data:BudgetReply;initial:Scope|null;mode?:PlanMode;close:()=>void;update:(x:BudgetReply)=>void}){
   const [scope,setScope]=useState<Scope|null>(initial);
-  const [page,setPage]=useState(initial?(data[initial]?mode?.edit?5:6:1):0);
-  const [person,setPerson]=useState(0);
-  const [quick,setQuick]=useState(false);
+  const target=mode?.change;
+  const plan=initial?data[initial]?.plan:undefined;
+  const step=target?.kind==="bills"?3:target?.kind==="debts"?2:target?.kind==="income"?1:4;
+  const [page,setPage]=useState(initial?(data[initial]?target?step:mode?.edit?5:6:1):0);
+  const [person,setPerson]=useState(target?.kind==="income"?target.index:0);
+  const [quick,setQuick]=useState(!!target);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [conflict,setConflict]=useState(false);
-  const [item,setItem]=useState<Item|null>(null);
-  const [income,setIncome]=useState(emptyIncome);
-  const [goal,setGoal]=useState(emptyGoal);
+  const [item,setItem]=useState<Item|null>(()=>{
+    if(!plan||!target||(target.kind!=="bills"&&target.kind!=="debts"))return null;
+    return {row:plan[target.kind][target.index],index:target.index};
+  });
+  const [income,setIncome]=useState(()=>plan?.income[person]??emptyIncome());
+  const [goal,setGoal]=useState(()=>plan?.goal??emptyGoal());
   const [plans,setPlans]=useState(()=>{
     const start=monthKey(current(),1);
     return {couple:data.couple?.plan??newBudget(start,true),personal:data.personal?.plan??newBudget(start,false)};
@@ -327,8 +333,16 @@ const civilDay=()=>{
   return current()+"-"+String(now.getDate()).padStart(2,"0");
 };
 const dateLabel=(date:string)=>new Date(date+"T12:00:00").toLocaleDateString("ru-RU",{day:"numeric",month:"long"});
-function Payments({data,scope,notes,update,refresh,open}:{data:BudgetReply;scope:Scope;notes:Set<string>;update:(x:BudgetReply)=>void;refresh:()=>void;open:(scope:Scope,mode:PlanMode)=>void}) {
-  const [offset,setOffset]=useState(0);
+type RecordPayment = (entry:BudgetEvent,reference:string)=>void;
+function Payments({data,scope,notes,update,refresh,open,onRecord}:{onRecord?:RecordPayment;data:BudgetReply;scope:Scope;notes:Set<string>;update:(x:BudgetReply)=>void;refresh:()=>void;open:(scope:Scope,mode:PlanMode)=>void}) {
+  const {link,clearLink}=useAmounts();
+  const [selected,select]=useState<BudgetEvent|undefined>(scope==="couple"?link.entry:undefined);
+  useEffect(()=>{if(link.entry)clearLink()},[link,clearLink]);
+  const [offset,setOffset]=useState(()=>{
+    const schedule=data[scope]?.plan;
+    if(!selected||!schedule)return 0;
+    return Math.min(11,Math.max(0,distance(monthDetails(schedule).month,selected.date)));
+  });
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState("");
   const [all,setAll]=useState(false);
@@ -339,6 +353,11 @@ function Payments({data,scope,notes,update,refresh,open}:{data:BudgetReply;scope
   if(!record)return null;
   const {plan,revision}=record;
   const m=monthDetails(plan,offset);
+  // Only open a fresh occurrence in the current plan. A partner may have
+  // changed or removed the entry since the home summary was read.
+  const detailEntry=selected&&m.events.find(e=>e.kind===selected.kind&&e.index===selected.index&&
+    e.title===selected.title&&e.date===selected.date&&e.value===selected.value);
+  const reference=detailEntry&&scope==="couple"?paymentReference(detailEntry,m.events):"";
   const payments=m.events.filter(e=>e.value<0&&(e.kind==="bills"||e.kind==="debts"));
   const upcoming=m.events.filter(e=>!e.paidOn&&e.date>=civilDay()&&e.value!==0&&
     (scope==="personal"||!isRecorded(e,m.events,notes))).slice(0,3);
@@ -387,7 +406,7 @@ function Payments({data,scope,notes,update,refresh,open}:{data:BudgetReply;scope
       <div className={styles.listTitle}><h3>Ближайшие</h3>
         <button disabled={hidden} onClick={()=>open(scope,{offset,daily:true})}>По дням ›</button>
       </div>
-      {upcoming.map((e,i)=><button disabled={hidden} className={styles.upcomingRow} key={i} onClick={()=>open(scope,{offset,daily:true})}>
+      {upcoming.map((e,i)=><button disabled={hidden} className={styles.upcomingRow} key={i} onClick={()=>select(e)}>
         <span aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           <path d={e.kind==="goal"?"M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l9-9m-4 0v4h4":e.kind==="income"?"M12 3v15m-6-6 6 6 6-6M4 21h16":
             e.kind==="bills"&&plan.bills[e.index].cat===1?"M2 9q10-9 20 0M5 12q7-6 14 0M8 15q4-3 8 0M12 18v1":"M3 5h18v14H3ZM3 10h18M6 15h4"}/>
@@ -401,21 +420,48 @@ function Payments({data,scope,notes,update,refresh,open}:{data:BudgetReply;scope
       <h3>Обязательные платежи</h3>
       <small aria-live="polite">{monthTitle} · Оплачено {payments.filter(e=>!!e.paidOn).length} из {payments.length}</small>
       {payments.slice(0,all?undefined:4).map(e=>
-        <button disabled={hidden} className={styles.payment} key={e.kind+e.index} role="checkbox" aria-checked={!!e.paidOn} onClick={()=>void mark(e)}>
-          <span aria-hidden="true">{e.paidOn?"✓":""}</span>
+        <div className={styles.payment} key={e.kind+e.index}>
+          <button type="button" className={styles.check} disabled={hidden} role="checkbox" aria-label={e.title}
+            aria-checked={!!e.paidOn} onClick={()=>void mark(e)}>
+            <span aria-hidden="true">{e.paidOn?"✓":""}</span>
+          </button>
+          <button type="button" className={styles.paymentInfo} disabled={hidden} onClick={()=>select(e)}>
           <span>{e.paidOn?<s>{e.title}</s>:e.title}
             <small>{e.paidOn?"Оплачено "+dateLabel(e.paidOn):"До "+dateLabel(e.date)}</small>
           </span>
           <b>{e.approx?"≈ ":""}{amount(-e.value)}</b>
-        </button>)}
+          </button>
+        </div>)}
       {payments.length>4&&<button className={styles.soft} onClick={()=>setAll(!all)}>{all?"Свернуть":"Все платежи · "+payments.length}</button>}
     </div>}
+    {selected&&!hidden&&<AppDialog title={detailEntry?.title??"План обновился"} onClose={()=>select(undefined)}>
+      {detailEntry?<div className={styles.flow}>
+        <h2>{amount(Math.abs(detailEntry.value))}</h2>
+        <small>{detailEntry.kind==="income"?"Поступление":detailEntry.kind==="goal"?"Перевод в копилку":
+          detailEntry.kind==="debts"?"Платёж по кредиту":"Ежемесячный платёж"}</small>
+        <div className={styles.sheet}>
+          <p>По плану <b>{label(detailEntry.date)}</b></p>
+          <p>{detailEntry.value>0?"Получатель":"Участник"} <b>{detail(detailEntry)}</b></p>
+          {detailEntry.paidOn&&<p>Оплачено {dateLabel(detailEntry.paidOn)}</p>}
+        </div>
+        <small>{scope==="couple"?"Общий план виден вам обоим.":"Этот план видите только вы."}</small>
+        <button type="button" className={styles.primary} onClick={()=>{
+          select(undefined);open(scope,{offset,change:detailEntry});
+        }}>Изменить запись</button>
+        {reference&&notes.has(reference)?<p>Расход записан</p>:reference&&m.month===current()&&<>
+          <button type="button" className={styles.soft} disabled={!onRecord} onClick={()=>{
+            select(undefined);onRecord?.(detailEntry,reference);
+          }}>Записать в расходы</button>
+          <small>Расход увидите оба. Галочка оплаты и сумма по плану не изменятся.</small>
+        </>}
+      </div>:<p>Запись изменилась. Выберите её заново в плане.</p>}
+    </AppDialog>}
     {problem&&<p role="alert">{problem}</p>}
     <button className={styles.modify} disabled={hidden} onClick={()=>open(scope,{offset,edit:true})}>Изменить план</button>
   </fieldset>;
 }
 
-export default function BudgetPanel({notes=new Set<string>(),onPersonal}:{notes?:Set<string>;onPersonal?:(personal:boolean)=>void}){
+export default function BudgetPanel({notes=new Set<string>(),onPersonal,onRecord}:{onRecord?:RecordPayment;notes?:Set<string>;onPersonal?:(personal:boolean)=>void}){
   const offline=useOfflineState()?.disconnected===true;
   const [data,setData]=useState<BudgetReply|null>(null);
   const [error,setError]=useState(false),[retry,setRetry]=useState(0);
@@ -441,7 +487,7 @@ export default function BudgetPanel({notes=new Set<string>(),onPersonal}:{notes?
         {s==="personal"?"Личный":"Общий"}
       </button>)}</div>}
       {scope==="personal"&&<small>Личный план видите только вы</small>}
-      {data[scope]?<Payments key={data.viewer+scope} scope={scope} notes={notes}
+      {data[scope]?<Payments key={data.viewer+scope} scope={scope} notes={notes} onRecord={onRecord}
         data={data} update={setData} refresh={()=>setRetry(r=>r+1)} open={(scope,mode)=>setOpen({scope,mode})}/>
         :<div className={styles.blank}>
           <h2>{scope==="personal"?"Личный план":"Общий план"}</h2>
