@@ -184,7 +184,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     await homeImage.scrollIntoViewIfNeeded();
     expect(await homeImage.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; })).toBeGreaterThan(0);
 
-    await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
+    await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
     const galleryImage = page.locator('img[alt="two-photo-jpeg.jpg"]');
     await expect(galleryImage).toBeVisible();
     await galleryImage.scrollIntoViewIfNeeded();
@@ -241,7 +241,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
         } else await page.keyboard.press("Escape");
       });
       await expect(photoDialog).toHaveCount(0);
-      const memoriesTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" });
+      const memoriesTab = page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" });
       await expect(memoriesTab).toHaveAttribute("aria-current", "page");
       await expect(memoriesTab).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.body.style.overflow)).not.toBe("hidden");
@@ -263,7 +263,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
 
     await partnerPage.goto(`${appOrigin}/space`);
     await expect(partnerPage.locator("main.app-shell")).toBeVisible();
-    await partnerPage.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
+    await partnerPage.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
     const partnerImage = partnerPage.locator('img[alt="two-photo-jpeg.jpg"]');
     await expect(partnerImage).toBeVisible();
     await partnerImage.scrollIntoViewIfNeeded();
@@ -290,7 +290,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
         await route.abort();
       });
       await fresh.goto(`${appOrigin}/space`);
-      await fresh.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Воспоминания" }).click();
+      await fresh.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
       const failingPhotoCard = fresh.locator("article").filter({ hasText: "two-photo-jpeg.jpg" }).first();
       await expect(failingPhotoCard).toBeVisible();
       await failingPhotoCard.scrollIntoViewIfNeeded();

@@ -1,7 +1,8 @@
 import Image from "next/image";
 import { useState } from "react";
 import { russianDayCount } from "@/lib/home-summary-core.mjs";
-import type { CoupleMember, HomeSummary } from "./page";
+import type { HomeSummary } from "./page";
+import { HomePlan, useAmounts } from "./plan-preview";
 import s from "./home-design.module.css";
 
 const designs = [
@@ -56,17 +57,21 @@ export function HomeDesignPicker({ account, value, onChange }: {
   </fieldset>;
 }
 
-const links = [
-  ["calendar", "Календарь", "M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4"],
-  ["memories", "Воспоминания", "M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M16 8h1"],
-  ["collection", "Дела", "M2 9l5-6h10l5 6-10 12z M2 9h20 M12 21L8 9l4-6 4 6z"],
-  ["profile", "Профиль", "M4 21a8 8 0 0 1 16 0 M12 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8"],
+const shortcuts = [
+  ["shopping","Покупки","M3 9h18l-2 11H5L3 9ZM2 9h20M6 9l4-6m8 6-4-6M9 12v5m3-5v5m3-5v5"],
+  ["finance","Финансы","M5 5h14q3 0 3 3v8q0 3-3 3H5q-3 0-3-3V8q0-3 3-3ZM2 10h20M6 15h4"],
+  ["trips","Поездки","M2 10l4 1 4-1-4-7h3l6 7h5q4 2 0 4h-5l-6 7H6l4-7-4-1-4 1 1-2Z"],
+  ["recipe","Рецепты","M4 3v6q0 2 3 2t3-2V3M7 3v18M18 21v-8h-4q0-8 4-10Z"],
 ] as const;
 
+export function openSection(module:string) {
+  window.dispatchEvent(new CustomEvent("two:navigate",{detail:{tab:"collection",module}}));
+}
 type Props = {
   design: Exclude<HomeDesign, "classic">;
   name: string;
-  members: CoupleMember[];
+  account: string;
+  active: boolean;
   hasCouple: boolean;
   summary: HomeSummary | null;
   failed: boolean;
@@ -74,72 +79,63 @@ type Props = {
   navigate: (tab: string) => void;
   setup: () => void;
 };
-
 function openCalendar(event?: NonNullable<HomeSummary["nextEvents"]>[number]) {
   const action = event ? { eventId: event.id, eventDate: event.startsAt } : { createEvent: true };
   window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", ...action } }));
 }
 
-export function StyledHome({ design, name, members, hasCouple, summary, failed, retry, navigate, setup }: Props) {
-  const night = design === "night";
-  const today = design === "today";
+export function Shortcuts(){
+  return <section className={s.quick}>
+    <div><h2>Под рукой</h2><button onClick={()=>openSection("")}>Все дела</button></div>
+    <nav aria-label="Под рукой">{shortcuts.map(([id,label,path])=>
+      <button key={id} onClick={()=>openSection(id)}>
+        <span><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill={id==="trips"?"currentColor":"none"} stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round"><path d={path}/></svg></span>
+        {label}
+      </button>)}</nav>
+  </section>;
+}
+
+export function StyledHome({ design, name, account, active, hasCouple, summary, failed, retry, navigate, setup }: Props) {
+  const {hidden}=useAmounts();
+  const [expanded,setExpanded]=useState(false);
   const cover = summary?.couple?.coverPhotoUrl;
   const event = summary?.nextEvents?.[0];
   const eventError = failed || summary?.errors?.includes("nextEvents");
-  const count = summary?.errors?.includes("relationship")
-    ? <button className={s.retry} onClick={retry}>Обновить счётчик</button>
-    : hasCouple && summary?.daysTogether != null
-      ? russianDayCount(summary.daysTogether) + (summary.daysFromRelationshipStart ? " вместе" : " в TWO")
-      : null;
-
-  const featured = <section aria-label="Ближайшее событие" className={s.event}>
-    <button disabled={!eventError && !summary} onClick={eventError ? retry : () => openCalendar(event)}>
-      <small>{eventError ? "Не удалось обновить планы" : event?.relativeDate || "Ближайшее событие"}</small>
-      <strong>{eventError ? "Повторить" : event?.title || (summary ? "Создать событие" : "Загружаем…")}</strong>
-      {!eventError && event && <time dateTime={event.startsAt}>{new Date(event.startsAt).toLocaleString("ru-RU", {
-        day: "numeric", month: "long", ...(event.allDay ? { timeZone: "UTC" } : { hour: "2-digit", minute: "2-digit" }),
-      })}</time>}
-      <span aria-hidden="true">→</span>
-    </button>
-  </section>;
-
+  const count = hasCouple && summary?.daysTogether != null
+    ? russianDayCount(summary.daysTogether) + (summary.daysFromRelationshipStart ? " вместе" : " в TWO")
+    : null;
+  const date=event&&new Date(event.startsAt);
+  const title=event?.title.replace(/[\d\s.,]+₽/gu,value=>hidden?" ••• ₽":value);
   return <div className={s.home} data-design={design}>
-    <header className={s.intro}>
-      {!today && <div className={s.cover}>
-        {cover && <Image src={cover} alt="Общая фотография пары" width={1200} height={600} unoptimized />}
-        {night && <div>{count || (hasCouple ? "Наша история" : "Мой мир")}</div>}
-      </div>}
-      <div className={s.people}>
-        {members.map((member, index) => {
-          const label = member.display_name?.trim() || "Участник TWO";
-          return <div key={member.user_id}>
-            {night && index === 1 && <span aria-hidden="true">♡</span>}
-            {member.avatar_url
-              ? <Image unoptimized width={90} height={90} src={member.avatar_url} alt={label} />
-              : <b aria-hidden="true">{Array.from(label)[0].toLocaleUpperCase("ru")}</b>}
-            {night && label}
-          </div>;
-        })}
-      </div>
-      <div className={night ? "sr-only" : s.title}>
-        <h1>{name}</h1>
-        {!night && count && <div>{count}</div>}
-      </div>
+    <header className={s.cover}>
+      {cover && <Image src={cover} alt="Общая фотография пары" width={1200} height={600} unoptimized />}
+      <button className={s.photo} aria-label="Открыть фотографии" onClick={()=>navigate("memories")}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m4 17 5-4 3 2 4-5 5 6"/></svg>
+      </button>
+      <button className={s.story} onClick={summary?.errors?.includes("relationship")?retry:()=>setExpanded(!expanded)} aria-expanded={expanded}>
+        <span>{name.replace(" & "," и ")}</span>
+        <strong>{summary?.errors?.includes("relationship")?"Обновить счётчик":count || (hasCouple?"Наша история":"Мой мир")}</strong>
+        <i aria-hidden="true"/>
+      </button>
     </header>
-    {!hasCouple && <button className={s.action} onClick={setup}>Создать или присоединиться</button>}
-    {today && featured}
-    <nav className={s.links} aria-label="Ваш мир">
-      {links.map(([tab, title, path]) => {
-        if (today && tab === "profile") return null;
-        const banner = today && tab === "memories";
-        return <button key={tab} onClick={() => navigate(tab)} data-tab={tab}>
-          {(!today || banner) && <Image unoptimized src={banner ? cover || "/home/road.webp" : `/home/${tab}.webp`} width={506} height={334} alt="" />}
-          {design !== "editorial" && !banner && <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round"><path d={path} /></svg>}
-          <span>{title}</span>
-        </button>;
-      })}
-    </nav>
-    {!today && featured}
-    {(event || eventError) && <button onClick={() => openCalendar()} className={s.action}>＋ Создать событие</button>}
+    {expanded&&<div className={s.dates}>
+      <span>{summary?.relationshipStartDate?"Вместе с "+new Date(summary.relationshipStartDate+"T12:00:00").toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric"}):"Начало отношений"}</span>
+      <button onClick={()=>navigate("profile")}>Профиль ›</button>
+    </div>}
+    {hasCouple?<Shortcuts/>:<button className={s.setup} onClick={setup}>Создать или присоединиться</button>}
+    <section aria-label="Ближайшее событие" className={s.event}>
+      <button disabled={!eventError && !summary} onClick={eventError ? retry : () => openCalendar(event)}>
+        <small>{eventError?"Не удалось обновить планы":"Ближайшее событие"}</small>
+        <strong>{eventError?"Повторить":title||(summary?"Создать событие":"Загружаем…")}</strong>
+        {!eventError && event && date && <time dateTime={event.startsAt}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4M7 14h2m2 0h2m2 0h2"/></svg>
+          {date.toLocaleDateString("ru-RU",{day:"numeric",month:"long",timeZone:event.allDay?"UTC":undefined})}
+          {!event.allDay&&", "+date.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}
+          {event.relativeDate&&" · "+event.relativeDate}
+        </time>}
+        <span aria-hidden="true">→</span>
+      </button>
+    </section>
+    {hasCouple&&<HomePlan summary={summary} active={active} account={account} open={()=>openSection("finance")}/>}
   </div>;
 }

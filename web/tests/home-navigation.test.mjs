@@ -162,13 +162,13 @@ test("home block DOM order stays fixed on mobile and desktop despite data states
   const createEvent = home.indexOf('<div className="create-event-prompt', actions);
   const content = home.indexOf('<div className="home-content-grid">', createEvent);
   const shopping = home.indexOf('<Shopping home', content);
-  const trip = home.indexOf('ВАШЕ ПУТЕШЕСТВИЕ', content);
-  const tasks = home.indexOf('ВАШИ ДЕЛА', content);
+  const trip = home.indexOf('<section data-home-trip>', content);
+  const tasks = home.indexOf('<section data-home-tasks>', content);
   const wishlist = home.indexOf('ИДЕИ ДЛЯ ПАРТНЁРА', content);
   const memories = home.indexOf('Недавние моменты', content);
   assert.ok(welcome >= 0 && cover > welcome && days > feature && event > days);
-  assert.ok(createEvent > event && content > createEvent && shopping > content && trip > shopping);
-  assert.ok(trip > content && tasks > trip && wishlist > tasks && memories > wishlist);
+  assert.ok(createEvent > event && content > createEvent && trip > content && tasks > trip);
+  assert.ok(shopping > tasks && wishlist > shopping && memories > wishlist);
   assert.match(home, /homeSummary\?\.errors\?\.includes\("nextEvents"\)[\s\S]*Не удалось загрузить ближайшее событие[\s\S]*Повторить/u);
   assert.match(home, /homeSummaryLoadError \? <div[\s\S]*Не удалось обновить главную[\s\S]*retryHomeSummary/u);
 

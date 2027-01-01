@@ -6,6 +6,7 @@ import {NotificationDeviceProvider} from "../space/notification-device";
 import Messenger from "../space/messenger";
 import CouplePhotos from "../space/couple-photos";
 import CalendarView from "../space/calendar-view";
+import {FinanceVisibility} from "../space/plan-preview";
 import CollectionWorkspace from "../space/collection-workspace";
 import {OfflineProvider,OfflineStatus,useOfflineState} from "../space/offline-provider";
 import {Shopping} from "../space/shopping";
@@ -68,7 +69,7 @@ function Sections() {
 }
 
 export default function OfflineShell() {
-  return <OfflineProvider><ShoppingProvider><ConfirmationProvider>
+  return <OfflineProvider><ShoppingProvider><ConfirmationProvider><FinanceVisibility>
     <NotificationDeviceProvider account="" onSettings={noop}><Sections/></NotificationDeviceProvider>
-  </ConfirmationProvider></ShoppingProvider></OfflineProvider>;
+  </FinanceVisibility></ConfirmationProvider></ShoppingProvider></OfflineProvider>;
 }

@@ -403,11 +403,16 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     await removeEvent(request.id, scope, scope !== "series" && request.recurring ? request.occurrenceStart : undefined, scope === "future" && request.recurring ? request.occurrenceDate : undefined);
   }
 
-  return <section className="calendar-workspace mt-8 grid min-w-0 grid-cols-1 gap-6">
-    <div className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm sm:p-6">
+  return <section className="calendar-workspace grid min-w-0 grid-cols-1 gap-4">
+    <header className="two-calendar-title">
+      <h1>Календарь</h1>
+      <button type="button" onClick={goToday} className="text-sm">Сегодня</button>
+      <button type="button" aria-label="Добавить событие" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }}>＋</button>
+    </header>
+    <div className="two-month">
       <div className="flex items-center justify-between gap-2">
         <button type="button" aria-label="Предыдущий месяц" disabled={month.getFullYear() === CALENDAR_MIN_YEAR && month.getMonth() === 0} onClick={() => moveMonth(-1)} className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--line)] text-xl disabled:cursor-not-allowed disabled:opacity-40">‹</button>
-        <div className="min-w-0 text-center"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ ДАТЫ</p><h2 className="font-serif text-lg sm:text-2xl">
+        <div className="min-w-0 text-center"><h2 className="font-serif text-lg sm:text-2xl">
           <button type="button" className="min-h-11 first-letter:uppercase" aria-expanded={choosingPeriod}
             aria-controls="calendar-period" onClick={() => setChoosingPeriod(value => !value)}>
             {monthTitle.format(month).replace(/\s*г\.$/u, "")} <span aria-hidden="true">{choosingPeriod ? "⌃" : "⌄"}</span>
@@ -431,7 +436,6 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
           <svg aria-hidden="true" viewBox="0 0 16 16" className="pointer-events-none absolute right-2 top-1/2 z-10 size-3 -translate-y-1/2 text-[var(--muted)]" fill="none"><path d="m3 6 5 5 5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </label>
       </div>
-      <div className="mt-4 flex justify-center"><button type="button" onClick={goToday} className="rounded-full px-4 py-2 text-sm text-[var(--forest)] hover:bg-[var(--ivory)]">Сегодня</button></div>
       <div className="mt-4 grid grid-cols-7 border-b border-[var(--line)] pb-2 text-center text-xs text-[var(--muted)]">{weekdayNames.map((day) => <span key={day}>{day}</span>)}</div>
       <div className="grid grid-cols-7 gap-y-1 pt-2">
         {gridDays.map((day) => {
@@ -452,21 +456,19 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
           </button>;
         })}
       </div>
-      <button data-button-variant="primary" type="button" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }} className="mt-5 w-full rounded-xl bg-[var(--forest)] px-4 py-3.5 text-sm font-medium text-white hover:bg-[var(--forest-light)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">Добавить событие</button>
       {message && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{message}</p>}
       {savedReminder && <NotificationHint purpose="Чтобы получить напоминание о событии в выбранное время, разрешите уведомления." />}
       {loading && <p className="mt-3 text-center text-sm text-[var(--muted)]">Обновляем календарь…</p>}
     </div>
 
-    <div className="calendar-selected-day rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6">
-      <p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--gold)]">ВЫБРАННЫЙ ДЕНЬ</p>
+    <div className="calendar-selected-day">
       <h2 className="mt-2 font-serif text-2xl">{new Date(`${selectedDay}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "long" })}</h2>
       {selectedInfo && <p role="status" data-day-kind={selectedInfo.kind}
         className={`mt-2 text-sm font-medium ${selectedInfo.kind==="working" ? "text-[var(--forest)]" : "text-[var(--color-error)]"}`}>
         {selectedInfo.label}
       </p>}
       <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId}
-        key={event.occurrenceId} className="calendar-event-card relative rounded-2xl bg-[var(--ivory)] pb-1 pl-4 pr-1.5 pt-3">
+        key={event.occurrenceId} className="calendar-event-card relative rounded-2xl bg-[var(--paper)] pb-1 pl-4 pr-1.5 pt-3">
         {event.canEdit && !event.tripId && <EventActions busy={busy} edit={() => editEvent(event)} remove={() => askDelete(event)}/>}
         <div className={event.canEdit && !event.tripId ? "pr-11" : "pr-2"}>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

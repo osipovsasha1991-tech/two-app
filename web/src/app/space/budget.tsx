@@ -12,6 +12,7 @@ import {
   type Bill,type BudgetEvent,type BudgetPlan,type BudgetReply,type Debt,type Goal,type Income
 } from "@/lib/budget.mjs";
 import styles from "./budget.module.css";
+import {useAmounts,monthDetails,shortDate,isRecorded,showMoney} from "./plan-preview";
 
 type Scope="couple"|"personal";
 type Item={row:Bill|Debt;index:number};
@@ -109,9 +110,10 @@ function Goals({g,set}:{g:Goal;set:(v:Goal)=>void}){
   </>;
 }
 
-function Projection({plan,names,edit,remove}:{plan:BudgetPlan;names:string[];edit:()=>void;remove:()=>void}){
-  const [offset,setOffset]=useState(0);
-  const [daily,setDaily]=useState(false);
+type PlanMode={offset?:number;daily?:boolean;edit?:boolean};
+function Projection({plan,names,edit,remove,mode}:{plan:BudgetPlan;names:string[];edit:()=>void;remove:()=>void;mode?:PlanMode}){
+  const [offset,setOffset]=useState(mode?.offset??0);
+  const [daily,setDaily]=useState(mode?.daily??false);
   const i=Math.max(0,distance(plan.start,current()))+offset;
   const m=project(plan,i),open=openingAt(plan,i);
   const g=plan.goal;
@@ -158,9 +160,9 @@ function Projection({plan,names,edit,remove}:{plan:BudgetPlan;names:string[];edi
   </>;
 }
 
-function Planner({data,initial,close,update}:{data:BudgetReply;initial:Scope|null;close:()=>void;update:(x:BudgetReply)=>void}){
+function Planner({data,initial,close,update,mode}:{data:BudgetReply;initial:Scope|null;mode?:PlanMode;close:()=>void;update:(x:BudgetReply)=>void}){
   const [scope,setScope]=useState<Scope|null>(initial);
-  const [page,setPage]=useState(initial?6:0);
+  const [page,setPage]=useState(initial?(data[initial]?mode?.edit?5:6:1):0);
   const [person,setPerson]=useState(0);
   const [quick,setQuick]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -305,7 +307,7 @@ function Planner({data,initial,close,update}:{data:BudgetReply;initial:Scope|nul
       <small>{shared?"План и календарные события с суммами увидите вы оба. При выходе из пары общий план и его события удалятся.":"План и события с суммами увидите только вы."} Ранее созданные отдельные графики сюда не входят.</small>
       {controls("Сохранить план",()=>void save())}
     </>;
-  }else section=<Projection plan={p} names={names} edit={()=>go(5)} remove={()=>void save(true)}/>;
+  }else section=<Projection mode={mode} plan={p} names={names} edit={()=>go(5)} remove={()=>void save(true)}/>;
   return <AppDialog title={page?shared?"Общий бюджет":"Личный бюджет":"Финансы"} closeDisabled={busy} onClose={close}>
     <fieldset className={styles.flow} disabled={busy||conflict} onChange={()=>setError("")}>
       <div ref={top} className={styles.nav}>
@@ -325,20 +327,23 @@ const civilDay=()=>{
   return current()+"-"+String(now.getDate()).padStart(2,"0");
 };
 const dateLabel=(date:string)=>new Date(date+"T12:00:00").toLocaleDateString("ru-RU",{day:"numeric",month:"long"});
-function Payments({data,update,refresh,open}:{data:BudgetReply;update:(x:BudgetReply)=>void;refresh:()=>void;open:(scope:Scope)=>void}){
-  const [scope,setScope]=useState<Scope>(data.couple?"couple":"personal");
+function Payments({data,scope,notes,update,refresh,open}:{data:BudgetReply;scope:Scope;notes:Set<string>;update:(x:BudgetReply)=>void;refresh:()=>void;open:(scope:Scope,mode:PlanMode)=>void}) {
   const [offset,setOffset]=useState(0);
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState("");
   const [all,setAll]=useState(false);
+  const {hidden}=useAmounts();
+  const amount=(value:number)=>showMoney(value,hidden);
   const record=data[scope];
   useUpdateBlocker(busy);
   if(!record)return null;
   const {plan,revision}=record;
-  const index=Math.max(0,distance(plan.start,current()))+offset;
-  const m=project(plan,index);
+  const m=monthDetails(plan,offset);
   const payments=m.events.filter(e=>e.value<0&&(e.kind==="bills"||e.kind==="debts"));
-  const next=payments.find(e=>!e.paidOn&&e.date>=civilDay());
+  const upcoming=m.events.filter(e=>!e.paidOn&&e.date>=civilDay()&&e.value!==0&&
+    (scope==="personal"||!isRecorded(e,m.events,notes))).slice(0,3);
+  const monthTitle=month(m.month);
+  const detail=(e:BudgetEvent)=>e.owner===2?"Вместе":e.owner===0?"Вы":data.partner||"Партнёр";
   async function mark(entry:BudgetEvent){
     if(busy)return;
     setBusy(true);setProblem("");
@@ -357,44 +362,68 @@ function Payments({data,update,refresh,open}:{data:BudgetReply;update:(x:BudgetR
     finally{setBusy(false)}
   }
   return <fieldset disabled={busy} className={styles.payments}>
-    {data.couple&&data.personal?<div className={styles.segments}>{(["couple","personal"] as const).map(s=>
-      <button key={s} aria-pressed={s===scope} onClick={()=>{setScope(s);setOffset(0);setAll(false);setProblem("")}}>
-        {s==="personal"?"Личный":"Общий"}
-      </button>)}</div>:null}
-    <div className={styles.month}>
-      <button aria-label="Предыдущий месяц" disabled={!offset} onClick={()=>setOffset(offset-1)}>‹</button>
-      <h2>{month(m.month)}</h2>
-      <button aria-label="Следующий месяц" disabled={offset>=11} onClick={()=>setOffset(offset+1)}>›</button>
+    <div className={styles.summary}>
+      <div className={styles.calendar}>
+        <label><span>{monthTitle} ⌄</span>
+          <select aria-label="Месяц плана" value={offset} onChange={ev=>setOffset(Number(ev.target.value))}>
+            {Array.from({length:12},(_,i)=><option key={i} value={i}>{month(monthKey(plan.start,m.index-offset+i))}</option>)}
+          </select>
+        </label>
+        <span>✓ План активен</span>
+        <button aria-label="Предыдущий месяц" disabled={!offset} onClick={()=>setOffset(offset-1)}>‹</button>
+        <button aria-label="Следующий месяц" disabled={offset>=11} onClick={()=>setOffset(offset+1)}>›</button>
+      </div>
+      <button className={styles.balance} disabled={hidden} onClick={()=>open(scope,{offset})}>
+        <strong>{!hidden&&plan.bills.some(b=>b.approx)?"≈ ":""}{amount(Math.abs(m.total))}</strong>
+        <span>{m.total<0?"Не хватает по плану":"Останется по плану"} ›</span>
+      </button>
+      <div className={styles.breakdown}>
+        <span>Доходы<b>{amount(m.sums.income)}</b></span>
+        <span>Платежи<b>{amount(m.sums.debts+m.sums.bills)}</b></span>
+        <span>Накопления<b>{amount(m.sums.goal)}</b></span>
+      </div>
     </div>
-    <button className={styles.hero} onClick={()=>open(scope)}>
-      <span>{scope==="personal"?"Личный бюджет":"Общий бюджет"} · Остаток по плану</span>
-      <strong>{money(openingAt(plan,index)+m.total)}</strong>
-      <span>Открыть план и изменить ›</span>
-    </button>
-    {payments.length>0&&<>
+    <div className={styles.upcoming}>
+      <div className={styles.listTitle}><h3>Ближайшие</h3>
+        <button disabled={hidden} onClick={()=>open(scope,{offset,daily:true})}>По дням ›</button>
+      </div>
+      {upcoming.map((e,i)=><button disabled={hidden} className={styles.upcomingRow} key={i} onClick={()=>open(scope,{offset,daily:true})}>
+        <span aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d={e.kind==="goal"?"M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l9-9m-4 0v4h4":e.kind==="income"?"M12 3v15m-6-6 6 6 6-6M4 21h16":
+            e.kind==="bills"&&plan.bills[e.index].cat===1?"M2 9q10-9 20 0M5 12q7-6 14 0M8 15q4-3 8 0M12 18v1":"M3 5h18v14H3ZM3 10h18M6 15h4"}/>
+        </svg></span>
+        <span>{e.title}<small>{shortDate(e.date)} · {detail(e)}</small></span>
+        <b>{e.value>0?"+":"−"}{amount(Math.abs(e.value))}</b>
+      </button>)}
+      {!upcoming.length&&<small>На этот месяц больше нет операций по плану.</small>}
+    </div>
+    {payments.length>0&&<div className={styles.checklist}>
       <h3>Обязательные платежи</h3>
-      <small aria-live="polite">Оплачено {payments.filter(e=>!!e.paidOn).length} из {payments.length}</small>
-      <div className={styles.sheet}>{payments.slice(0,all?undefined:4).map(e=>
-        <button className={styles.payment} key={e.kind+e.index} role="checkbox" aria-checked={!!e.paidOn} onClick={()=>void mark(e)}>
+      <small aria-live="polite">{monthTitle} · Оплачено {payments.filter(e=>!!e.paidOn).length} из {payments.length}</small>
+      {payments.slice(0,all?undefined:4).map(e=>
+        <button disabled={hidden} className={styles.payment} key={e.kind+e.index} role="checkbox" aria-checked={!!e.paidOn} onClick={()=>void mark(e)}>
           <span aria-hidden="true">{e.paidOn?"✓":""}</span>
           <span>{e.paidOn?<s>{e.title}</s>:e.title}
             <small>{e.paidOn?"Оплачено "+dateLabel(e.paidOn):"До "+dateLabel(e.date)}</small>
           </span>
-          <b>{e.approx?"≈ ":""}{money(-e.value)}</b>
+          <b>{e.approx?"≈ ":""}{amount(-e.value)}</b>
         </button>)}
-        {payments.length>4&&<button className={styles.soft} onClick={()=>setAll(!all)}>{all?"Свернуть":"Все платежи · "+payments.length}</button>}
-      </div>
-      {next&&<p><small>Ближайший платёж</small>{next.title} · {dateLabel(next.date)}</p>}
-    </>}
+      {payments.length>4&&<button className={styles.soft} onClick={()=>setAll(!all)}>{all?"Свернуть":"Все платежи · "+payments.length}</button>}
+    </div>}
     {problem&&<p role="alert">{problem}</p>}
+    <button className={styles.modify} disabled={hidden} onClick={()=>open(scope,{offset,edit:true})}>Изменить план</button>
   </fieldset>;
 }
 
-export default function BudgetPanel(){
+export default function BudgetPanel({notes=new Set<string>(),onPersonal}:{notes?:Set<string>;onPersonal?:(personal:boolean)=>void}){
   const offline=useOfflineState()?.disconnected===true;
   const [data,setData]=useState<BudgetReply|null>(null);
   const [error,setError]=useState(false),[retry,setRetry]=useState(0);
-  const [open,setOpen]=useState<{scope:Scope|null}|null>(null);
+  const [open,setOpen]=useState<{scope:Scope|null;mode?:PlanMode}|null>(null);
+  const [picked,setPicked]=useState<Scope|null>(null);
+  const {hidden}=useAmounts();
+  const scope=picked??(data?.couple||data?.association&&!data.personal?"couple":"personal");
+  useEffect(()=>{if(data)onPersonal?.(scope==="personal")},[data,onPersonal,scope]);
   useEffect(()=>{
     if(open||offline)return;
     const c=new AbortController();
@@ -406,12 +435,22 @@ export default function BudgetPanel(){
     return ()=>c.abort();
   },[retry,open,offline]);
   return <section className={styles.panel} aria-label="Финансовый план">
-    <h2>План на месяц</h2>
-    {offline&&!open?<p>Для финансового плана нужен интернет.</p>:data?<>
-    {(data.personal||data.couple)&&<Payments key={data.viewer+String(!!data.personal)+String(!!data.couple)}
-      data={data} update={setData} refresh={()=>setRetry(r=>r+1)} open={scope=>setOpen({scope})}/>}
-    {(!data.personal||(!data.couple&&data.association))&&<button className={styles.primary} onClick={()=>setOpen({scope:null})}>Настроить бюджет</button>}
-    {open&&<Planner data={data} initial={open.scope} close={()=>setOpen(null)} update={setData}/>}
+    {offline&&!open?<p>Для финансового плана нужен интернет.</p>:data?<>{data.association&&<div className={styles.switcher}>{(["couple","personal"] as const).map(s=>
+      <button key={s} aria-pressed={s===scope} onClick={()=>setPicked(s)}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true"><path d={s==="personal"?"M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3":"M3 20v-1a6 6 0 0 1 12 0v1H3ZM9 4a3.5 3.5 0 1 0 .1 0M15 5a3 3 0 0 1 0 6m2 2q5 1 5 7h-5"}/></svg>
+        {s==="personal"?"Личный":"Общий"}
+      </button>)}</div>}
+      {scope==="personal"&&<small>Личный план видите только вы</small>}
+      {data[scope]?<Payments key={data.viewer+scope} scope={scope} notes={notes}
+        data={data} update={setData} refresh={()=>setRetry(r=>r+1)} open={(scope,mode)=>setOpen({scope,mode})}/>
+        :<div className={styles.blank}>
+          <h2>{scope==="personal"?"Личный план":"Общий план"}</h2>
+          <p>Добавьте доходы и платежи, чтобы видеть, сколько останется к концу месяца.</p>
+          <button disabled={hidden} className={styles.primary} onClick={()=>setOpen({scope:picked})}>Настроить бюджет</button>
+        </div>}
+      {open&&<Planner data={data} initial={open.scope} mode={open.mode} close={()=>setOpen(null)}
+        update={next=>{if(data.personal?.revision!==next.personal?.revision)setPicked("personal");
+          if(data.couple?.revision!==next.couple?.revision)setPicked("couple");setData(next)}}/>}
     </>:error?<button onClick={()=>setRetry(retry+1)}>Не удалось загрузить план. Повторить</button>:<p>Загружаем план…</p>}
   </section>;
 }

@@ -39,10 +39,9 @@ const modules: Module[] = [
 
 
 const groups = [
-  { title: "На каждый день", ids: ["shopping", "recipe", "finance"] },
-  { title: "Планы и привычки", ids: ["task", "goal", "habit"] },
-  { title: "Время вдвоём", ids: ["date_idea", "place", "trips"] },
-  { title: "Сохранённое", ids: ["note", "link", "media"] },
+  {title:"На каждый день",ids:["recipe","shopping","task","finance"]},
+  {title:"Открывать вместе",ids:["trips","place","date_idea","goal","habit"]},
+  {title:"Сохранённое",ids:["note","link","media"]},
 ];
 
 function readRecent(key: string) {
@@ -53,6 +52,7 @@ function readRecent(key: string) {
 }
 
 export default function CollectionWorkspace({
+  onWishlist,
   vehicleTarget = null,
   focusEntryId,
   focusTripId,
@@ -61,6 +61,7 @@ export default function CollectionWorkspace({
   members,
 }: {
   focusEntryId?: string | null;
+  onWishlist?:()=>void;
   vehicleTarget?: string | null;
   focusTripId?: string | null;
   onFocused?: () => void;
@@ -88,7 +89,11 @@ export default function CollectionWorkspace({
     };
     syncModule();
     window.addEventListener("popstate", syncModule);
-    return () => window.removeEventListener("popstate", syncModule);
+    window.addEventListener("two:collection-link",syncModule);
+    return () => {
+      window.removeEventListener("popstate",syncModule);
+      window.removeEventListener("two:collection-link",syncModule);
+    };
   }, []);
 
   function navigateToModule(moduleId: string) {
@@ -169,28 +174,30 @@ export default function CollectionWorkspace({
   if (selected) {
     if (selected.id === "shopping") return <Shopping onBack={returnToCollection}/>;
     if (selected.kind === "trips") return <TripsWorkspace focusEntryId={focusEntryId} focusTripId={focusTripId} currentUserId={currentUserId} members={members} onBackToCollection={returnToCollection} />;
-    if (selected.kind === "finance") return <section className="collection-workspace mt-8 grid gap-5"><button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Дела</button><h1 className="font-serif text-3xl">Финансы</h1><FinanceWorkspace currentUserId={currentUserId} /></section>;
+    if (selected.kind === "finance") return <FinanceWorkspace currentUserId={currentUserId} onBack={returnToCollection}/>;
     const count = summary.filter((entry) => entry.kind === selected.kind && (selected.kind !== "collection" || entry.collectionCategory === selected.category)).length;
-    return <section className="collection-workspace mt-8 grid gap-5">
-      <button type="button" onClick={returnToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>
-      <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
-        <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ОБЩИЙ МИР · {count} {russianEntryNoun(count)}</p>
-        <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">{selected.title}</h1>
-        <p className="mt-2 max-w-xl text-sm text-[var(--muted)]">{selected.description}</p>
+    return <section className="collection-workspace two-module">
+      <header className="two-bar">
+        <button type="button" onClick={returnToCollection} aria-label="← Вся коллекция">‹</button>
+        <h1>{selected.title}</h1>
+        <span aria-label={count+" "+russianEntryNoun(count)}>{count||""}</span>
       </header>
       <CoupleEntries key={selected.id} kind={selected.kind} title={selected.title} fixedCategory={selected.category} focusEntryId={focusEntryId} onFocused={handleFocused} currentUserId={currentUserId} members={members} />
     </section>;
   }
 
-  return <section className="collection-workspace mt-8 grid gap-5">
-    <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7">
-      <p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШ ОБЩИЙ МИР</p>
+  return <section className="collection-workspace two-catalog">
+    <header>
       <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Дела</h1>
         <input type="search" aria-label="Поиск по разделам" placeholder="Найти раздел" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
-        {!matches.length && !vehiclesMatch && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
+        {!matches.length && !vehiclesMatch && !("желания сюрпризы".includes(term)&&onWishlist) && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
-    {!term && recent.length > 0 && <section aria-label="Недавно открытые разделы">
+    {onWishlist&&"желания сюрпризы".includes(term)&&<button type="button" className="two-wishes" onClick={onWishlist}>
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.55"><path d="M4 12h16v9H4zM2 7h20v5H2zM12 7v14M12 7C1 7 6-4 12 7c11 0 6-11 0 0Z"/></svg>
+      <span>Желания<small>Идеи для подарков и личные сюрпризы</small></span><i aria-hidden="true">›</i>
+    </button>}
+    {!term && recent.length > 0 && <section className="two-recent" aria-label="Недавно открытые разделы">
       <h2 className="font-serif text-xl">Недавно открывали</h2>
       <div className="mt-2 flex flex-wrap gap-2">
         {recent.map(id => <button key={id} type="button" onClick={() => navigateToModule(id)}
@@ -199,26 +206,25 @@ export default function CollectionWorkspace({
         </button>)}
       </div>
     </section>}
-    {groups.filter(group => (group === groups[0] && vehiclesMatch) || matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title}>
+    {groups.filter(group => (group === groups[0] && vehiclesMatch) || matches.some(item => group.ids.includes(item.id))).map(group => <section key={group.title} className={group===groups[0]?"two-daily":"two-group"}>
       <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-      {matches.filter(item => group.ids.includes(item.id)).map((module) => {
+      {matches.filter(item=>group.ids.includes(item.id)).sort((a,b)=>group.ids.indexOf(a.id)-group.ids.indexOf(b.id)).map((module) => {
         const count = loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
         return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-[60px] rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>
             <span className="flex items-center gap-2 text-xs text-[var(--muted)]">
-              {count !== null && <span>{count} {russianEntryNoun(count)}</span>}
+              {count !== null && count>0 && <span>{count}</span>}
               <span aria-hidden="true" className="text-xl">›</span>
             </span>
           </div>
-          <h3 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.title}</h3>
+          <h3 className="mt-3 font-serif text-lg text-[var(--ink)]">{module.id==="task"?"Задачи":module.title}</h3>
           <p className="module-card-description mt-1 text-sm leading-5 text-[var(--muted)]">{module.description}</p>
         </button>;
       })}
       </div>
-      {group === groups[0] && vehiclesMatch &&
-        <VehiclesPanel hasCouple initialOpen={vehicleTarget !== null} focusId={vehicleTarget} />}
     </section>)}
+    {vehiclesMatch&&<VehiclesPanel hasCouple initialOpen={vehicleTarget !== null} focusId={vehicleTarget}/> }
   </section>;
 }

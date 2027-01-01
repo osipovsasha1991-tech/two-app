@@ -57,7 +57,7 @@ test("monthly check, early payment, undo and fresh February",async({page},info)=
   await internet.click();
   await expect(internet).toBeChecked();
   await expect(internet).toContainText("Оплачено 5 января");
-  await expect(scope.getByText("Связь · 15 января")).toBeVisible();
+  await expect(scope.getByRole("button",{name:/Связь.*15 января/})).toBeVisible();
   await scope.screenshot({path:info.outputPath("paid.png")});
   await scope.getByRole("button",{name:"Следующий месяц"}).click();
   await expect(internet).not.toBeChecked();
@@ -65,7 +65,32 @@ test("monthly check, early payment, undo and fresh February",async({page},info)=
   await expect(internet).toBeChecked();
   await internet.click();
   await expect(internet).not.toBeChecked();
-  await expect(scope.getByText("Интернет · 10 января")).toBeVisible();
+  await expect(scope.getByRole("button",{name:/Интернет.*10 января/})).toBeVisible();
+});
+
+test("Расход пары открывается отдельно, сохраняется и не попадает в личный план",async({page})=>{
+  const book=await open(page,true);
+  let title="";
+  await page.route("**/api/couples/finance",async route=>{
+    const req=route.request();
+    expect(req.method()).toBe("POST");
+    const expense=req.postDataJSON();
+    expect(expense).toMatchObject({kind:"expense",amount:"1250",paidBy:book.viewer,currency:"RUB"});
+    title=expense.title;
+    await route.fulfill({json:{ok:true}});
+  });
+  const button=page.getByRole("button",{name:"＋ Расход"});
+  await button.click();
+  const dialog=page.getByRole("dialog",{name:"Добавить расход"});
+  await dialog.getByLabel("Сумма",{exact:true}).fill("1250");
+  await dialog.getByLabel("За что заплатили").fill("Продукты");
+  await dialog.getByRole("button",{name:"Добавить расход"}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(title).toBe("Продукты");
+  await page.getByRole("button",{name:"Личный",exact:true}).click();
+  await expect(button).toHaveCount(0);
+  await page.getByRole("button",{name:"Общий",exact:true}).click();
+  await expect(button).toBeVisible();
 });
 
 test("joint schedule, multiple paydays, utilities, capped goal and calendar",async({page},info)=>{

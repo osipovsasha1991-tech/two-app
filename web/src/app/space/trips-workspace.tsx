@@ -107,7 +107,7 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
   const [selectedId, setSelectedId] = useState("");
   const [dismissedFocusId, setDismissedFocusId] = useState("");
   const [chosenTab, setActiveTab] = useState<TripTab>("Обзор");
-  const [statusFilter, setStatusFilter] = useState("upcoming");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [creating, setCreating] = useState(false);
   const [editingTripId, setEditingTripId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -201,12 +201,12 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     return () => { active = false; };
   }, [selected, activeTab, fetch]);
   const filteredTrips = useMemo(() => trips.filter((trip) => {
-    const status = effectiveTripStatus(trip, localDate());
+    const status = effectiveTripStatus(trip, today);
     if (statusFilter === "all") return true;
-    if (statusFilter === "upcoming") return status === "planned" && trip.startsOn > localDate();
-    if (statusFilter === "current") return status === "planned" && trip.startsOn <= localDate() && trip.endsOn >= localDate();
+    if (statusFilter === "upcoming") return status === "planned" && trip.startsOn > today;
+    if (statusFilter === "current") return status === "planned" && trip.startsOn <= today && trip.endsOn >= today;
     return status === statusFilter;
-  }), [trips, statusFilter]);
+  }), [trips, statusFilter, today]);
   async function send(url: string, method: string, body: unknown) {
     const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const result = await response.json();
@@ -351,14 +351,42 @@ export default function TripsWorkspace({ focusEntryId, focusTripId, currentUserI
     packingInput.current?.focus({preventScroll:true});
   }
 
-  return <section className="mt-4 grid gap-3">
-    {!selected && onBackToCollection && <button type="button" onClick={onBackToCollection} className="min-h-11 w-fit rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--forest)]">← Вся коллекция</button>}
-    {!selected && <header className="rounded-[1.75rem] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-sm sm:p-7"><p className="text-[10px] font-semibold tracking-[0.22em] text-[var(--gold)]">ВАШИ МАРШРУТЫ · ДЛЯ ДВОИХ</p><div className="mt-2 flex flex-wrap items-end justify-between gap-3"><div><h1 className="font-serif text-3xl text-[var(--ink)]">Путешествия</h1><p className="mt-2 max-w-xl text-sm text-[var(--muted)]">Маршрут, бронирования, общие расходы и воспоминания — в одном месте.</p></div><button data-button-variant="primary" type="button" onClick={() => setCreating(true)} className={buttonClass}>＋ Новая поездка</button></div></header>}
+  return <section className="two-trips">
+    {!selected && <header className="two-bar">
+      {onBackToCollection?<button type="button" onClick={onBackToCollection} aria-label="← Вся коллекция">‹</button>:<span/>}
+      <h1>Путешествия</h1>
+      <button type="button" onClick={()=>setCreating(true)} aria-label="Новая поездка">＋</button>
+    </header>}
     {message && <p role="status" className="rounded-xl bg-[var(--paper)] p-3 text-sm text-[var(--forest)]">{message}</p>}
     {loading ? <p className="py-8 text-sm text-[var(--muted)]">Загружаем ваши путешествия…</p> : <>
-      {!selected && <div className="relative -mx-1 w-full min-w-0 overflow-x-auto px-1 pb-2"><div className="flex min-w-max gap-2">{[["upcoming","Впереди"],["current","Сейчас"],["completed","Завершённые"],["archived","Архив"],["all","Все"]].map(([value,label]) => <button key={value} data-filter={value} data-button-variant={statusFilter===value?"primary":"secondary"} type="button" onClick={() => setStatusFilter(value)} className={`${secondaryClass} shrink-0 ${statusFilter===value ? "border-[var(--forest)] bg-[var(--forest)] text-white" : ""}`}>{label}</button>)}</div><span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--paper)] to-transparent sm:hidden" /></div>}
-      {!trips.length && <div className="rounded-2xl border border-dashed border-[var(--line)] p-7 text-center"><p className="font-serif text-xl">Следующая глава — уже в планах</p><p className="mt-2 text-sm text-[var(--muted)]">Создайте путешествие, чтобы собрать маршрут и подготовиться вместе.</p><button type="button" onClick={() => setCreating(true)} className={`${buttonClass} mt-4`}>Запланировать поездку</button></div>}
-      {!selected && !!trips.length && (filteredTrips.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{filteredTrips.map((trip) => { const status = effectiveTripStatus(trip, localDate()); const days = daysUntilTrip(trip.startsOn, localDate()); const duration = tripDuration(trip.startsOn, trip.endsOn); return <div key={trip.id} className="grid min-w-0"><button type="button" onClick={() => navigateToTrip(trip.id)} className="min-w-0 overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)] text-left shadow-sm transition hover:border-[var(--forest)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">{trip.coverPhotoId&&<Image unoptimized src={`/api/couples/photos/${trip.coverPhotoId}`} alt="Обложка путешествия" width={720} height={300} className="h-32 w-full object-cover"/>}<div className="p-4 sm:p-5"><div className="flex items-start justify-between gap-2"><span className="rounded-full bg-[var(--ivory)] px-3 py-1 text-[10px] uppercase tracking-wider text-[var(--gold)]">{status === "planned" ? "В планах" : status === "completed" ? "Завершено" : "Архив"}</span><span className="text-right text-xs text-[var(--muted)]">{formatTripRange(trip.startsOn, trip.endsOn)}</span></div><h2 className="mt-3 truncate font-serif text-2xl text-[var(--ink)]">{trip.title}</h2><p className="mt-1 truncate text-sm text-[var(--muted)]">{[trip.country, ...trip.cities].filter(Boolean).join(" · ") || "Место пока не выбрано"}</p><p className="mt-3 text-xs text-[var(--muted)]">{duration ? `${duration.days} дн. · ${duration.nights} ноч.` : ""}{status === "planned" && days !== null && days > 0 ? ` · через ${days} дн.` : ""}</p><p className="mt-2 text-xs text-[var(--muted)]">Маршрут {trip.itineraryCount} · Брони {trip.bookingCount} · Вещи {trip.packingCount}</p></div></button><ShareButton type="trip" id={trip.id}/></div>; })}</div> : <p className="rounded-xl bg-[var(--ivory)] p-5 text-sm text-[var(--muted)]">В этом фильтре пока нет путешествий.</p>)}
+      {!selected && <div className={ui.period} role="group" aria-label="Статус поездки">
+        {[["all","Все"],["upcoming","Впереди"],["current","Сейчас"],["completed","Прошлые"],["archived","Архив"]].map(([value,label]) =>
+          <button key={value} data-filter={value} aria-pressed={statusFilter===value} type="button" onClick={()=>setStatusFilter(value)}>{label}</button>)}
+      </div>}
+      {!selected && (filteredTrips.length ? <div className="grid gap-3 sm:grid-cols-2">
+        {filteredTrips.map(trip=>{
+          const status=effectiveTripStatus(trip,today);
+          const days=daysUntilTrip(trip.startsOn,today);
+          const place=[trip.country,...trip.cities].filter(Boolean).join(" · ");
+          const label=status==="archived"?"В архиве":status==="completed"?"Завершена":
+            days!==null&&days>0?"До отъезда · "+days+" дн.":trip.startsOn<=today&&trip.endsOn>=today?"В пути":"Запланирована";
+          return <div key={trip.id} className={ui.postcard}>
+            <button type="button" onClick={()=>navigateToTrip(trip.id)}>
+              {trip.coverPhotoId&&<Image unoptimized src={`/api/couples/photos/${trip.coverPhotoId}`} alt="" width={720} height={300}/>}
+              <span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M1 9l5 2 4-1-4-8h3l6 8h5q5 2 0 4h-5l-6 8H6l4-8-4-1-5 2 1-3Z"/></svg>{label}</span>
+              <h2>{trip.title}</h2>
+              {place&&<strong>{place}</strong>}
+              <small>{formatTripRange(trip.startsOn,trip.endsOn)}</small>
+            </button>
+            <div><ShareButton type="trip" id={trip.id} compact/></div>
+          </div>
+        })}
+      </div> : <div className="rounded-2xl bg-[var(--paper)] p-6 text-center">
+        <p className="font-serif text-2xl">{statusFilter==="all"?"Куда отправимся?":"Пока нет поездок"}</p>
+        <p className="my-3 text-sm text-[var(--muted)]">{statusFilter==="all"?"Соберите маршрут, билеты, багаж и бюджет в одной поездке.":"Посмотрите другие разделы."}</p>
+        {statusFilter==="all"?<button type="button" onClick={()=>setCreating(true)} className={buttonClass}>Запланировать поездку</button>
+          :<button type="button" onClick={()=>setStatusFilter("all")} className={buttonClass}>Ко всем поездкам</button>}
+      </div>)}
        {selected && <article className={ui.trip}>
         <header className={ui.heading}>
           <button type="button" aria-label="← Все путешествия" onClick={returnToTripList}>‹</button>

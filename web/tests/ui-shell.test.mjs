@@ -5,17 +5,12 @@ import test from "node:test";
 const page = await readFile(new URL("../src/app/space/page.tsx", import.meta.url), "utf8");
 const css = await readFile(new URL("../src/app/globals.css", import.meta.url), "utf8");
 
-test("the authorized shell includes chats between collection and profile without waiting for profile data", () => {
-  assert.match(page,/id: "collection"[\s\S]*id: "chats"[\s\S]*id: "profile"/u);
-  const expectedTabs = [
-    '{ id: "home", icon: "⌂", label: "Главная" }',
-    '{ id: "calendar", icon: "▦", label: "Календарь" }',
-    '{ id: "memories", icon: "♡", label: "Воспоминания" }',
-    '{ id: "collection", icon: "◇", label: "Дела" }',
-    '{ id: "profile", icon: "∞", label: "Профиль" }',
-  ];
-  for (const tab of expectedTabs) assert.ok(page.includes(tab), `missing tab ${tab}`);
-
+test("the authorized shell uses the iOS order and puts the profile in the home header when chat is available", () => {
+  const tabs=page.slice(page.indexOf("const tabs = ["),page.indexOf("const tabIcons"));
+  assert.deepEqual([...tabs.matchAll(/label: "([^"]+)"/gu)].map(match=>match[1]),
+    ["Сегодня","Календарь","Чат","Фото","Дела","Профиль"]);
+  assert.match(page,/tabs\.filter\(tab=>tab\.id!==\(chatAccount\?"profile":"chats"\)\)/u);
+  assert.match(page,/aria-label="Открыть профиль"/u);
   const accessReady = page.indexOf("setCheckingAuth(false);");
   const profileRequest = page.indexOf('const profileResponse = await fetch("/api/profile"');
   const navigation = page.indexOf('<nav className="bottom-nav"');

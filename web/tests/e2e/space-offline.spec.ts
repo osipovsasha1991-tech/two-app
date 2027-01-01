@@ -33,6 +33,7 @@ test("Расход отправляется повторно после поте
   const ready=page.waitForResponse(r=>r.ok()&&decodeURIComponent(r.url()).includes("path="+finance+"?period=month"));
   await page.goto(collection+"finance");
   await ready;
+  await page.getByRole("button",{name:"＋ Расход"}).click();
   await page.getByPlaceholder("За что заплатили").fill("Кофе");
   await page.locator("form").filter({has:page.getByPlaceholder("За что заплатили")}).getByPlaceholder("Сумма",{exact:true}).fill("250");
   await page.getByRole("button",{name:"Добавить расход"}).click();
@@ -127,6 +128,7 @@ test("Офлайн после перезапуска · событие, заме
   await expect(page.getByText("К морю",{exact:true}).first()).toBeVisible();
   await expect(page.getByText("Набережная",{exact:true}).first()).toBeVisible();
   await page.goto(collection+"finance");
+  await page.getByRole("button",{name:"＋ Расход"}).click();
   await page.getByPlaceholder("За что заплатили").fill("Ужин");
   await page.locator("form").filter({has:page.getByPlaceholder("За что заплатили")}).getByPlaceholder("Сумма",{exact:true}).fill("105.25");
   await page.getByText("Поездка и комментарий",{exact:true}).click();

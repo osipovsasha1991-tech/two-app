@@ -53,7 +53,7 @@ async function checkLayout(page: Page, tab: string) {
         clear: panel.getBoundingClientRect().bottom + scrollY <= root.scrollHeight - nav.height + 1,
         targets: [...document.querySelectorAll(".bottom-nav button")].filter((b) => b.clientWidth >= 44 && b.clientHeight >= 44).length,
       };
-    }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 6 });
+    }, tab), { message: `${tab} at ${width}px` }).toEqual({ width, compact: true, clear: true, targets: 5 });
   }
   await page.setViewportSize(viewport);
 }
@@ -914,7 +914,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("button", { name: "← Вся коллекция" })).toBeVisible();
     await page.getByRole("button", { name: "← Вся коллекция" }).click();
     await expect(page.getByRole("heading", { name: "Дела", exact: true })).toBeVisible();
-    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Сегодня" }), testInfo.project.name);
+    await page.getByRole("button",{name:"Открыть профиль"}).click();
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     const notificationsBeforeRead = await api(owner, "GET", "/api/notifications", undefined, 200);
     const unreadCountBefore = Number(notificationsBeforeRead.data.unreadCount);
@@ -947,7 +948,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
       const current = await api(owner, "GET", "/api/notifications", undefined, 200);
       return (current.data.notifications as JsonRecord[]).find((item) => item.id === firstUnread?.id)?.read_at ?? null;
     }).not.toBeNull();
-    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Профиль" }), testInfo.project.name);
+    await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Сегодня" }), testInfo.project.name);
+    await page.getByRole("button",{name:"Открыть профиль"}).click();
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await page.getByRole("button", { name: /^Уведомления/ }).click();
     await expect(notificationButton).toHaveAttribute("aria-label", `Уведомления, непрочитанных: ${unreadCountBefore - 1}`);

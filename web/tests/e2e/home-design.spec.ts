@@ -1,5 +1,6 @@
 import { mockShopping } from "./shopping-fixture";
 import { expect, test, type Page } from "@playwright/test";
+import {newBudget,markPayment,type BudgetReply} from "../../src/lib/budget.mjs";
 
 async function mockSpace(page: Page, account: () => string) {
   const couple = { id: "pair", name: "Наш мир", created_at: "2025-01-01", role: "owner" };
@@ -29,6 +30,105 @@ async function mockSpace(page: Page, account: () => string) {
     return route.fulfill({ json: responses[new URL(route.request().url()).pathname] ?? { data: { items: [], unread: 0 } } });
   });
 }
+
+test("Главная как на iOS открывает поездки и общий план без личных сумм",async({page},info)=>{
+  test.setTimeout(80000);
+  await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));
+  const viewer="person-a";
+  await mockSpace(page,()=>viewer);
+  const plan=newBudget("2027-01",true);
+  Object.assign(plan.income[0],{skipped:false,parts:[{pct:100,day:1}],amount:"140000"});
+  plan.bills=[
+    {name:"Автокредит",cat:0,owner:0,sum:"16500",day:1,approx:false,meter:0},
+    {name:"Аренда",cat:0,owner:2,sum:"54000",day:1,approx:false,meter:0},
+    {name:"Интернет",cat:1,owner:0,sum:"900",day:10,approx:false,meter:0},
+  ];
+  plan.goal={name:"Отпуск у моря",target:"240000",saved:"0",sum:"20000",day:31};
+  const personal=newBudget("2027-01",false);
+  personal.bills=[{...plan.bills[2],sum:"7511",name:"Личная покупка",day:6}];
+  const book:BudgetReply={viewer,partner:"Алина",association:"two",couple:{revision:"first",plan},personal:{revision:"private",plan:personal}};
+  await page.route("**/api/finance/schedule",route=>{
+    const req=route.request();
+    if(req.method()==="PATCH"){
+      book.couple={revision:"second",plan:markPayment(plan,req.postDataJSON(),new Date("2027-01-05T12:00Z"))!};
+    }
+    return route.fulfill({json:book});
+  });
+  const trip={id:"79080b14-c30b-4a12-a153-e67c84fd1244",title:"У моря",country:"Россия",cities:["Сочи"],startsOn:"2027-01-15",endsOn:"2027-01-22",status:"planned",itineraryCount:0,bookingCount:0,packingCount:0};
+  await page.route("**/api/couples/trips",route=>route.fulfill({json:{trips:[trip],packing:[],tasks:[],itinerary:[],bookings:[]}}));
+  await page.route("**/api/home/summary*",route=>route.fulfill({json:{
+    daysTogether:929,daysFromRelationshipStart:true,
+    nextTrip:{title:trip.title,tripId:trip.id,startsAt:trip.startsOn,daysUntil:10,calendarEventId:"trip"},
+    nextTasks:[{id:"task",title:"Подготовиться к поездке",dueDate:"2027-01-14"}],
+    nextEvents:[{id:"date",title:"Ужин на набережной",startsAt:"2027-01-05T17:30:00Z",relativeDate:"Сегодня",allDay:false}],
+  }}));
+  const shot=async(name:string)=>{
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      const urls=new Set([...document.querySelectorAll("main *")].flatMap(el=>
+        [...getComputedStyle(el).backgroundImage.matchAll(/url\(["']?([^)"']+)["']?\)/g)].map(m=>m[1])));
+      await Promise.all([...urls].map(async url=>{
+        const img=new Image();
+        img.src=url;
+        await img.decode();
+      }));
+    });
+    await page.screenshot({path:info.outputPath("web-"+name+".png"),animations:"disabled",scale:"css"});
+  };
+  await page.goto("/space");
+  const home=page.locator("[data-space-tab=home]");
+  const shortcuts=home.getByRole("navigation",{name:"Под рукой"});
+  const dock=page.locator(".bottom-nav");
+  const strip=home.getByRole("region",{name:"Общий финансовый план"});
+  await expect(strip).toContainText(/48\s600/);
+  await expect(strip).toContainText("10 января · Интернет");
+  await expect(home).not.toContainText("Личная покупка");
+  await expect(shortcuts.getByRole("button")).toHaveText(["Покупки","Финансы","Поездки","Рецепты"]);
+  await expect(home.getByText("Ужин на набережной")).toBeVisible();
+  await shot("home");
+  await strip.getByRole("button",{name:"Скрыть суммы"}).click();
+  await expect(strip).not.toContainText(/48\s600/);
+  await strip.getByRole("button",{name:/Остаток/}).click();
+  const panel=page.getByRole("region",{name:"Финансовый план"});
+  await expect(panel.getByRole("checkbox")).toHaveCount(3);
+  await expect(panel).not.toContainText(/48\s600/);
+  await page.getByRole("button",{name:"Показать суммы"}).click();
+  await expect(panel).toContainText(/48\s600/);
+  await shot("finance");
+  await panel.getByRole("button",{name:"Личный",exact:true}).click();
+  await expect(panel).toContainText("Личная покупка");
+  await panel.getByRole("button",{name:"Общий",exact:true}).click();
+  const internet=panel.getByRole("checkbox",{name:/Интернет/});
+  await internet.click();
+  await expect(internet).toBeChecked();
+  await page.getByRole("button",{name:"← Дела"}).click();
+  await expect(page.locator(".two-daily .module-card")).toHaveCount(4);
+  await shot("catalog");
+  await dock.getByRole("button",{name:/Сегодня/}).click();
+  await expect(strip).toContainText("31 января · Отпуск у моря");
+  await shortcuts.getByRole("button",{name:"Поездки"}).click();
+  const card=page.getByRole("button",{name:/У моря/});
+  await expect(card).toBeVisible();
+  await shot("trips");
+  await card.click();
+  await expect(page.getByRole("navigation",{name:"Разделы поездки"})).toBeVisible();
+  await shot("before");
+  await dock.getByRole("button",{name:/Сегодня/}).click();
+  await shortcuts.getByRole("button",{name:"Финансы"}).click();
+  await expect(internet).toBeChecked();
+  book.couple=null;
+  await dock.getByRole("button",{name:/Сегодня/}).click();
+  await expect(strip).toHaveCount(0);
+  await expect(home.getByText("План сохранён · Суммы скрыты")).toBeVisible();
+  await expect(home).not.toContainText("Личная покупка");
+  await expect(home).not.toContainText(/7\s511/);
+  book.personal=null;
+  await page.reload();
+  await expect(home.getByText("Создать план",{exact:true})).toBeVisible();
+  await home.getByRole("button",{name:/Финансы.*Создать план/}).click();
+  await expect(panel.getByRole("button",{name:"Настроить бюджет"})).toBeVisible();
+});
 
 test("Компактная карточка календаря сохраняет действия и границы многодневного события", async ({page}) => {
   await mockSpace(page, () => "person-a");
@@ -74,10 +174,10 @@ test("Оформление сохраняется отдельно для каж
   const classic = page.locator(".home-overview");
   await expect(page.locator("main")).toHaveAttribute("data-home-design", "night");
   for (const design of ["night", "editorial", "today", "classic"]) {
-    await page.locator(".bottom-nav").getByRole("button", { name: "Профиль" }).click();
+    await page.getByRole("button", { name: "Открыть профиль" }).click();
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await page.locator(`input[name="home-design"][value="${design}"]`).check();
-    await page.locator(".bottom-nav").getByRole("button", { name: "Главная" }).click();
+    await page.locator(".bottom-nav").getByRole("button", { name: "Сегодня" }).click();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
     await page.reload();
     await expect(page.locator("main")).toHaveAttribute("data-home-design", design);
@@ -104,7 +204,7 @@ test("Оформление сохраняется отдельно для каж
 });
 
 for (const design of ["night", "editorial", "today"]) {
-  test(`Тема ${design} охватывает все вкладки и сохраняет контраст`, async ({ page }) => {
+  test(`Тема ${design} охватывает все вкладки и сохраняет контраст`, async ({ page },info) => {
     test.setTimeout(120_000);
     await mockSpace(page, () => "person-a");
     await page.addInitScript(value => localStorage.setItem("two:home-design:person-a", value), design);
@@ -113,7 +213,10 @@ for (const design of ["night", "editorial", "today"]) {
     await expect(shell).toHaveAttribute("data-home-design", design);
     await expect(page.locator(".topbar > button > span")).toHaveText("2");
     await expect(page.locator(".home-content-grid")).toContainText("Для дома");
-    await expect(page.locator("[data-home-trip]")).toHaveCSS("background-image", /webp/);
+    const trip=page.locator("[data-home-trip] .two-home-trip");
+    await expect(trip.getByRole("button",{name:/Открыть путешествие/})).toBeVisible();
+    await expect(trip.getByRole("button",{name:/Создать альбом/})).toBeVisible();
+    expect((await trip.boundingBox())!.height).toBeLessThan(90);
     const contrast = await page.locator(".topbar > button, .topbar > button > span, .nav-item.active > span").evaluateAll(elements => {
       function luminance(color: string) {
         const [r, g, b] = (color.match(/[\d.]+/g) ?? []).map(n => Number(n) / 255)
@@ -140,14 +243,19 @@ for (const design of ["night", "editorial", "today"]) {
       expect(colors.length).toBeGreaterThanOrEqual(3);
       expect(colors.every(color => color === "rgb(25, 47, 37)")).toBe(true);
     }
-    const panels = ["calendar", "memories", "collection", "chats", "profile"];
+    const panels = ["calendar", "chats", "memories", "collection"];
     for (const [index, tab] of panels.entries()) {
       await page.locator(".bottom-nav button").nth(index + 1).click();
       await expect(page.locator(`[data-space-tab="${tab}"]`)).toBeVisible();
       await expect(shell).toHaveAttribute("data-home-design", design);
       await expect(shell).toHaveCSS("background-color", background);
+      if(design==="night")await page.screenshot({path:info.outputPath("web-"+tab+".png"),scale:"css"});
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     }
+    await page.locator(".bottom-nav").getByRole("button",{name:"Сегодня"}).click();
+    await page.getByRole("button",{name:"Открыть профиль"}).click();
+    await expect(page.locator('[data-space-tab="profile"]')).toBeVisible();
+    if(design==="night")await page.screenshot({path:info.outputPath("web-profile.png"),scale:"css"});
     await page.getByRole("button", { name: "Настройки аккаунта" }).click();
     await expect(page.getByRole("group", { name: "Оформление приложения" })).toBeVisible();
     await expect(page.locator('input[name="home-design"]:checked')).toHaveValue(design);
@@ -166,7 +274,7 @@ test("Вечер по умолчанию — доступные вкладки, 
   });
   await page.goto("/space");
   const menu = page.getByRole("navigation", { name: "Основная навигация" });
-  await expect(menu.locator("button svg")).toHaveCount(6);
+  await expect(menu.locator("button svg")).toHaveCount(5);
   await menu.getByRole("button", { name: "Дела" }).click();
   await expect(menu.locator(".active")).toContainText("Дела");
   await expect(menu.locator(".active > span:last-child")).toHaveCSS("opacity", "1");
@@ -177,7 +285,7 @@ test("Вечер по умолчанию — доступные вкладки, 
   await page.evaluate(() => Object.defineProperty(navigator, "vibrate", { value: undefined }));
   for (const width of [320, 375, 430]) {
     await page.setViewportSize({ width, height: 720 });
-    for (const name of ["Главная", "Календарь", "Истории", "Дела", "Чаты", "Профиль"]) {
+    for (const name of ["Сегодня", "Календарь", "Чат", "Фото", "Дела"]) {
       const button = menu.getByRole("button", { name });
       await button.click();
       await expect(button).toHaveAttribute("aria-current", "page");
@@ -185,7 +293,7 @@ test("Вечер по умолчанию — доступные вкладки, 
       expect(await menu.evaluate(nav => [...nav.querySelectorAll("button")].every(el => {
         const label = el.lastElementChild!;
         return el.clientWidth >= 44 && el.clientHeight >= 44 && el.getBoundingClientRect().right <= innerWidth &&
-          (el.hasAttribute("aria-current") ? label.clientWidth >= label.scrollWidth - 1 : label.clientWidth === 0);
+          label.clientWidth > 0 && label.clientWidth >= label.scrollWidth - 1 && label.clientWidth <= el.clientWidth + 1;
       }))).toBe(true);
     }
   }
@@ -223,7 +331,7 @@ test("Поля дат помещаются в форму, событие на в
   await mockSpace(page, () => "person-a");
   await page.goto("/space");
   const nav = page.locator(".bottom-nav");
-  await nav.getByRole("button", { name: "Профиль" }).click();
+  await page.getByRole("button", { name: "Открыть профиль" }).click();
   const birthday = page.locator(".profile-basic-form input[type=date]");
   await birthday.fill("1990-09-10");
   const checkWidth = async (container: string, reference: string, count: number) => {

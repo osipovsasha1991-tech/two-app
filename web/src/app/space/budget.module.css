@@ -1,15 +1,50 @@
-.payments {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;border:0;padding:0}
-.payments .hero{text-align:left}
-.payments h3{margin-top:5px;font:500 1.3rem Georgia,serif}
-.payments .month h2::first-letter{text-transform:uppercase}
-.payments .payment{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:center;text-align:left;width:100%;min-height:62px;padding:7px 0}
+.payments {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;border:0;padding:0}
+.switcher {display:grid;grid-template-columns:1fr 1fr;background:var(--paper);border-radius:16px;padding:3px}
+.switcher button {display:flex;align-items:center;justify-content:center;gap:7px;border-radius:13px;font-weight:500}
+.switcher button[aria-pressed=true] {background:var(--forest);color:#fffaf0}
+.blank,.checklist {background:var(--paper);padding:14px;border-radius:17px}
+.blank {display:grid;gap:12px;padding:20px}
+.summary {padding:0 16px 14px;border-radius:18px;background:#203e33 url(/home/budget-lake.svg) right 30%/46% auto no-repeat;color:#fff9ed}
+.calendar,.listTitle {display:flex;align-items:center;justify-content:space-between}
+.calendar label {position:relative;display:flex;align-items:center;gap:6px;min-height:44px;font-weight:500;cursor:pointer}
+.calendar label:focus-within {outline:2px solid currentColor}
+.calendar label span::first-letter,.checklist small::first-letter {text-transform:uppercase}
+.calendar select {cursor:pointer;opacity:0;position:absolute;inset:0;width:100%}
+.calendar>span {color:#dae6d9;font-size:12px;margin-left:auto}
+.calendar button {font:24px/1 system-ui;width:44px}
+.calendar button:disabled {opacity:.38}
+.calendar button:last-child {margin-right:-12px}
+@media(max-width:365px){.calendar>span{display:none}.calendar label{margin-right:auto}.summary{padding-inline:13px}}
+.balance {display:grid;text-align:left;gap:4px;padding-block:8px 18px;font-size:14px;text-shadow:0 1px 5px #13281e}
+.balance strong {font:500 clamp(31px,8.5vw,41px)/1.1 Georgia,serif;letter-spacing:-.03em}
+.breakdown {border-top:1px solid #fff2;padding-top:10px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;font-size:12px;color:#dae6d9}
+.breakdown b {display:block;font-weight:550;font-size:clamp(13px,3.8vw,16px);color:#fff9ed;font-variant-numeric:tabular-nums}
+.payments h3 {font:500 1.4rem/1.2 Georgia,serif}
+.checklist h3 {margin-bottom:4px}
+.listTitle button {font-size:14px}
+.upcomingRow,.payments .payment {display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:9px;align-items:center;text-align:left;width:100%;min-height:60px;padding:7px 0;line-height:1.28}
+.upcomingRow>span:first-child {display:grid;place-items:center;width:40px;height:40px;border-radius:50%;color:var(--gold);background:var(--color-surface-secondary)}
+.upcomingRow b {font-weight:550;font-size:.95rem}
+.upcomingRow b::after {content:" ›";color:var(--muted)}
+.upcomingRow+.upcomingRow,.payment+.payment {border-top:1px solid color-mix(in srgb,var(--line),transparent 50%)}
+.payments .payment {grid-template-columns:33px minmax(0,1fr) auto;min-height:55px}
+.payments .payment>span:first-child {margin-left:5px}
+.modify {color:var(--gold);background:var(--color-surface-secondary);border-radius:15px;font-weight:550}
+@media(min-width:850px){
+  .payments {grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr auto;column-gap:24px;align-items:start}
+  .summary,.upcoming,.payments>p {grid-column:1}
+  .checklist {grid-column:2;grid-row:1}
+  .modify {grid-column:2;grid-row:2}
+  .payments:not(:has(.checklist)) .upcoming {grid-column:2;grid-row:1/3}
+  .payments:not(:has(.checklist)) .modify {grid-column:1;grid-row:2}
+}
 .payment>span:first-child{width:21px;height:21px;border:1.5px solid var(--muted);border-radius:50%;display:grid;place-items:center}
 .payment[aria-checked=true]>span:first-child{background:light-dark(#245340,#efd39b);border:none;color:light-dark(#fffcf2,#132b21)}
 .payment b{font-size:.9rem;font-weight:550;text-align:right}
 .payment s{color:var(--muted)}
 @media(max-width:365px){.payments .sheet{padding:0 8px}.payments .payment{gap:4px;font-size:14px}}
 .panel,.flow {display:grid;min-width:0;gap:14px;color:var(--ink);font-size:15px;overflow-wrap:anywhere}
-.panel {background:var(--paper);padding:20px;border-radius:26px;border:1px solid var(--line)}
+.panel {grid-template-columns:minmax(0,1fr)}
 .flow {max-width:480px;margin:auto;padding:0 1px 12px;grid-template-columns:minmax(0,1fr)}
 .flow:disabled {opacity:.65}
 .flow button,.panel button {min-height:44px}

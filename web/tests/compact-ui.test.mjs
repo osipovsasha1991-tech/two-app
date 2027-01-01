@@ -18,7 +18,8 @@ test("calendar dates keep at least 44px touch height after compaction", () => {
 test("memories and collection use compact headings and denser module cards", () => {
   assert.match(photos, /Фото и альбомы/u);
   assert.match(photos, /className="memories-workspace mt-8/u);
-  assert.match(collection, /className="collection-workspace mt-8/u);
+  assert.match(collection, /className="collection-workspace two-catalog"/u);
+  assert.match(collection, /className="collection-workspace two-module"/u);
   assert.match(collection, /module-card group min-h-\[60px\]/u);
   assert.match(css, /\.collection-workspace \.module-card\s*\{[^}]*min-height:\s*100px/isu);
   assert.match(css, /@media \(max-width: 639px\)\s*\{\s*\.collection-workspace \.module-card\s*\{[^}]*min-height:\s*60px/isu);

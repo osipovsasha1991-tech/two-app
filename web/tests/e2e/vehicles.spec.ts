@@ -412,7 +412,7 @@ test("narrow profile, memories, collection and calendar remain usable", async ({
   await page.route("**/api/auth/me",r=>r.fulfill({json:{user:{id:"11b9d260-8ccf-4128-8531-e1b862e75505"},messagingEnabled:true}}));
   await page.route("**/api/couples/{photos,albums}*",r=>r.fulfill({json:{photos:[],albums:[]}}));
   await page.goto("/space?tab=profile");
-  await expect(page.locator(".nav-item")).toHaveCount(6);
+  await expect(page.locator(".nav-item")).toHaveCount(5);
   const fits = async () => {
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth &&
       [...document.querySelectorAll(".nav-item")].every(el=>el.clientWidth>=44 && el.scrollWidth<=el.clientWidth+1 &&
@@ -422,7 +422,7 @@ test("narrow profile, memories, collection and calendar remain usable", async ({
   await page.getByRole("tab",{name:"Желания"}).click();
   await expect(page.getByText("Новое желание")).toBeVisible();
   await fits();
-  await page.locator(".nav-item").filter({hasText:"Истории"}).click();
+  await page.locator(".nav-item").filter({hasText:"Фото"}).click();
   await expect(page.getByRole("button",{name:"Добавить фото"})).toBeInViewport();
   await page.getByRole("button",{name:"Записать историю"}).click();
   const story = page.getByRole("dialog",{name:"Записать историю"});

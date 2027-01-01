@@ -3,6 +3,8 @@ import {ShoppingProvider} from "./shopping-provider";
 import {confirmShoppingExit,forgetShopping,selectedShopping} from "./shopping-storage";
 import {OfflineProvider,OfflineStatus} from "./offline-provider";
 import BudgetPanel from "./budget";
+import { FinanceVisibility, HomePlan } from "./plan-preview";
+import { Shortcuts, openSection } from "./home-design";
 import {ConfirmationProvider} from "@/components/confirmation";
 import { Shopping } from "./shopping";
 import { DEFAULT_DESIGN, HomeDesignPicker, StyledHome, readHomeDesign, type HomeDesign } from "./home-design";
@@ -28,23 +30,22 @@ import { NotificationDeviceProvider } from "./notification-device";
 import AppDialog from "@/components/app-dialog";
 import { imageContentType, uploadPresignedImage } from "@/lib/image-upload-client.mjs";
 import { CALENDAR_DATA_UPDATED_EVENT, notifyCalendarDataUpdated } from "@/lib/calendar-refresh.mjs";
-import { currentHomeEvent, russianDayCount, russianDayNoun, russianEntryNoun, russianDuration } from "@/lib/home-summary-core.mjs";
-import { formatCurrencyAmount } from "@/lib/finance-core.mjs";
+import { currentHomeEvent, russianDayCount, russianDayNoun, russianDuration } from "@/lib/home-summary-core.mjs";
 
 const tabs = [
-  { id: "home", icon: "⌂", label: "Главная" },
-  { id: "calendar", icon: "▦", label: "Календарь" },
-  { id: "memories", icon: "♡", label: "Воспоминания" },
-  { id: "collection", icon: "◇", label: "Дела" },
-  { id: "chats", icon: <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 11a9 8 0 0 1-9 8l-4-.7L3 21l1.5-5A9 8 0 1 1 21 11Z"/><path d="M8 10h8m-8 4h5"/></svg>, label: "Чаты" },
-  { id: "profile", icon: "∞", label: "Профиль" },
+  { id: "home", label: "Сегодня" },
+  { id: "calendar", label: "Календарь" },
+  { id: "chats", label: "Чат" },
+  { id: "memories", label: "Фото" },
+  { id: "collection", label: "Дела" },
+  { id: "profile", label: "Профиль" },
 ];
 
-const eveningIcons: Record<string, string> = {
+const tabIcons: Record<string, string> = {
   home: "M3.5 10 12 3l8.5 7v9a2 2 0 0 1-2 2H15v-7H9v7H5.5a2 2 0 0 1-2-2Z",
   calendar: "M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM8 3v4m8-4v4M3 10h18M8 14h.2m3.8 0h.2m3.8 0h.2M8 17.5h.2m3.8 0h.2",
-  memories: "M12 21C9 18.5 2.5 14 2.5 8.7 2.5 3.2 9 1.4 12 6.2 15 1.4 21.5 3.2 21.5 8.7 21.5 14 15 18.5 12 21Z",
-  collection: "M2 9l5-6h10l5 6-10 12L2 9Zm0 0h20M12 21 8 9l4-6 4 6-4 12",
+  memories: "M6 4h15v14H6z M3 7v14h15M6 15l4-4 4 3 3-4 4 5M11 8h.1",
+  collection: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   chats: "M21.5 11.6a9.3 8.8 0 0 1-9.5 8.8 11 11 0 0 1-4.4-.9L3 21l1.2-4.6a8.6 8.6 0 0 1-1.7-4.8 9.5 8.8 0 0 1 19 0ZM8 10h8m-8 4h5",
   profile: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 0 1 16 0",
 };
@@ -613,6 +614,8 @@ export default function Home() {
       const params = new URLSearchParams({ tab });
       if (entryId) params.set("entry", entryId);
       if (tripId && tab === "collection") params.set("trip", tripId);
+      const direct=tab==="collection"&&typeof data.module==="string";
+      if(direct&&data.module)params.set("module",String(data.module));
       if (eventId) params.set("event", eventId);
       if (eventDate) params.set("eventDate", eventDate);
       if (photoId && tab === "memories") params.set("photo", photoId);
@@ -624,6 +627,7 @@ export default function Home() {
       setProfileSettings(false);
       setVehicleTarget(vehicle);
       window.history.pushState({ ...(window.history.state ?? {}), twoTab: tab, twoProfileSettings: false, twoScrollY: tabScrollPositions.current.get(activeTabRef.current) ?? window.scrollY }, "", `/space?${params.toString()}`);
+      if(direct)window.dispatchEvent(new Event("two:collection-link"));
     };
     window.addEventListener("two:navigate", navigate);
     return () => window.removeEventListener("two:navigate", navigate);
@@ -699,7 +703,7 @@ export default function Home() {
   const createEventButton = <button data-button-variant="primary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white hover:bg-[var(--forest-light)]">Создать событие</button>;
   const noPlans = homeSummary && !homeSummary.errors?.includes("nextEvents") && !homeSummary.nextEvents?.length;
   return (
-    <main className="app-shell" data-home-design={homeDesign}>
+    <main className="app-shell" data-home-design={homeDesign} data-current={activeTab}>
 
       <OfflineProvider key={profileId+":"+(couple?.id??"")} scope={profileId+":"+(couple?.id??"")}>
       <ShoppingProvider scope={couple && profileId ? profileId+":"+couple.id : ""}>
@@ -709,7 +713,11 @@ export default function Home() {
         window.history.pushState({ ...window.history.state, twoTab: "profile", twoProfileSettings: true, twoScrollY: 0 }, "", "/space?tab=profile&settings=1");
       }}>
       <ConfirmationProvider>
+        <FinanceVisibility key={profileId}>
         <header className="topbar">
+          {activeTab==="home"&&<div className="two-profile"><button type="button" aria-label="Открыть профиль" onClick={()=>activateTab("profile")}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.55" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="9" r="3" fill="currentColor"/><path d="M5 18q7-8 14 0a10 10 0 0 1-14 0" fill="currentColor"/></svg>
+          </button></div>}
           {activeTab==="home" && <button type="button" aria-label="Добавить событие" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "calendar", createEvent: true } }))} className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--paper)] text-xl text-[var(--ink)] shadow-sm transition hover:border-[var(--gold)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 fill-none stroke-current" strokeWidth="1.7" strokeLinecap="round"><path d="M12 4v16M4 12h16"/></svg>
           </button>}
@@ -723,10 +731,9 @@ export default function Home() {
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
         {visitedTabs.includes("home") && <div data-space-tab="home" hidden={activeTab !== "home"}>
             {homeDesign !== "classic" ? (
-              <StyledHome design={homeDesign} summary={homeSummary} failed={homeSummaryLoadError}
+              <StyledHome design={homeDesign} key={profileId+":"+couple?.id} account={profileId} active={activeTab==="home"} summary={homeSummary} failed={homeSummaryLoadError}
                 retry={retryHomeSummary} navigate={activateTab} setup={() => router.push("/setup")}
-                hasCouple={!!couple} name={coupleNames || couple?.name || profileName || "Ваше пространство"}
-                members={members.length ? members : [{ user_id: profileId, display_name: profileName, avatar_url: profileAvatar, role: "" }]} />
+                hasCouple={!!couple} name={coupleNames || couple?.name || profileName || "Ваше пространство"} />
             ) : <div className="home-overview">
               <section className="welcome relative has-[img]:pr-16">
                 <p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ЛИЧНЫЙ МИР"}</p>
@@ -735,6 +742,7 @@ export default function Home() {
                 {homeSummary?.couple?.coverPhotoUrl && <Image src={homeSummary.couple.coverPhotoUrl} alt="Общая фотография пары" width={1200} height={600} unoptimized className="absolute right-0 top-0 size-14 rounded-2xl object-cover" />}
               </section>
 
+              {couple&&<Shortcuts/>}
               <div className="home-feature-grid">
                 {couple ? <section className="days-card">
                   <details className="relative z-10">
@@ -766,6 +774,7 @@ export default function Home() {
                 </section>
               </div>
 
+              {couple&&<HomePlan summary={homeSummary} active={activeTab==="home"} account={profileId} open={()=>openSection("finance")}/>}
               {!noPlans && <div className="home-actions-grid">
                 <div className="create-event-prompt sm:col-span-full">
                   {createEventButton}
@@ -774,11 +783,24 @@ export default function Home() {
             </div>}
 
             <div className="home-content-grid">
-                {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("nextTrip") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие путешествия.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : homeSummary?.nextTrip && <section data-home-trip className="rounded-[1.75rem] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ВАШЕ ПУТЕШЕСТВИЕ</p><h2 className="mt-2 font-serif text-2xl">{homeSummary.nextTrip.title}</h2><p className="mt-2 text-sm text-white/85">{homeSummary.nextTrip.daysUntil === 0 ? "Начинается сегодня" : `До начала ${homeSummary.nextTrip.daysUntil} дн.`}</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))} className="min-h-11 rounded-full border border-white/40 px-4 py-2 text-sm text-white">Открыть путешествие</button>{homeSummary.nextTrip.calendarEventId && <button type="button" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action min-h-11 rounded-full px-4 py-2 disabled:opacity-60">{tripAlbumBusy ? "Создаём…" : "Создать альбом воспоминаний"}</button>}</div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
+                : homeSummary?.nextTrip && <section data-home-trip>
+                  <h2>Поездка</h2>
+                  <div className="two-home-trip">
+                    <button type="button" aria-label={"Открыть путешествие · "+homeSummary.nextTrip.title} onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: homeSummary.nextTrip?.tripId } }))}>
+                      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M1 9l5 2 4-1-4-8h3l6 8h5q5 2 0 4h-5l-6 8H6l4-8-4-1-5 2 1-3Z"/></svg>
+                      <span>{homeSummary.nextTrip.title}<small>{homeSummary.nextTrip.startsAt&&new Date(homeSummary.nextTrip.startsAt).toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric",timeZone:"UTC"})+" · "}{homeSummary.nextTrip.daysUntil===0?"Сегодня":`Через ${homeSummary.nextTrip.daysUntil} дн.`}</small></span>
+                    </button>
+                    {homeSummary.nextTrip.calendarEventId && <button type="button" aria-label="Создать альбом воспоминаний" title="Создать альбом воспоминаний" disabled={tripAlbumBusy} onClick={() => void createTripAlbum()} className="trip-album-action">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" width="21" height="21"><path d="M19 11v9H3V5h10M3 17l5-5 4 4 3-3 4 4M18 2v7m-3.5-3.5h7"/><circle cx="9" cy="9" r="1"/></svg>
+                    </button>}
+                  </div>{tripAlbumMessage && <p role="status" className="mt-2 text-sm text-white/85">{tripAlbumMessage}</p>}</section>}
               {homeSummary?.errors?.includes("nextTasks") ? <section role="status" className="home-section-error"><p>Не удалось загрузить ближайшие задачи.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : !!homeSummary?.nextTasks?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ДЕЛА</p><h2 className="mt-2 font-serif text-2xl">Ближайшие задачи</h2><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="min-w-0"><span className="block truncate text-sm font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} · {task.priority === "high" ? "высокий приоритет" : task.priority === "low" ? "низкий приоритет" : "обычный приоритет"}</span></span><span aria-hidden="true">↗</span></button>)}</div></section>}
+                : !!homeSummary?.nextTasks?.length && <section data-home-tasks>
+                  <div className="two-section-title"><h2>Дела</h2><button onClick={()=>openSection("task")}>Все дела</button></div><div className="mt-4 grid gap-2">{homeSummary.nextTasks.map((task) => <button key={task.id} type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", entryId: task.id } }))} className="flex items-center gap-3 rounded-xl bg-[var(--paper)] p-3 text-left">
+                    <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v5m0 3h.01"/></svg>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-base font-medium">{task.title}</span><span className="text-xs text-[var(--color-text-secondary)]">До {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}{task.priority === "high" ? " · высокий приоритет" : task.priority === "low" ? " · низкий приоритет" : ""}</span></span><span aria-hidden="true">›</span></button>)}</div></section>}
+              {couple && activeTab==="home" && <Shopping home/>}
               {homeSummary?.errors?.includes("partnerWishlist") ? <section role="status" className="home-section-error"><p>Не удалось загрузить желания партнёра.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.partnerWishlist?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ИДЕИ ДЛЯ ПАРТНЁРА</p><h2 className="mt-2 font-serif text-2xl">Что может порадовать</h2><div className="mt-4 grid gap-2">{homeSummary.partnerWishlist.map((item) => <button key={item.id} type="button" onClick={() => openPartnerWishlistItem(item.id)} className="rounded-xl bg-[var(--color-background)] p-3 text-left"><span className="block text-sm font-medium">{item.title}</span><span className="text-xs text-[var(--color-text-secondary)]">{item.category} · желание партнёра</span></button>)}</div></section>}
               {homeSummary?.errors?.includes("recentMemories") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминания.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
@@ -788,8 +810,6 @@ export default function Home() {
                 : !!homeSummary?.suggestions?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-[var(--color-primary)] p-5 text-white"><p className="text-[10px] font-semibold tracking-[0.2em] text-[var(--color-accent-on-primary)]">ТВОЯ ПОДСКАЗКА</p><h2 className="mt-2 font-serif text-2xl">Узнай, что любит твоя половинка</h2><p className="mt-3 text-sm text-white/85">{homeSummary.suggestions[0].category}: {homeSummary.suggestions[0].answer}</p></section>}
               {homeSummary?.errors?.includes("onThisDay") ? <section role="status" className="home-section-error"><p>Не удалось загрузить воспоминание за этот день.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
                 : !!homeSummary?.onThisDay?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВОСПОМИНАНИЕ ГОД НАЗАД</p><h2 className="mt-2 font-serif text-2xl">В этот день</h2><div className="mt-4 grid grid-cols-3 gap-2">{homeSummary.onThisDay.map((photo) => <RetryablePhotoImage key={photo.id} src={photo.url} alt={photo.caption || "Воспоминание за этот день"} width={240} height={240} onOpen={() => openRecentMemory(photo.id)} containerClassName="aspect-square overflow-hidden rounded-xl" imageClassName="aspect-square w-full object-cover" />)}</div></section>}
-              {homeSummary?.errors?.includes("financeOverview") ? <section role="status" className="home-section-error"><p>Не удалось загрузить расходы.</p><button type="button" onClick={retryHomeSummary}>Повторить</button></section>
-                : !!homeSummary?.financeOverview?.length && <section className="rounded-[1.75rem] border border-[#e4dfd4] bg-white/70 p-5"><p className="eyebrow">ВАШИ ФИНАНСЫ</p><h2 className="mt-2 font-serif text-2xl">Расходы этого месяца</h2><div className="mt-4 flex flex-wrap gap-3">{homeSummary.financeOverview.map((summary) => <div key={summary.currency} className="rounded-xl bg-[var(--color-background)] px-4 py-3"><p className="font-serif text-xl">{formatCurrencyAmount(summary.amount,summary.currency)}</p><p className="text-xs text-[var(--color-text-secondary)]">{summary.expenseCount} {russianEntryNoun(summary.expenseCount)}</p></div>)}</div><button type="button" onClick={() => activateTab("collection")} className="mt-3 text-sm text-[var(--color-primary)] underline">Открыть общую коллекцию</button></section>}
 
             </div>
         </div>}
@@ -799,7 +819,7 @@ export default function Home() {
         </div>}
         {visitedTabs.includes("collection") && <div data-space-tab="collection" hidden={activeTab !== "collection"}>
             {couple ? <CollectionWorkspace key={profileId + ":" + couple.id + ":" + vehicleTarget}
-              vehicleTarget={vehicleTarget} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId}
+              onWishlist={()=>{activateTab("profile");setProfileSection("wishlist")}} vehicleTarget={vehicleTarget} focusEntryId={focusCollectionEntryId} focusTripId={focusTripId}
               onFocused={clearCollectionFocus} currentUserId={profileId} members={members} /> :
               <section className="placeholder"><h1>Дела</h1>
                 <BudgetPanel key={profileId}/>
@@ -807,12 +827,12 @@ export default function Home() {
                 <p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
-          {couple ? <><CoupleEntries kind="memory" title="Наши воспоминания" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+          {couple ? <><CoupleEntries kind="memory" title="Истории" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("profile") && <div data-space-tab="profile" hidden={activeTab !== "profile"}>
           <section className="couple-page">
             <header className="flex items-start justify-between gap-4">
-              <div><p className="eyebrow">{couple ? "ВАШЕ ОБЩЕЕ ПРОСТРАНСТВО" : "ВАШ ПРОФИЛЬ"}</p><h1 className="couple-title">Ваш <em>профиль.</em></h1></div>
+              <h1 className="couple-title">Профиль</h1>
               <button type="button" onClick={() => {
                 setProfileSettings(true);
                 const params = new URLSearchParams(window.location.search);
@@ -906,7 +926,7 @@ export default function Home() {
 
       <nav className="bottom-nav" aria-label="Основная навигация">
         <div className="nav-rail">
-          {tabs.filter(tab=>tab.id!=="chats" || chatAccount).map((tab) => (
+          {tabs.filter(tab=>tab.id!==(chatAccount?"profile":"chats")).map((tab) => (
             <button
               type="button"
               key={tab.id}
@@ -919,16 +939,13 @@ export default function Home() {
               }}
             >
               <span className="nav-icon">
-                {homeDesign === "night" ? (
-                  <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
-                    <path d={eveningIcons[tab.id]} />
+                    <path d={tabIcons[tab.id]} />
                   </svg>
-                ) : <span aria-hidden="true">{tab.icon}</span>}
                 {tab.id==="chats" && unread>0 && <b className="chat-badge">{unread>99?"99+":unread}</b>}
               </span>
-              {tab.id === "memories" ? <span>Истории<span className="sr-only"> · Воспоминания</span></span>
-                : <span>{tab.label}</span>}
+              <span>{tab.label}</span>
             </button>
           ))}
         </div>
@@ -948,7 +965,7 @@ export default function Home() {
         </div>
       </AppDialog>}
       {signOutError && <AppDialog title="Не удалось выйти" description="Попробуйте ещё раз. Ваш аккаунт пока остаётся открытым на этом устройстве." onClose={() => setSignOutError(false)}><button data-button-variant="primary" type="button" onClick={() => void handleSignOut()} className="w-full rounded-xl bg-[var(--forest)] px-4 py-3 text-sm font-medium text-white">Повторить выход</button></AppDialog>}
-      </ShareProvider></ConfirmationProvider>
+      </ShareProvider></FinanceVisibility></ConfirmationProvider>
       </NotificationDeviceProvider>
       </ShoppingProvider>
       </OfflineProvider>
