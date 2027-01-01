@@ -552,6 +552,28 @@ extension OfflineCache {
 extension SyncPage {
     mutating func project(_ item:PendingWrite, path:String, query:[String:String]) {
         let data = item.body
+        if path == Resource.entries.path, item.resource == Resource.shopping.path,
+           item.method == "DELETE", item.query["deleteItems"] == "1" {
+            payload["entries"] = .list((payload["entries"]?.items ?? []).filter { entry in
+                let row = entry.fields
+                return (row["shoppingListId"] ?? row["details"]?.fields["shoppingListId"])?.text != item.target
+            })
+            return
+        }
+        if path == Resource.albums.path, item.resource == Resource.photos.path,
+           item.created, let albumID = data["albumId"] {
+            payload["albums"] = .list((payload["albums"]?.items ?? []).map { album in
+                var row = album.fields
+                guard row["id"] == albumID, row["visibility"] == data["visibility"] else { return album }
+                let count = Int(row["photoCount"]?.text ?? "") ?? 0
+                row["photoCount"] = .number(Double(count + 1))
+                if row["coverUrl"]?.text.isEmpty != false {
+                    row["coverUrl"] = .s(Resource.photos.path + "/" + item.key)
+                }
+                return .object(row)
+            })
+            return
+        }
         let group: String
         switch item.resource {
         case Resource.tripItems.path where path == Resource.trips.path:
@@ -615,6 +637,12 @@ extension SyncPage {
         if group == "trips" {
             if data["action"] == "archive" { row["status"] = "archived" }
             if data["action"] == "restore" { row["status"] = "planned" }
+        }
+        if group == "albums" {
+            if item.created { row["photoCount"] = .number(0) }
+            if let cover = data["coverPhotoId"] {
+                row["coverUrl"] = cover == .null ? .null : .s(Resource.photos.path + "/" + cover.text + "?variant=thumbnail")
+            }
         }
         if group == "photos" || group == "albums" {
             if item.created {

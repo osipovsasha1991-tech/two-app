@@ -403,15 +403,13 @@ struct Home: View {
     }
 
     @ViewBuilder private func extras(_ data: Summary) -> some View {
-        let today = data.onThisDay ?? []
-        let moments = (data.recentMemories ?? []).filter { photo in !today.contains { $0.id == photo.id } }
+        let selection = data.memories(on:Dates.day(Date()))
         if let milestone {
             NavigationLink(value: Destination.dates) {
                 Row(icon: "heart", title: milestone.title, detail: Dates.label(milestone.eventDate)).card()
             }
         }
-        if !today.isEmpty { memories(today, title: "В этот день") }
-        if !moments.isEmpty { memories(moments, title: "Недавние воспоминания") }
+        if !selection.photos.isEmpty { memories(selection.photos, title: selection.title) }
         if let wishes = data.partnerWishlist, !wishes.isEmpty {
             Kicker("Желания партнёра")
             VStack(spacing:12) {

@@ -114,6 +114,31 @@ struct Summary: Codable {
     let nextTrip: Moment?
     let nextTasks, partnerWishlist: [TaskItem]?
     let recentMemories, onThisDay: [Memory]?
+    var memoryPeriod: String? = nil
+    var memoryDay: String? = nil
+
+    func memories(on day: String) -> (title:String, photos:[Memory]) {
+        let randomTitle = "Недавние воспоминания"
+        let recent = recentMemories ?? []
+        if let memoryPeriod {
+            guard memoryDay == day else { return (randomTitle,recent) }
+            switch memoryPeriod {
+            case "day": return ("В этот день год назад",recent)
+            case "month": return ("В этом месяце год назад",recent)
+            default: return (randomTitle,recent)
+            }
+        }
+        // Older hosts can include anniversaries from several years ago.
+        guard let year = Int(day.prefix(4)) else { return (randomTitle,recent) }
+        let target = String(year - 1) + day.dropFirst(4)
+        var seen = Set<String>()
+        let available = ((onThisDay ?? []) + recent).filter { seen.insert($0.id).inserted }
+        let exact = available.filter { $0.taken_at?.hasPrefix(target) == true }
+        if !exact.isEmpty { return ("В этот день год назад",exact) }
+        let month = available.filter { $0.taken_at?.prefix(7) == target.prefix(7) }
+        if !month.isEmpty { return ("В этом месяце год назад",month) }
+        return (randomTitle,Array(available.shuffled().prefix(3)))
+    }
     let financeOverview: [Spending]?
     let suggestions: [Suggestion]?
     let errors: [String]?
@@ -345,6 +370,7 @@ struct AlbumList: Decodable { let albums: [Album] }
 struct Album: Decodable, Identifiable {
     let id, title, visibility: String
     let description, startsOn, endsOn, coverUrl, tripId, tripTitle: String?
+    var coverPhotoId: String? = nil
     func matches(scope: String, search: String) -> Bool {
         guard visibility == "shared" || (visibility == "private" && isMine) else { return false }
         switch scope {

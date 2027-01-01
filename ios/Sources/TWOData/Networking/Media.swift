@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 #if canImport(ImageIO)
 import ImageIO
 #endif
@@ -83,15 +84,25 @@ struct GalleryUploadQueue {
     var total: Int { items.count }
     var completed: Int { saved.count }
     var remaining: Int { total - completed }
+    var batchCount: Int { (total + Self.batchSize - 1) / Self.batchSize }
+
+    func label(for item: Item) -> String {
+        "Партия \(item.index / Self.batchSize + 1) из \(batchCount) · фото \(item.index + 1)"
+    }
+
+    func waiting(in pending: [PendingWrite]) -> Int {
+        let keys = Set(pending.map(\.key))
+        return saved.filter { keys.contains(items[$0].id.uuidString.lowercased()) }.count
+    }
 
     init(count: Int = 0) {
         items = (0..<count).map { Item(index: $0) }
     }
 
     var batches: [ArraySlice<Item>] {
-        let pending = items.filter { !saved.contains($0.index) }
-        return stride(from: 0, to: pending.count, by: Self.batchSize).map {
-            pending[$0..<min($0 + Self.batchSize, pending.count)]
+        stride(from: 0, to: total, by: Self.batchSize).compactMap { start in
+            let group = items[start..<min(start + Self.batchSize, total)].filter { !saved.contains($0.index) }
+            return group.isEmpty ? nil : group[...]
         }
     }
 
@@ -100,8 +111,7 @@ struct GalleryUploadQueue {
         saved.insert(item.index)
     }
 
-    // Keep one immutable picker snapshot for the whole attempt. One mutation prevents
-    // the album, widgets and calendar from refreshing while the next batch is starting.
+    // Keep the original positions and upload IDs even if a retry skips most of a batch.
     @MainActor
     func upload(to store: Store, fields: Fields, caption: String, takenAt: Date?,
                 read: (Int) async throws -> MediaFile,
@@ -125,17 +135,17 @@ struct GalleryUploadQueue {
                 body["caption"] = .s(caption)
                 body["takenAt"] = .optional(takenAt.map(Dates.instant))
                 try await store.submit(path:Resource.photos.path,method:.post,body:body,key:item.id,
-                                       uploads:[("TWO." + file.suffix,file)])
+                                       uploads:[("TWO." + file.suffix,file)],refreshAfterSync:false)
                 return
             }
             try await store.client.image(file, target: .gallery(fields), caption: caption,
                                          takenAt: takenAt, uploadID: item.id)
         }
-        try await store.mutation(invalidate:!store.syncAvailable,allowQueue:true) {
-            batches: for (number, batch) in plan.enumerated() {
+        try await store.photoAttempt {
+            batches: for batch in plan {
                 for item in batch {
                     try checkAccess()
-                    let label = "Партия \(number + 1) из \(plan.count) · фото \(item.index + 1)"
+                    let label = self.label(for:item)
                     progress(current, label + " · подготовка")
                     do {
                         let file = try await read(item.index)
@@ -178,6 +188,64 @@ struct GalleryUploadQueue {
             throw Failure.input(failures.joined(separator: "\n"))
         }
     }
+}
+
+// The selection belongs to the signed-in session, independently of the presenting sheet.
+// The reader retains picker handles only. Each prepared file goes through the existing outbox.
+@MainActor @Observable
+final class GalleryTransfer {
+    private(set) var queue: GalleryUploadQueue
+    private(set) var status = ""
+    private(set) var problem: String?
+    private(set) var running = false
+    private let fields: Fields
+    private let caption: String
+    private let takenAt: Date?
+    private let read: @MainActor (Int) async throws -> MediaFile
+    @ObservationIgnored private var task: Task<Void,Never>?
+
+    init(queue: GalleryUploadQueue, fields: Fields, caption: String, takenAt: Date?,
+         read: @escaping @MainActor (Int) async throws -> MediaFile) {
+        self.queue = queue
+        self.fields = fields
+        self.caption = caption
+        self.takenAt = takenAt
+        self.read = read
+    }
+
+    func start(in store: Store) {
+        guard store.galleryUpload === self, !running, queue.remaining > 0 else { return }
+        running = true
+        problem = nil
+        status = "Готовим фотографии…"
+        task = Task {
+            defer {
+                running = false
+                task = nil
+                status = ""
+                // Cancellation during the final receipt cannot turn a finished selection into a retry.
+                if queue.remaining == 0, store.galleryUpload === self {
+                    problem = nil
+                    store.galleryUpload = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                guard store.galleryUpload === self else { return }
+                let attempt = queue
+                try await attempt.upload(to:store,fields:fields,caption:caption,takenAt:takenAt,read:read) {
+                    self.queue = $0
+                    self.status = $1
+                }
+            } catch is CancellationError {
+                problem = "Отправка приостановлена. Осталось снимков · \(queue.remaining)"
+            } catch {
+                problem = Failure.message(error)
+            }
+        }
+    }
+
+    func stop() { task?.cancel() }
 }
 
 enum MediaTarget {

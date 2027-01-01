@@ -50,11 +50,21 @@ final class Navigator {
 struct SpaceTabs: View {
     @Environment(Store.self) private var store
     @Environment(Navigator.self) private var nav
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         @Bindable var router = nav
-        TabView(selection: $router.selected) {
+        VStack(spacing:0) {
+            SyncBanner().fixedSize(horizontal:false,vertical:true)
+            tabs(selection:$router.selected)
+        }
+        .onChange(of: nav.selected) { _,_ in nav.trace(.tabChange) }
+        .sensoryFeedback(.selection, trigger: nav.selected)
+        .sensoryFeedback(.success, trigger: store.successes)
+        .task { await recover() }
+    }
+
+    private func tabs(selection: Binding<SectionID>) -> some View {
+        TabView(selection: selection) {
             ForEach(SectionID.allCases, id: \.self) { section in
                 NavigationStack(path: Binding(
                     get: { nav.paths[section] ?? [] }, set: { nav.paths[section] = $0 }
@@ -72,23 +82,17 @@ struct SpaceTabs: View {
                 .tag(section).toolbar(.hidden, for: .tabBar)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            SyncBanner()
-        }
-        .onChange(of: nav.selected) { _,_ in nav.trace(.tabChange) }
-        .sensoryFeedback(.selection, trigger: nav.selected)
-        .sensoryFeedback(.success, trigger: store.successes)
-        .animation(reduced ? nil : .smooth(duration: 0.22), value: store.offline)
-        .task {
-            guard !nav.recovered, let scope = store.workspace?.scope else { return }
-            let saved = await store.repository.cache.history(scope: scope)
-            guard !Task.isCancelled, !nav.recovered, nav.paths.isEmpty, nav.selected == .home else { return }
-            nav.recovered = true
-            guard let saved else { return }
-            nav.date = saved.day
-            nav.paths = saved.paths
-            nav.selected = saved.tab
-        }
+    }
+
+    private func recover() async {
+        guard !nav.recovered, let scope = store.workspace?.scope else { return }
+        let saved = await store.repository.cache.history(scope: scope)
+        guard !Task.isCancelled, !nav.recovered, nav.paths.isEmpty, nav.selected == .home else { return }
+        nav.recovered = true
+        guard let saved else { return }
+        nav.date = saved.day
+        nav.paths = saved.paths
+        nav.selected = saved.tab
     }
 
     // Keep the profile stack and saved routes, even when its button is in the home header.
@@ -171,6 +175,10 @@ private struct SyncBanner: View {
 
     private var title: String {
         if store.syncIssue != nil { return "Проверьте синхронизацию" }
+        if let transfer = store.galleryUpload {
+            if transfer.problem != nil { return "Фотографии · Продолжить" }
+            return "Фото · \(transfer.queue.completed) из \(transfer.queue.total)"
+        }
         if store.queued.isEmpty { return "Нет сети · Повторить" }
         let count = String(store.queued.count)
         if store.sendingQueue { return "Отправляем · " + count }
@@ -178,19 +186,28 @@ private struct SyncBanner: View {
     }
 
     var body: some View {
-        if store.offline || !store.queued.isEmpty || store.syncIssue != nil {
-            Button {
-                if store.queued.isEmpty && store.syncIssue == nil { Task { await store.restore() } }
-                else { details = true }
-            } label: {
-                Label(title, systemImage: store.offline ? "wifi.slash" : "arrow.triangle.2.circlepath")
-                    .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth:.infinity,minHeight:44)
-                    .foregroundStyle(Ink.gold).background(Ink.wash)
-            }
-            .accessibilityIdentifier("offline")
-            .sheet(isPresented:$details) {
+        Group {
+            if store.galleryUpload != nil || store.offline || !store.queued.isEmpty || store.syncIssue != nil {
+                Button {
+                    if store.galleryUpload == nil && store.queued.isEmpty && store.syncIssue == nil { Task { await store.restore() } }
+                    else { details = true }
+                } label: {
+                    Label(title, systemImage: store.offline ? "wifi.slash" : "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.medium)).monospacedDigit()
+                        .padding(10).frame(maxWidth:.infinity,minHeight:44)
+                        .foregroundStyle(Ink.gold).background(Ink.wash)
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("offline")
+            } else { Color.clear.frame(height:0) }
+        }
+        .sheet(isPresented:$details) {
                 NavigationStack {
                     List {
+                        if let transfer = store.galleryUpload {
+                            Section("Фотографии") { PhotoTransferStatus(transfer:transfer) }
+                        } else if store.queued.isEmpty && store.syncIssue == nil && !store.offline {
+                            Label("Синхронизация завершена",systemImage:"checkmark.circle")
+                        }
                         if let issue = store.syncIssue { Text(issue).foregroundStyle(Ink.danger) }
                         Section {
                             ForEach(store.queued) { item in
@@ -206,8 +223,10 @@ private struct SyncBanner: View {
                         } footer: {
                             Text("TWO отправит изменения при подключении к сети, когда приложение открыто. Если запись изменилась на другом устройстве, отправка приостановится.")
                         }
-                        Button("Повторить") { Task { await store.restore() } }
-                            .disabled(store.sendingQueue || store.busy)
+                        if store.offline || store.syncIssue != nil || !store.queued.isEmpty {
+                            Button("Повторить") { Task { await store.restore() } }
+                                .disabled(store.sendingQueue || store.busy)
+                        }
                     }
                     .paper().navigationTitle("Синхронизация")
                     .toolbar { Button("Готово") { details = false } }
@@ -220,7 +239,6 @@ private struct SyncBanner: View {
                         Text("Локальная копия будет удалена. Если сервер уже принял изменение, оно останется на сервере.")
                     }
                 }
-            }
         }
     }
 }

@@ -247,14 +247,9 @@ struct Editor<Content: View>: View {
     let title: String
     var action = "Сохранить"
     var pinnedAction = false
-    private var showsPinnedAction: Bool { pinnedAction && sharingConsent == nil && action != "Сохранить" }
+    private var showsPinnedAction: Bool { pinnedAction && action != "Сохранить" }
     var valid = true
-    var cancellable = false
-    var sharingConsent: Binding<Bool>? = nil
-    var savingLabel: String? = nil
-    @State private var confirmingShare = false
     var traceProfile = false
-    @State private var pending: Task<Void, Never>?
     let save: () async throws -> Void
     @ViewBuilder var content: () -> Content
 
@@ -264,22 +259,10 @@ struct Editor<Content: View>: View {
                 content()
                 if !showsPinnedAction, let problem { Issue(message: problem) }
                 if action != "Сохранить" && !showsPinnedAction {
-                    Button(action: {
-                        if sharingConsent?.wrappedValue == false { confirmingShare=true }
-                        else { submit() }
-                    }) {
-                        if saving {
-                            HStack {
-                                ProgressView()
-                                if let savingLabel { Text(savingLabel) }
-                            }
-                        } else { Text(action) }
+                    Button(action:submit) {
+                        if saving { ProgressView() } else { Text(action) }
                     }
                     .buttonStyle(ForestButton()).disabled(!valid || saving).accessibilityIdentifier("editor.save")
-                    .confirmationDialog("Показать выбранные фотографии партнёру?",isPresented:$confirmingShare,titleVisibility:.visible) {
-                        Button("Показать и загрузить") { sharingConsent?.wrappedValue=true; submit() }
-                        Button("Отмена",role:.cancel) {}
-                    } message: { Text("В этом альбоме или событии снимки будут видны вам обоим.") }
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
@@ -314,14 +297,10 @@ struct Editor<Content: View>: View {
                     }
                 } else {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(saving && cancellable ? "Остановить" : "Отмена") {
-                            if saving {
-                                pending?.cancel()
-                            } else {
-                                if traceProfile { NativeTrace.record(.cancelEdit) }
-                                close()
-                            }
-                        }.disabled(saving && !cancellable).accessibilityIdentifier("editor.cancel")
+                        Button("Отмена") {
+                            if traceProfile { NativeTrace.record(.cancelEdit) }
+                            close()
+                        }.disabled(saving).accessibilityIdentifier("editor.cancel")
                     }
                 }
                 if action == "Сохранить" {
@@ -345,10 +324,10 @@ struct Editor<Content: View>: View {
         guard valid, !saving else { return }
         saving = true
         problem = nil
-        pending = Task {
-            defer { saving = false; pending = nil }
+        Task {
+            defer { saving = false }
             do { try await save(); close() }
-            catch is CancellationError { problem = cancellable ? "Отправка остановлена. Проверьте уже загруженные снимки перед повтором." : "Действие прервано. Проверьте изменения перед повтором." }
+            catch is CancellationError { problem = "Действие прервано. Проверьте изменения перед повтором." }
             catch { problem = Failure.message(error) }
         }
     }

@@ -81,17 +81,19 @@ private struct PhotoTile: View {
 
 private struct AlbumCover: View {
     let album: Album
+    let fallback: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 LinearGradient(colors: [Ink.wash,Ink.accent.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                if let path = album.coverUrl { Picture(path: path, resolution: 680) }
+                if let path = album.coverUrl ?? fallback { Picture(path: path, resolution: 680) }
                 else { Image(systemName: album.tripId == nil ? "photo.stack" : "airplane").font(.largeTitle) }
             }.frame(height: 108).clipShape(RoundedRectangle(cornerRadius: 18))
             Label(album.title, systemImage: album.visibility == "private" ? "lock" : "person.2")
                 .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            if let count = album.photoCount { Text("Снимков · " + count.text).font(.footnote).foregroundStyle(Ink.detail) }
-        }.frame(width: 174, alignment: .leading)
+            Text("Снимков · " + (album.photoCount?.text ?? "0")).font(.footnote)
+                .monospacedDigit().foregroundStyle(Ink.detail).fixedSize()
+        }.frame(width: 174, alignment: .leading).fixedSize(horizontal:false,vertical:true)
     }
 }
 
@@ -131,6 +133,8 @@ struct Gallery: View {
     @State private var addAlbum = false
     @State private var upload = false
     @State private var editing: Album?
+    @State private var choosingCover = false
+    @State private var previews: [String:String] = [:]
     @State private var selected: Photo?
     @State private var version = UUID()
     @State private var displayedFilter: [String]?
@@ -145,7 +149,13 @@ struct Gallery: View {
             else if let error { RetryView(message: error) { await reload() } }
             else {
                 if byMonth { DatePicker("Месяц снимков", selection: $month, displayedComponents: .date) }
-                if let album, album.visibility == "shared" { ChatShare(CardRef(.album,album.id)) }
+                if choosingCover {
+                    HStack {
+                        Text("Выберите снимок для обложки").font(.headline)
+                        Spacer()
+                        Button("Отмена") { choosingCover = false }.buttonStyle(TextAction())
+                    }
+                } else if let album, album.visibility == "shared" { ChatShare(CardRef(.album,album.id)) }
                 if missing { Issue(message: "Снимок недоступен или удалён.") }
                 if requested != nil && cursor != nil && !loading {
                     Text("Снимка нет на загруженных страницах. Продолжите поиск кнопкой «Показать ещё».").font(.subheadline)
@@ -187,7 +197,24 @@ struct Gallery: View {
             } label: { Label("Сортировка и месяц", systemImage: "slider.horizontal.3") }
             Button(favorites ? "Все снимки" : "Избранное", systemImage: favorites ? "heart.fill" : "heart") { favorites.toggle() }.accessibilityIdentifier("photos.favorites")
             Button("Добавить фотографии", systemImage: "plus") { upload = true }.accessibilityIdentifier("photos.add").disabled(store.readOnly || (albumID != nil && album == nil))
-            if let album, album.isMine { Button("Изменить альбом", systemImage: "pencil") { editing = album } }
+            if let album, album.isMine || album.visibility == "shared" {
+                Menu {
+                    if album.isMine {
+                        Button("Изменить альбом",systemImage:"pencil") { editing = album }
+                    }
+                    Button("Выбрать обложку",systemImage:"photo") {
+                        choosingCover = true
+                        favorites = false
+                        byMonth = false
+                        search = ""
+                    }.disabled(store.readOnly || (photos.isEmpty && !filtered))
+                    if album.coverPhotoId != nil {
+                        Button("Случайная обложка",systemImage:"shuffle") { setCover(nil,for:album) }
+                            .disabled(store.readOnly || store.busy)
+                    }
+                } label: { Label("Действия с альбомом",systemImage:"ellipsis.circle") }
+                .accessibilityIdentifier("album.actions")
+            }
         }
         .task(id: queryID) {
             let filter = [scope, search, monthID, String(favorites)]
@@ -223,17 +250,39 @@ struct Gallery: View {
         }
     }
 
+    private func setCover(_ photo:Photo?, for album:Album) {
+        guard photo == nil || (photo?.visibility == album.visibility && photo?.albumIds?.contains(album.id) == true) else { return }
+        Task { await store.perform {
+            try await store.change(.albums,.patch,["id":.s(album.id),"coverPhotoId":.optional(photo?.id)])
+            choosingCover = false
+        } }
+    }
+
     private var grid: some View {
         let items = order.apply(photos)
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: items.count <= 4 ? 150 : 108), spacing: 8)], spacing: 8) {
             ForEach(items) { photo in
-                Button { selected = photo } label: { PhotoTile(photo: photo) }
+                Button {
+                    if choosingCover, let album { setCover(photo,for:album) }
+                    else { selected = photo }
+                } label: {
+                    PhotoTile(photo:photo).overlay(alignment:.topTrailing) {
+                        if choosingCover {
+                            Image(systemName:album?.coverPhotoId == photo.id ? "checkmark.circle.fill" : "circle")
+                                .font(.title2).foregroundStyle(.white).padding(8).shadow(radius:3)
+                        }
+                    }
+                }
                     .buttonStyle(.plain)
                     .accessibilityLabel(photo.caption.isEmpty ? "Фотография" : photo.caption)
                     .accessibilityValue((photo.visibility == "private" ? "Только мне" : "Для двоих") + (photo.isFavorite ? ", избранное" : ""))
                     .accessibilityIdentifier("photo." + photo.id)
                     .contextMenu {
                         Button("Открыть", systemImage: "photo") { selected = photo }
+                        if let album, photo.visibility == album.visibility {
+                            Button("Сделать обложкой",systemImage:"photo.on.rectangle") { setCover(photo,for:album) }
+                                .disabled(store.readOnly || store.busy)
+                        }
                         Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: "heart") {
                             Task { await store.perform {
                                 try await store.change(.photos, .patch, ["id":.s(photo.id), "isFavorite":.flag(!photo.isFavorite)])
@@ -254,14 +303,14 @@ struct Gallery: View {
                 }.disabled(store.readOnly).accessibilityIdentifier("album.new")
             }
             ScrollView(.horizontal) {
-                LazyHStack {
+                HStack(alignment:.top,spacing:12) {
                     ForEach(albums.filter { $0.matches(scope: scope, search: search) }) { album in
                         NavigationLink(value: Destination.gallery(album.id)) {
-                            AlbumCover(album: album)
+                            AlbumCover(album:album,fallback:previews[album.id])
                         }.accessibilityIdentifier("album." + album.id)
                     }
                 }
-            }.scrollIndicators(.hidden)
+            }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
             HStack {
                 Text("Фотолента").editorial()
                 Spacer()
@@ -326,6 +375,14 @@ struct Gallery: View {
             }
             if !more, selected != nil { selected = nil }
             photos = next
+            if albumID == nil && !filtered {
+                for folder in albums where folder.coverUrl == nil {
+                    let candidates = next.filter { $0.visibility == folder.visibility && $0.albumIds?.contains(folder.id) == true }
+                    if let photo = candidates.randomElement() {
+                        previews[folder.id] = photo.thumbnailUrl ?? photo.url
+                    } else { previews[folder.id] = nil }
+                }
+            }
             if let after = page.nextCursor, traversed.contains(after) || after == params["cursor"] || (more && next.count == photosBefore) {
                 cursor = nil
                 error = "Не удалось продолжить список. Обновите альбом."
@@ -387,6 +444,36 @@ struct AlbumEditor: View {
     }
 }
 
+struct PhotoTransferStatus: View {
+    @Environment(Store.self) private var store
+    let transfer: GalleryTransfer
+    @State private var confirm = false
+
+    var body: some View {
+        let queue = transfer.queue
+        let waiting = queue.waiting(in:store.queued)
+        ProgressView(value:Double(queue.completed),total:Double(queue.total)) {
+            Text("Загружено \(queue.completed - waiting) из \(queue.total)").monospacedDigit()
+        }
+        if waiting > 0 { Text("В очереди на отправку · \(waiting)").foregroundStyle(Ink.detail) }
+        if !transfer.status.isEmpty {
+            Text(transfer.status).font(.subheadline).foregroundStyle(Ink.detail)
+        }
+        if let problem = transfer.problem, queue.remaining > 0 { Issue(message:problem) }
+        if transfer.running {
+            Button("Приостановить") { transfer.stop() }
+        } else if queue.remaining > 0 {
+            Button("Продолжить · \(queue.remaining)") { transfer.start(in:store) }
+            Button("Отменить оставшиеся",role:.destructive) { confirm = true }
+                .confirmationDialog("Отменить загрузку оставшихся снимков?",isPresented:$confirm,titleVisibility:.visible) {
+                    Button("Отменить оставшиеся",role:.destructive) {
+                        if store.galleryUpload === transfer { store.galleryUpload = nil }
+                    }
+                } message: { Text("Загруженные снимки и сохранённые в очереди файлы останутся.") }
+        }
+    }
+}
+
 struct PhotoUploader: View {
     @Environment(Store.self) var store
     let album: Album?
@@ -400,11 +487,15 @@ struct PhotoUploader: View {
     @State private var date = Date()
     @State private var useDate = false
     @State private var shared = false
-    @State private var consent = false
+    @State private var consentOverride: Bool?
+    private var consent: Bool { consentOverride ?? (album?.visibility == "shared") }
+    @Environment(\.dismiss) private var dismiss
+    @State private var editorID = UUID()
+    @State private var confirm = false
+    @State private var submitted = false
     @State private var events = [Event]()
     @State private var eventID = ""
     @State private var message = ""
-    @State private var started = false
     #if TWO_MOCK
     private var syntheticSelection: Bool { ProcessInfo.processInfo.arguments.contains("--gallery-forty") }
     #endif
@@ -412,46 +503,35 @@ struct PhotoUploader: View {
     private var publish: Bool { targetEvent != nil || (album.map { $0.visibility == "shared" } ?? shared) }
 
     var body: some View {
-        Editor(title: "Фотографии", action: started ? "Продолжить · \(queue.remaining)" : "Загрузить",
-               valid: queue.remaining > 0, cancellable: true, sharingConsent:publish ? $consent : nil,
-               savingLabel: "Загружено \(queue.completed) из \(queue.total)", save: save) {
-            Section {
-                PhotosPicker(selection: Binding(get: { selection }, set: { items in
-                    guard items != selection else { return }
-                    selection = items
-                    replaceSelection(count: items.count)
-                }), maxSelectionCount: nil, selectionBehavior: .ordered,
-                             matching: .images, preferredItemEncoding: .current) {
-                    Label("Выбрать в Фото", systemImage: "photo.stack")
+        NavigationStack {
+            Form {
+                if let transfer = store.galleryUpload {
+                    Section { PhotoTransferStatus(transfer:transfer) }
+                    Section {
+                        Button("Продолжить в фоне") { dismiss() }
+                            .buttonStyle(ForestButton()).accessibilityIdentifier("photos.background")
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    } footer: { Text("Можно пользоваться другими разделами TWO. Прогресс виден вверху экрана.") }
+                } else if !submitted {
+                    selectionSection
+                    detailsSection
+                    actions
                 }
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button("Сделать снимок", systemImage: "camera") {
-                        Task {
-                            let status = AVCaptureDevice.authorizationStatus(for: .video)
-                            let allowed = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .video) : status == .authorized
-                            if allowed { camera = true }
-                            else { message = "Разрешите доступ к камере в настройках iPhone или выберите снимок из Фото." }
-                        }
-                    }
-                }
-                if started {
-                    ProgressView(value: Double(queue.completed), total: Double(queue.total)) {
-                        Text("Загружено \(queue.completed) из \(queue.total)")
-                    }
-                } else if queue.total > 0 { Text("Выбрано · \(queue.total)") }
-                if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
-            } footer: { Text("JPEG, PNG, WebP, HEIC и HEIF до 40 МБ каждый. Снимки отправятся партиями по \(GalleryUploadQueue.batchSize). Оставьте экран открытым до завершения.") }
-            TextField("Подпись", text: $caption, axis: .vertical)
-            Toggle("Указать дату", isOn: $useDate)
-            if useDate { DatePicker("Снято", selection: $date, displayedComponents: .date) }
-            if let targetEvent { Label(targetEvent.title,systemImage:"calendar") }
-            else if let album { Text("Альбом · " + album.title) }
-            else { Toggle("Общие с партнёром", isOn: $shared) }
-            if publish {
-                Toggle("Разрешаю показать снимки партнёру", isOn: $consent)
-                if !consent { Text("Перед загрузкой подтвердите, что снимки можно показать партнёру.").font(.footnote) }
-                if targetEvent == nil { eventPicker }
             }
+            .paper().navigationTitle("Фотографии").navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button(store.galleryUpload == nil ? "Отмена" : "Закрыть") { dismiss() }
+                        .accessibilityIdentifier("editor.cancel")
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { store.editors.insert(editorID) }
+        .onDisappear { store.editors.remove(editorID) }
+        .onChange(of:submitted && store.galleryUpload == nil) { _, finished in
+            if finished { dismiss() }
         }
         .fullScreenCover(isPresented: $camera) { Camera {
             selection = []
@@ -465,7 +545,7 @@ struct PhotoUploader: View {
         .task(id: String(Dates.day(date).prefix(7)) + String(publish)) {
             eventID = ""; events = []
             guard targetEvent == nil else { return }
-            guard publish else { consent = false; return }
+            guard publish else { consentOverride = nil; return }
             do {
                 let response = try await store.repository.events(month: date)
                 try Task.checkCancellation()
@@ -477,15 +557,88 @@ struct PhotoUploader: View {
         }
     }
 
+    private var selectionSection: some View {
+        Section {
+            PhotosPicker(selection: Binding(get: { selection }, set: { items in
+                guard items != selection else { return }
+                selection = items
+                replaceSelection(count: items.count)
+            }), maxSelectionCount: nil, selectionBehavior: .ordered,
+                         matching: .images, preferredItemEncoding: .current) {
+                Label("Выбрать в Фото", systemImage: "photo.stack")
+            }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Сделать снимок", systemImage: "camera") {
+                    Task {
+                        let status = AVCaptureDevice.authorizationStatus(for: .video)
+                        let allowed = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .video) : status == .authorized
+                        if allowed { camera = true }
+                        else { message = "Разрешите доступ к камере в настройках iPhone или выберите снимок из Фото." }
+                    }
+                }
+            }
+            if queue.total > 0 { Text("Выбрано · \(queue.total)") }
+        } footer: {
+            Text("JPEG, PNG, WebP, HEIC и HEIF до 40 МБ каждый. Отправляем партиями по \(GalleryUploadQueue.batchSize).")
+        }
+    }
+
+    private var detailsSection: some View {
+        Section {
+            TextField("Подпись", text: $caption, axis: .vertical)
+            Toggle("Указать дату", isOn: $useDate)
+            if useDate { DatePicker("Снято", selection: $date, displayedComponents: .date) }
+            if let targetEvent { Label(targetEvent.title,systemImage:"calendar") }
+            else if let album { Text("Альбом · " + album.title) }
+            else { Toggle("Общие с партнёром", isOn: $shared) }
+            if publish {
+                Toggle("Разрешаю показать снимки партнёру", isOn: Binding(get:{ consent },set:{ consentOverride = $0 }))
+                    .accessibilityIdentifier("photos.consent")
+                if !consent { Text("Перед загрузкой подтвердите, что снимки можно показать партнёру.").font(.footnote) }
+                if targetEvent == nil { eventPicker }
+            }
+        }
+    }
+
+    private var actions: some View {
+        Section {
+            VStack(spacing:12) {
+                if !message.isEmpty { Issue(message:message) }
+                Button("Загрузить") { requestUpload(background:false) }
+                    .buttonStyle(ForestButton()).accessibilityIdentifier("editor.save")
+                if queue.total > 0 {
+                    Button("Загрузить в фоновом режиме") { requestUpload(background:true) }
+                        .buttonStyle(SoftButton()).accessibilityIdentifier("photos.uploadBackground")
+                }
+            }
+            .disabled(queue.remaining == 0)
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+        }
+        .confirmationDialog("Показать выбранные фотографии партнёру?",isPresented:$confirm,titleVisibility:.visible) {
+            Button("Показать и загрузить") {
+                consentOverride = true
+                begin(background:requestedBackground)
+            }
+            Button("Отмена",role:.cancel) {}
+        } message: { Text("В этом альбоме или событии снимки будут видны вам обоим.") }
+    }
+
+    @State private var requestedBackground = false
+
+    private func requestUpload(background:Bool) {
+        if publish && !consent {
+            requestedBackground = background
+            confirm = true
+        } else { begin(background:background) }
+    }
+
     private func replaceSelection(count: Int, cameraPhoto: MediaFile? = nil) {
         cameraFile = cameraPhoto
         queue = GalleryUploadQueue(count: count)
-        started = false
         message = ""
-        consent = false
     }
 
-    private func readPhoto(_ item: PhotosPickerItem) async throws -> MediaFile {
+    private static func readPhoto(_ item: PhotosPickerItem) async throws -> MediaFile {
         let data: Data?
         do { data = try await item.loadTransferable(type: Data.self) }
         catch is CancellationError { throw CancellationError() }
@@ -506,7 +659,18 @@ struct PhotoUploader: View {
         }
     }
 
-    private func save() async throws {
+    private func begin(background:Bool) {
+        guard store.galleryUpload == nil, !submitted else { return }
+        do {
+            let transfer = try makeTransfer()
+            submitted = true
+            store.galleryUpload = transfer
+            transfer.start(in:store)
+            if background { dismiss() }
+        } catch { message = Failure.message(error) }
+    }
+
+    private func makeTransfer() throws -> GalleryTransfer {
         guard !publish || consent else { throw Failure.blocked }
         var meta: Fields = ["visibility":publish ? "shared" : "private", "confirmShare":.flag(publish && consent)]
         if let entryID { meta["entryId"] = .s(entryID) }
@@ -521,27 +685,21 @@ struct PhotoUploader: View {
         let cameraPhoto = cameraFile
         var count = cameraPhoto == nil ? items.count : 1
         #if TWO_MOCK
-        if syntheticSelection { count = 40 }
+        let synthetic = syntheticSelection
+        if synthetic { count = 40 }
         #endif
         guard queue.total == count, queue.remaining > 0 else {
             throw Failure.input("Выберите снимки для загрузки.")
         }
-        let pending = queue
-        started = true
-        message = "Готовим фотографии…"
-        defer { message = queue.remaining == 0 ? "" : "Осталось · \(queue.remaining)" }
-        try await pending.upload(to: store, fields: meta, caption: caption, takenAt: useDate ? date : nil) { index in
+        return GalleryTransfer(queue:queue,fields:meta,caption:caption,takenAt:useDate ? date : nil) { index in
             #if TWO_MOCK
-            if syntheticSelection {
+            if synthetic {
                 guard let image = Platform.artwork(index) else { throw Failure.http(415) }
                 return try MediaFile.photo(image)
             }
             #endif
             if let cameraPhoto { return cameraPhoto }
-            return try await readPhoto(items[index])
-        } progress: { updated, status in
-            queue = updated
-            message = status
+            return try await Self.readPhoto(items[index])
         }
     }
 }

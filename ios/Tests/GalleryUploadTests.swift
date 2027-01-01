@@ -105,6 +105,31 @@ final class GalleryUploadTests: XCTestCase {
         XCTAssertFalse(store.busy)
     }
 
+    @MainActor func testBackgroundTransferPausesAndResumesWithoutBlockingEdits() async throws {
+        let server = GalleryEndpoint()
+        let store = await ready(server)
+        let fields: Fields = ["albumId":.s(server.album),"visibility":"shared","confirmShare":.flag(true)]
+        var pause = true
+        let job = GalleryTransfer(queue:.init(count:2),fields:fields,caption:"",takenAt:nil) { index in
+            XCTAssertFalse(store.busy)
+            if index == 1 && pause { pause = false; throw CancellationError() }
+            return MediaFile(bytes:Data([UInt8(index)]),type:"image/heic")
+        }
+        store.galleryUpload = job
+        job.start(in:store)
+        while job.running { try await Task.sleep(nanoseconds:5_000_000) }
+        XCTAssertEqual(job.queue.remaining,1)
+        XCTAssertNotNil(job.problem)
+        job.start(in:store)
+        while job.running { try await Task.sleep(nanoseconds:5_000_000) }
+        XCTAssertNil(store.galleryUpload)
+        XCTAssertEqual(job.queue.remaining,0)
+        XCTAssertNil(job.problem)
+        let (stored, uploads, _) = await server.result()
+        XCTAssertEqual(stored,2)
+        XCTAssertEqual(uploads,2)
+    }
+
     @MainActor func testNoSilentDismissalOrLostSelectionOnPersistentStartFailure() async throws {
         let server = GalleryEndpoint()
         let store = await ready(server)

@@ -6,6 +6,21 @@ import XCTest
 @testable import TWOData
 
 final class MediaOwnershipTests: XCTestCase {
+    func testMemoryPriorityAndStaleDateLabels() throws {
+        let data = Data("""
+        {"recentMemories":[{"id":"month","url":"/m","taken_at":"2026-01-23"},{"id":"other","url":"/o","taken_at":"2024-01-01"}],
+         "onThisDay":[{"id":"same","url":"/s","taken_at":"2026-01-01"}]}
+        """.utf8)
+        var summary = try JSONDecoder().decode(Summary.self,from:data)
+        XCTAssertEqual(summary.memories(on:"2027-01-01").photos.map(\.id),["same"])
+        XCTAssertEqual(summary.memories(on:"2027-01-02").title,"В этом месяце год назад")
+        XCTAssertEqual(summary.memories(on:"2027-02-01").title,"Недавние воспоминания")
+        summary.memoryDay = "2027-01-01"
+        summary.memoryPeriod = "day"
+        XCTAssertEqual(summary.memories(on:"2027-01-01").title,"В этот день год назад")
+        XCTAssertEqual(summary.memories(on:"2027-01-02").title,"Недавние воспоминания")
+    }
+
     func testGallerySelectionBatchesInPickerOrderWithoutCappingSelection() {
         for count in [0, 1, 5, 6, 12, 150, 501] {
             let queue = GalleryUploadQueue(count: count)
@@ -25,7 +40,7 @@ final class MediaOwnershipTests: XCTestCase {
         queue.confirm(items[0])
         XCTAssertEqual(queue.completed, 6)
         let retry = queue.batches
-        XCTAssertEqual(retry.map { $0.map(\.index) }, [[1,7,8,9,10],[11]])
+        XCTAssertEqual(retry.map { $0.map(\.index) }, [[1],[7,8,9],[10,11]])
         XCTAssertEqual(retry.first?.first?.id, items[1].id)
         XCTAssertEqual(retry.last?.last?.id, items[11].id)
         for item in retry.joined() { queue.confirm(item) }
@@ -34,6 +49,16 @@ final class MediaOwnershipTests: XCTestCase {
         var replacement = GalleryUploadQueue(count: 1)
         replacement.confirm(items[0])
         XCTAssertEqual(replacement.remaining, 1)
+    }
+
+    func testResumeKeepsOriginalBatchNumbersForTwentyThreePhotos() throws {
+        var queue = GalleryUploadQueue(count:23)
+        let items = Array(queue.batches.joined())
+        for item in items.prefix(15) { queue.confirm(item) }
+        XCTAssertEqual(queue.remaining,8)
+        XCTAssertEqual(queue.batchCount,5)
+        XCTAssertEqual(queue.label(for:try XCTUnwrap(queue.batches.first?.first)), "Партия 4 из 5 · фото 16")
+        XCTAssertEqual(queue.label(for:items[22]), "Партия 5 из 5 · фото 23")
     }
 
     func testPortraitCacheIsVersionedAndLimitedToCurrentMembers() throws {

@@ -192,6 +192,45 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertTrue(store.queued.isEmpty)
     }
 
+    @MainActor func testConfirmedShoppingDeleteProjectsProductsAndSendsOneScopedDeletion() async throws {
+        let server = OfflineService()
+        let store = await ready(server)
+        _ = try await store.repository.get(.shopping,as:NamedLists.self)
+        await server.network(true)
+        await store.restore()
+        try await store.change(.shopping,.post,["name":"Дом"])
+        let names:NamedLists = try await store.repository.get(.shopping)
+        let list = try XCTUnwrap(names.lists.first)
+        var product = ProductDraft(nil)
+        product.title = "Кофе"
+        try await store.change(.entries,.post,product.payload(list:list))
+        try await store.remove(.shopping,id:list.id,extra:["deleteItems":"1"])
+        let current:NamedLists = try await store.repository.get(.shopping)
+        let items = try await store.repository.products(list)
+        XCTAssertTrue(current.lists.isEmpty)
+        XCTAssertTrue(items.entries.isEmpty)
+        await server.network(false)
+        await store.restore()
+        let writes = await server.writes
+        XCTAssertEqual(writes.last?["deleteItems"],.flag(true))
+        XCTAssertEqual(writes.last?["before"]?.fields["id"],.s(list.id))
+        XCTAssertEqual(writes.last?["after"],.null)
+        XCTAssertTrue(store.queued.isEmpty)
+    }
+
+    func testAlbumShowsQueuedPhotoCountAndExplicitCover() {
+        let space = SyncSpace(scope:"user:pair",membership:String(repeating:"a",count:64))
+        var page = SyncPage(payload:["albums":.list([.object(["id":"a","visibility":"shared","photoCount":.number(21)])])],versions:[:])
+        let upload = PendingWrite(space:space,key:"p",path:Resource.photos.path,method:"POST",
+                                  body:["albumId":"a","visibility":"shared"],target:"p")
+        page.project(upload,path:Resource.albums.path,query:[:])
+        XCTAssertEqual(page.payload["albums"]?.items.first?.fields["photoCount"],.number(22))
+        XCTAssertEqual(page.payload["albums"]?.items.first?.fields["coverUrl"],.s(Resource.photos.path + "/p"))
+        let cover = PendingWrite(space:space,key:"c",path:Resource.albums.path,method:"PATCH",body:["coverPhotoId":"q"],target:"a")
+        page.project(cover,path:Resource.albums.path,query:[:])
+        XCTAssertEqual(page.payload["albums"]?.items.first?.fields["coverUrl"],.s(Resource.photos.path + "/q?variant=thumbnail"))
+    }
+
     func testCalendarFinanceTripsAndEntriesProjectLocally() throws {
         let space = SyncSpace(scope:"user:pair",membership:String(repeating:"a",count:64))
         for (resource,group,values) in [(Resource.events,"events",["startsAt":"2026-01-01"] as Fields),

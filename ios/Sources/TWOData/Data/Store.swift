@@ -90,6 +90,7 @@ final class Store {
     var pendingLink: Incoming?
     var pendingSpace: SpaceRoute?
     var offline = false
+    var galleryUpload: GalleryTransfer?
     private(set) var syncAvailable = false
     private(set) var queued = [PendingWrite]()
     private(set) var sendingQueue = false
@@ -111,6 +112,8 @@ final class Store {
         didSet {
             finance.clear()
             finance = FinanceFeed()
+            galleryUpload?.stop()
+            galleryUpload = nil
             queued = []
             syncAvailable = false
             syncIssue = nil
@@ -225,6 +228,26 @@ final class Store {
         do { try await action() }
         catch is CancellationError { return }
         catch { await handle(error); notice = Failure.message(error) }
+    }
+
+    // A picker can run for minutes. Keep ordinary edits available and refresh once per attempt.
+    func photoAttempt(_ action: () async throws -> Void) async throws {
+        guard !readOnly else { throw Failure.offline }
+        let current = epoch
+        let invalidate = !syncAvailable
+        do {
+            try await action()
+        } catch {
+            guard current == epoch else { throw CancellationError() }
+            await handle(error)
+            if current == epoch { revision += 1 }
+            throw error
+        }
+        guard current == epoch else { throw CancellationError() }
+        if invalidate { await repository.invalidate() }
+        guard current == epoch else { throw CancellationError() }
+        revision += 1
+        if !offline { refreshDevice() }
     }
 
     func mutation(invalidate: Bool = true, inboxOnly: Bool = false, allowQueue: Bool = false, _ action: () async throws -> Void) async throws {
@@ -492,16 +515,16 @@ extension Store {
     }
 
     func submit(path:String, method:Method, body:Fields, key:UUID = UUID(),
-                uploads:[(String,MediaFile)] = []) async throws {
+                uploads:[(String,MediaFile)] = [], refreshAfterSync:Bool = true) async throws {
         guard access == .ready, let scope = workspace?.scope, syncAvailable else { throw Failure.offline }
         let current = epoch
         _ = try await repository.cache.enqueue(scope,path:path,method:method,body:body,key:key,uploads:uploads)
         guard current == epoch else { throw CancellationError() }
         await refreshQueue()
-        if !offline && syncIssue == nil { await synchronize() }
+        if !offline && syncIssue == nil { await synchronize(refresh:refreshAfterSync) }
     }
 
-    func synchronize() async {
+    func synchronize(refresh:Bool = true) async {
         guard access == .ready, !offline, !sendingQueue, !queued.isEmpty,
               let scope = workspace?.scope, !routesSuspended else { return }
         let current = epoch
@@ -525,7 +548,7 @@ extension Store {
         guard current == epoch else { return }
         let count = queued.count
         await refreshQueue()
-        if current == epoch && queued.count < count && !busy {
+        if refresh && current == epoch && queued.count < count && !busy {
             revision += 1
             refreshDevice()
         }

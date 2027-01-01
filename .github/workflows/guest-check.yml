@@ -1,12 +1,12 @@
 name: TWO App Store validation
 on:
   push:
-    branches: [codex/two-testflight-guest, codex/store-ios-prep]
+    branches: [codex/two-testflight-guest, codex/store-ios-prep, codex/ios-photos-26]
 permissions:
   contents: read
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 50
     defaults:
       run:
@@ -30,7 +30,7 @@ jobs:
           swift test
           swift build -c release
   layout:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 90
     defaults:
       run:

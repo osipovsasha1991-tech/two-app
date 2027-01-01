@@ -263,7 +263,8 @@ actor Repository {
         guard version == revision, generation == imageGeneration else { throw CancellationError() }
         if let scope = workspace?.scope, let item = try await cache.pending(scope).first(where:{
             !$0.files.isEmpty && ($0.resource == Resource.photos.path || $0.resource == PendingWrite.documents) &&
-                path == $0.resource + "/" + $0.target
+                (path == $0.resource + "/" + $0.target ||
+                 ($0.resource == Resource.photos.path && path == $0.resource + "/" + $0.target + "?variant=thumbnail"))
         }), let part = item.files.first {
             return try await cache.upload(part,for:item,scope:scope)
         }
@@ -383,7 +384,10 @@ extension Repository {
         if item.resource == Resource.shopping.path {
             let before = item.body["previousName"].map { Value.object(["id":.s(item.target),"name":$0]) }
             let after = item.body["name"].map { Value.object(["id":.s(item.target),"name":$0]) }
-            let change:Fields = ["before":before ?? .null,"after":after ?? .null]
+            var change:Fields = ["before":before ?? .null,"after":after ?? .null]
+            if item.method == "DELETE", item.query["deleteItems"] == "1" {
+                change["deleteItems"] = .flag(true)
+            }
             let reply = try await client.raw(item.resource,method:.post,body:JSONEncoder().encode(change),sync:item.space)
             let result = try JSONDecoder().decode(Fields.self,from:reply.data)
             guard result["scope"]?.text == item.space.scope else { throw Failure.conflict }

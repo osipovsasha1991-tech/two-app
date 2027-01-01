@@ -728,9 +728,13 @@ struct ListManager: View {
             Loaded(fetch: { try await store.repository.get(resource, as: NamedLists.self) }) { data in
                 ForEach(data.lists) { list in
                     Button(list.name, systemImage: "pencil") { id = list.id; name = list.name }
-                    DeleteButton(title: "Удалить список «\(list.name)»", queuesOffline: true) {
-                        guard (list.itemCount ?? 0) == 0 else { throw Failure.input("Сначала переместите или удалите товары.") }
-                        try await store.remove(resource, id: list.id)
+                    DeleteButton(title: "Удалить список «\(list.name)»",
+                                 context: resource == .shopping ? "Список и все его товары, включая купленные, удалятся у обоих участников." : nil,
+                                 queuesOffline: true) {
+                        if resource != .shopping && (list.itemCount ?? 0) > 0 {
+                            throw Failure.input("Сначала переместите или удалите задачи.")
+                        }
+                        try await store.remove(resource, id: list.id, extra: resource == .shopping ? ["deleteItems":"1"] : [:])
                         id = ""; name = ""
                     }
                 }
