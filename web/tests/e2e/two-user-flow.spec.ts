@@ -434,6 +434,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await page.goForward();
     await expect(page.getByRole("button", { name: "← Все путешествия" })).toBeVisible();
     await page.getByRole("button", { name: "← Все путешествия" }).click();
+    // Leaving the focused trip remounts the catalogue with its default date filter.
+    await page.locator('button[data-filter="all"]').click();
     await expect(page.getByRole("button", { name: "TWO E2E winter trip" })).toBeVisible();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
     await page.getByRole("button", { name: "Маршрут", exact: true }).click();
