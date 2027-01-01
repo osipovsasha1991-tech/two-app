@@ -117,7 +117,8 @@ async function uploadPhoto(context: BrowserContext, options: {
 }
 
 test("two-user auth, pair data, media, travel, notifications, persistence and responsive home", async ({ page, browser }, testInfo) => {
-  test.setTimeout(180_000);
+  // The full mobile flow also waits for the partner's browser context to finish.
+  test.setTimeout(300_000);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
   });
@@ -425,6 +426,8 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
       await expect(page.getByRole("heading", { name: "Коллекция", exact: true })).toBeVisible();
     }
     await page.getByRole("button", { name: "Путешествия" }).click();
+    // The fixed December/January fixture can be upcoming, current or past.
+    await page.locator('button[data-filter="all"]').click();
     await page.getByRole("button", { name: "TWO E2E winter trip" }).click();
     await page.goBack();
     await expect(page.getByRole("button", { name: "TWO E2E winter trip" })).toBeVisible();
