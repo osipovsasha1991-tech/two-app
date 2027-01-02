@@ -31,6 +31,54 @@ async function mockSpace(page: Page, account: () => string) {
   });
 }
 
+test("Карусель альбомов прокручивается без случайного открытия снимков", async ({page, browserName}, info) => {
+  await mockSpace(page, () => "person-a");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  const albums = Array.from({length:12}, (_,i) => ({
+    id:crypto.randomUUID(), title:"Лето " + (i+1), description:"", coverUrl:"/home/lake.webp",
+    visibility:"shared", photoCount:5, isMine:true, tripId:null
+  }));
+  await page.route("**/api/couples/albums*", route => route.fulfill({json:{albums}}));
+  await page.goto("/space?tab=memories");
+  const rail = page.getByRole("group", {name:"Альбомы",exact:true});
+  const next = page.getByRole("button", {name:"Следующие альбомы"});
+  const prev = page.getByRole("button", {name:"Предыдущие альбомы"});
+  const left = () => rail.evaluate(el => el.scrollLeft);
+  await expect(next).toBeEnabled();
+  await expect(prev).toBeDisabled();
+  await next.click();
+  await expect.poll(left).toBeGreaterThan(100);
+  await prev.click();
+  await expect.poll(left).toBeLessThan(2);
+  const cover = rail.locator("img").nth(1);
+  await expect(cover).toBeVisible();
+  const box = (await cover.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  if (info.project.use.hasTouch && browserName === "chromium") {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x,y}]});
+    for(let i=1;i<=10;i++) await session.send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:x-i*14,y}]});
+    await session.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+    await session.detach();
+  } else if (!info.project.use.hasTouch) {
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x-120,y,{steps:10});
+    await page.mouse.up();
+    await expect.poll(left).toBeGreaterThan(80);
+    await page.mouse.wheel(0,160);
+    await expect.poll(left).toBeGreaterThan(200);
+  } else {
+    await next.tap();
+  }
+  await expect.poll(left).toBeGreaterThan(50);
+  await expect(page).not.toHaveURL(/album=/);
+  await rail.evaluate(el=>{el.scrollLeft=el.scrollWidth});
+  await expect(next).toBeDisabled();
+  await rail.getByRole("button",{name:/Лето 12/}).click();
+  await expect(page.getByRole("heading",{name:"Лето 12",exact:true})).toBeVisible();
+});
+
 test("Главная как на iOS открывает поездки и общий план без личных сумм",async({page},info)=>{
   test.setTimeout(80000);
   await page.clock.setFixedTime(new Date("2027-01-05T12:00Z"));

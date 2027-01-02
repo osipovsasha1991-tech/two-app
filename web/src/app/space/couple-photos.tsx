@@ -57,6 +57,92 @@ function SavedImage(props:ComponentProps<typeof RetryablePhotoImage>) {
   return <RetryablePhotoImage key={url} {...props} src={url}/>;
 }
 
+function AlbumCarousel({albums, open, create, searching}:{
+  albums: Album[]; open: (album: Album) => void; create: () => void; searching: boolean;
+}) {
+  const rail = useRef<HTMLDivElement>(null);
+  const drag = useRef<{id: number; x: number; left: number} | null>(null);
+  const moved = useRef(false);
+  const [edges, setEdges] = useState({prev:false, next:false});
+  const check = useCallback(() => {
+    const el = rail.current;
+    const prev = !!el && el.scrollLeft > 1;
+    const next = !!el && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges(old => old.prev === prev && old.next === next ? old : {prev, next});
+  }, []);
+
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    // Keep horizontal trackpad gestures native. Let the page scroll at either end.
+    function wheel(event: WheelEvent) {
+      if (!el || !event.cancelable || event.ctrlKey || event.metaKey || event.shiftKey || event.deltaX || !event.deltaY) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientWidth : 1;
+      const before = el.scrollLeft;
+      el.scrollLeft += event.deltaY * unit;
+      if (el.scrollLeft !== before) event.preventDefault();
+    }
+    el.addEventListener("wheel", wheel, {passive:false});
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("wheel", wheel);
+    };
+  }, [albums.length, check]);
+
+  function shift(direction: number) {
+    const el = rail.current;
+    if (!el || el.children.length < 2) return;
+    const step = el.children[1].getBoundingClientRect().left - el.children[0].getBoundingClientRect().left;
+    el.scrollBy({left:direction * step, behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
+  }
+
+  return <>
+    <div className={g.row}>
+      <h2>Альбомы</h2>
+      {albums.length > 1 && (edges.prev || edges.next) && <>
+        <button type="button" className={g.prev} aria-label="Предыдущие альбомы" disabled={!edges.prev} onClick={()=>shift(-1)}><Glyph name="back"/></button>
+        <button type="button" className={g.next} aria-label="Следующие альбомы" disabled={!edges.next} onClick={()=>shift(1)}><Glyph name="back"/></button>
+      </>}
+      <button type="button" title="Создать альбом" aria-label="Новый альбом" onClick={create}><Glyph name="album"/></button>
+    </div>
+    {albums.length ? <div ref={rail} className={g.rail} role="group" aria-label="Альбомы" onScroll={check}
+      onDragStart={event=>event.preventDefault()}
+      onPointerDown={event=>{
+        moved.current = false;
+        const el = event.currentTarget;
+        if (event.pointerType !== "mouse" || event.button !== 0 || el.scrollWidth <= el.clientWidth) return;
+        const card = (event.target as Element).closest("button");
+        if (!card) return;
+        card.setPointerCapture(event.pointerId);
+        drag.current = {id:event.pointerId, x:event.clientX, left:el.scrollLeft};
+      }}
+      onPointerMove={event=>{
+        const start = drag.current;
+        if (start?.id !== event.pointerId) return;
+        const dx = event.clientX - start.x;
+        if (!moved.current && Math.abs(dx) < 5) return;
+        moved.current = true;
+        event.currentTarget.scrollLeft = start.left - dx;
+      }}
+      onLostPointerCapture={()=>{drag.current = null}}
+      onPointerCancel={()=>{drag.current = null; moved.current = false}}
+      onClickCapture={event=>{
+        if (moved.current && event.detail > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}>
+      {albums.map(album=><button type="button" key={album.id} className={g.album} onClick={()=>open(album)}>
+        {album.coverUrl?<SavedImage src={album.coverUrl} alt="" width={440} height={300} containerClassName={g.cover} imageClassName={g.coverImage}/>:<span className={g.cover}><Glyph name="photo"/></span>}
+        <strong><Glyph name={album.visibility==="shared"?"people":"lock"}/><span>{album.title}</span></strong>
+        <small>Снимков · {album.photoCount??0}</small>
+      </button>)}
+    </div> : <p className="text-sm text-[var(--muted)]">{searching?"Альбомов по запросу нет":"Здесь появятся ваши альбомы."}</p>}
+  </>;
+}
+
 export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
   const ask = useConfirmation();
   const client=useOfflineClient();
@@ -691,16 +777,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
       </div>}
       <label className={g.search}><Glyph name="search"/><input id="memories-search" type="search" aria-label="Поиск по фотографиям и альбомам" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Подписи и альбомы"/></label>
       {!selectedAlbumId&&<>
-        <div className={g.row}><h2>Альбомы</h2>
-          <button type="button" title="Создать альбом" aria-label="Новый альбом" onClick={()=>beginAlbumEdit()}><Glyph name="album"/></button>
-        </div>
-        {visibleAlbums.length?<div className={g.rail} role="group" aria-label="Альбомы">
-          {visibleAlbums.map(album=><button type="button" key={album.id} className={g.album} onClick={()=>openAlbum(album)}>
-            {album.coverUrl?<SavedImage src={album.coverUrl} alt="" width={440} height={300} containerClassName={g.cover} imageClassName={g.coverImage}/>:<span className={g.cover}><Glyph name="photo"/></span>}
-            <strong><Glyph name={album.visibility==="shared"?"people":"lock"}/><span>{album.title}</span></strong>
-            <small>Снимков · {album.photoCount??0}</small>
-          </button>)}
-        </div>:<p className="text-sm text-[var(--muted)]">{search?"Альбомов по запросу нет":"Здесь появятся ваши альбомы."}</p>}
+        <AlbumCarousel albums={visibleAlbums} open={openAlbum} create={()=>beginAlbumEdit()} searching={!!search}/>
         <div className={g.row}><h2>Фотолента</h2><CoupleEntries kind="memory" title="Истории" shortcuts/></div>
         <div role="tablist" aria-label="Разделы воспоминаний" className={g.segment}>
           {tabOptions.map(tab=><button key={tab.id} type="button" role="tab" aria-label={tab.label} aria-selected={galleryTab===tab.id} onClick={()=>switchGalleryTab(tab.id)}>

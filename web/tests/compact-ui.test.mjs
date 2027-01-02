@@ -16,7 +16,8 @@ test("calendar dates keep at least 44px touch height after compaction", () => {
 });
 
 test("memories and collection use compact headings and denser module cards", () => {
-  assert.match(photos, /<h1>Истории<\/h1>[\s\S]+<h2>Альбомы<\/h2>[\s\S]+<h2>Фотолента<\/h2>/u);
+  assert.match(photos, /<h1>Истории<\/h1>[\s\S]+<AlbumCarousel\b[\s\S]+<h2>Фотолента<\/h2>/u);
+  assert.match(photos, /function AlbumCarousel\b[\s\S]+<h2>Альбомы<\/h2>[\s\S]+role="group" aria-label="Альбомы"/u);
   assert.match(photos, /Сортировка и месяц/u);
   assert.match(photos, /Действия с альбомом/u);
   assert.match(photos, /className="memories-workspace mt-8/u);

@@ -11,8 +11,16 @@
 .search { display:flex; gap:8px; padding:0 14px; align-items:center; color:var(--muted); background:color-mix(in srgb,var(--ink) 8%,var(--paper)); border-radius:30px; }
 .search input[type=search] { min-width:0; width:100%; font-size:16px; min-height:44px; background:transparent; border:0; color:var(--ink); padding:0; }
 .search:focus-within { outline:2px solid var(--gold); }
-.rail { display:flex; gap:10px; overflow-x:auto; overscroll-behavior-x:contain; scroll-snap-type:x proximity; padding:2px 0 6px; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
-.album { display:grid; align-content:start; gap:7px; flex:0 0 clamp(142px,43%,214px); min-width:0; scroll-snap-align:start; text-align:left; color:inherit; }
+.row .prev { margin-left:auto; }
+.next svg { transform:rotate(180deg); }
+.row :is(.prev,.next):disabled { opacity:.35; }
+.rail { display:flex; min-width:0; gap:10px; overflow-x:auto; overscroll-behavior-x:contain; user-select:none; -webkit-user-select:none; padding:2px 0 6px; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.album { display:grid; align-content:start; gap:7px; flex:0 0 clamp(142px,43%,214px); min-width:0; text-align:left; color:inherit; }
+.album img { -webkit-user-drag:none; }
+@media (pointer:fine) {
+  .rail .album { cursor:grab; }
+  .rail .album:active { cursor:grabbing; }
+}
 .album strong { display:flex; align-items:center; gap:6px; font-size:.94rem; font-weight:600; min-width:0; }
 .album strong span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .album strong svg { width:20px; height:20px; flex-shrink:0; }
