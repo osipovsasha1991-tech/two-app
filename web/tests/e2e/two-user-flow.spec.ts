@@ -810,15 +810,18 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     });
     expect(navHitTarget, "Bottom navigation must receive pointer input over calendar content").toEqual({ navZIndex: "40", hitIsTab: true });
     await activateBottomNav(page, collectionTab, testInfo.project.name);
-    await expect(page.locator(".module-card svg path")).toHaveCount(12);
+    const cards = page.locator(".two-catalog .module-card");
+    await expect(cards).toHaveCount(18);
+    await expect(cards.locator("svg path")).toHaveCount(18);
     await checkLayout(page, "collection");
     await activateBottomNav(page, page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Календарь" }), testInfo.project.name);
     await expect(monthSelector).toHaveValue("2");
     await expect(yearSelector).toHaveValue("2027");
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(calendarScrollY);
     await activateBottomNav(page, collectionTab, testInfo.project.name);
-    for (const moduleName of ["Рецепты", "Покупки", "Планы и задачи", "Финансы", "Места", "Заметки", "Ссылки", "Цели", "Привычки", "Идеи для двоих", "Книги и медиа"]) {
-      await page.getByRole("button", { name: moduleName }).click();
+    for (const moduleName of ["Рецепты", "Покупки", "Планы и задачи", "Финансы", "Места", "Заметки", "Ссылки", "Цели", "Привычки", "Идеи для двоих", "Книги и медиа",
+      "В планах", "Воспоминания", "Свои категории", "Разное", "Идеи поездок", "Архив целей"]) {
+      await cards.and(page.getByRole("button", { name: moduleName })).click();
       const returnButton = page.getByRole("button", { name: moduleName === "Финансы" ? "← Дела" : "← Вся коллекция" });
       await expect(returnButton).toBeVisible();
       await returnButton.click();
