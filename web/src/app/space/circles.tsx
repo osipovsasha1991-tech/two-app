@@ -2,6 +2,13 @@
 
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import Image from "next/image";
+import {useOfflineClient,useOfflineState} from "./offline-provider";
+import {useOfflineAsset} from "./offline-asset";
+
+function Picture({src,...props}:React.ComponentProps<typeof Image>&{src:string}){
+  const {url,loading}=useOfflineAsset(src);
+  return url?<Image {...props} src={url} alt={props.alt}/>:<small>{loading?"Загружаем…":"Нет копии"}</small>;
+}
 import AppDialog from "@/components/app-dialog";
 import s from "./friends.module.css";
 
@@ -9,14 +16,14 @@ const kinds={event:"Встреча",poll:"Когда всем удобно?",dir
   trip:"Поездка",list:"Кто что берёт?",gifts:"Подарки",cost:"Общие расходы"};
 type Kind=keyof typeof kinds;
 type Start={kind?:Kind;title?:string;date?:string;album?:string;room?:string};
-type Person={id:string;name:string;ownPartner?:boolean;partnerId?:string;chatting?:boolean;answer?:string;votes?:string[]};
+export type Person={id:string;name:string;ownPartner?:boolean;partnerId?:string;chatting?:boolean;answer?:string;votes?:string[]};
 type Entry={id:string;title?:string;author?:string};
-type Options={account:string;ready:boolean;friends:Person[];albums:Entry[];images:Entry[];wishes:Entry[];lists:Entry[]};
-type Room={id:string;kind:Kind;title:string;seat:string;organizer:string;version:number;place:string;dates:string[];votes:string[];
+export type Options={account:string;ready:boolean;friends:Person[];albums:Entry[];images:Entry[];wishes:Entry[];lists:Entry[]};
+export type Room={access?:string;id:string;kind:Kind;title:string;seat:string;organizer:string;version:number;place:string;dates:string[];votes:string[];
   owner:boolean;answer:string;chatting:boolean;additions:boolean;future:boolean;unread:boolean};
-type Note={id:string;kind:string;author:string;text:string;marks:string[];amount?:number;time:string};
-type Detail={guests:Person[];members:Person[];notes:Note[];photos:Entry[];debts:{from:string;to:string;amount:number}[]};
-type Board={account:string;rooms:Room[];current?:string;detail?:Detail};
+export type Note={id:string;kind:string;author:string;text:string;marks:string[];amount?:number;time:string};
+export type Detail={guests:Person[];members:Person[];notes:Note[];photos:Entry[];debts:{from:string;to:string;amount:number}[]};
+export type Board={queued?:boolean;account:string;rooms:Room[];current?:string;detail?:Detail};
 type Command=Record<string,unknown>;
 type Send=(command:Command,confirm?:string)=>Promise<boolean>;
 const label=(date:string)=>new Date(date).toLocaleString("ru-RU",{dateStyle:"medium",timeStyle:"short"});
@@ -28,8 +35,8 @@ const instant=(value:string)=>new Date(value).toISOString();
 const money=(value:number)=>(value/100).toLocaleString("ru-RU",{style:"currency",currency:"RUB"});
 const status=(value:string,event:boolean)=>({waiting:"Ожидает ответа",yes:event?"Иду":"Участвует",maybe:"Пока не знаю",no:event?"Не смогу":"Отказ"}[value]);
 const api="/api/circles";
-async function get<T>(suffix:string,body?:Command):Promise<T>{
-  const response=await fetch(api+suffix,{cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
+async function get<T>(request:(path:string,init?:RequestInit)=>Promise<Response>,suffix:string,body?:Command):Promise<T>{
+  const response=await request(api+suffix,{cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
   const data=await response.json();
   if(!response.ok)throw new Error(data?.error||"Не удалось обновить раздел.");
   // Guest data is optional on the calendar. A partial or older response must
@@ -54,25 +61,28 @@ export function CircleRoot({account}:{account?:string}){
   return start?<Panel account={account} start={start} close={()=>set(undefined)}/>:null;
 }
 export function GuestEvents({day}:{day:string}){
+  const request=useOfflineClient()?.request??fetch;
   const [rooms,set]=useState<Room[]>([]);
   useEffect(()=>{
     let generation=0;
     const refresh=()=>{
       const id=++generation;
-      void get<Board>("").then(b=>{if(id===generation)set(b.rooms)}).catch(()=>{if(id===generation)set([])});
+      void get<Board>(request,"").then(b=>{if(id===generation)set(b.rooms)}).catch(()=>{if(id===generation)set([])});
     };
     refresh();
     window.addEventListener("two:circle-update",refresh);
     window.addEventListener("focus",refresh);
     window.addEventListener("online",refresh);
     return ()=>{generation++;window.removeEventListener("two:circle-update",refresh);window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh)};
-  },[]);
+  },[request]);
   return rooms.filter(r=>r?.kind==="event"&&r.answer==="yes"&&Array.isArray(r.dates)&&typeof r.dates[0]==="string"&&when(r.dates[0]).startsWith(day)).map(r=>
     <div key={r.id} className={s.person}><b>{r.title}</b><p>{label(r.dates[0])} · {r.organizer}</p>
       <CircleButton start={{room:r.id}}>Открыть встречу</CircleButton></div>);
 }
 
 function Panel({account,start,close}:{account?:string;start:Start;close:()=>void}){
+  const request=useOfflineClient()?.request??fetch;
+  const state=useOfflineState();
   const [board,setBoard]=useState<Board>();
   const [options,setOptions]=useState<Options>();
   const [create,setCreate]=useState(!!start.kind);
@@ -88,12 +98,12 @@ function Panel({account,start,close}:{account?:string;start:Start;close:()=>void
     const version=++sequence.current;
     if(!quiet){setBusy(true);setError("");setNotice("")}
     try{
-      const next=await get<Board>(id?"?room="+id:"",command);
+      const next=await get<Board>(request,id?"?room="+id:"",command);
       if(version!==sequence.current)return false;
       if(expected.current&&next.account!==expected.current){setBoard(undefined);setOptions(undefined);throw Error("Аккаунт изменился. Откройте раздел заново.")}
       expected.current=next.account;
       if(!options||!id&&!command&&!quiet){
-        const sources=await get<Options>("?options=1");
+        const sources=await get<Options>(request,"?options=1");
         if(version!==sequence.current)return false;
         if(sources.account!==next.account)throw Error("Аккаунт изменился.");
         setOptions(sources);
@@ -103,7 +113,7 @@ function Panel({account,start,close}:{account?:string;start:Start;close:()=>void
         attempt.current=undefined;
         setCreate(false);
         window.dispatchEvent(new Event("two:circle-update"));
-        if(command.action==="copy")setNotice("Добавлено в покупки");
+        if(!next.queued&&command.action==="copy")setNotice("Добавлено в покупки");
       }
       return true;
     }catch(e){
@@ -125,8 +135,9 @@ function Panel({account,start,close}:{account?:string;start:Start;close:()=>void
     if(busy||create||error)return;
     const refresh=()=>{if(!document.hidden)void loadRef.current(current,undefined,true)};
     const timer=setInterval(refresh,12000);
+    window.addEventListener("two:social-refresh",refresh);
     window.addEventListener("focus",refresh);
-    return ()=>{clearInterval(timer);window.removeEventListener("focus",refresh)};
+    return ()=>{clearInterval(timer);window.removeEventListener("two:social-refresh",refresh);window.removeEventListener("focus",refresh)};
   },[busy,create,current,error]);
   const send:Send=async(cmd,confirmation)=>{
     if(busy||!board||(confirmation&&!window.confirm(confirmation)))return false;
@@ -142,6 +153,7 @@ function Panel({account,start,close}:{account?:string;start:Start;close:()=>void
           <b>Мои планы</b>}
         {!create&&<button disabled={busy} onClick={()=>void load(current)}>Обновить</button>}
       </div>
+      {state?.socialPending?<p role="status">Сохранено на устройстве. Доступ и приглашения обновятся после отправки.</p>:state?.disconnected&&<p>Без сети · сохранённые планы</p>}
       {busy&&<p role="status">Обновляем…</p>}
       {error&&<div role="alert" className={s.warn}>{error} <button onClick={()=>void load()}>Открыть список</button></div>}
       {notice&&<p role="status">{notice}</p>}
@@ -169,10 +181,11 @@ function Check({title,id,values,set}:{title:string;id:string;values:string[];set
 function Images({images,values,set}:{images:Entry[];values:string[];set:(ids:string[])=>void}){
   return images.length?<div className={s.pictures}>{images.map(({id})=><button key={id} type="button"
     aria-label="Выбрать снимок" aria-pressed={values.includes(id)} onClick={()=>set(values.includes(id)?values.filter(v=>v!==id):[...values,id])}>
-    <Image width={116} height={116} alt="" src={"/api/couples/photos/"+id+"?variant=thumbnail"} unoptimized/>
+    <Picture width={116} height={116} alt="" src={"/api/couples/photos/"+id+"?variant=thumbnail"} unoptimized/>
   </button>)}</div>:<p>Нет доступных снимков. Сначала добавьте свои в «Фото».</p>;
 }
 function Compose({start,options,send}:{start:Start;options:Options;send:Send}){
+  const request=useOfflineClient()?.request??fetch;
   const [kind,setKind]=useState<Kind>(start.kind||"event");
   const [title,setTitle]=useState(start.title||"");
   const [place,setPlace]=useState("");
@@ -191,11 +204,11 @@ function Compose({start,options,send}:{start:Start;options:Options;send:Send}){
   const media=["event","trip","album"].includes(kind);
   useEffect(()=>{
     let alive=true;
-    if(kind==="album"&&album)void get<Options>("?options=1&album="+album).then(o=>{
+    if(kind==="album"&&album)void get<Options>(request,"?options=1&album="+album).then(o=>{
       if(alive&&o.account===options.account)setImages(o.images);
     }).catch(()=>{if(alive)setFailure(true)});
     return ()=>{alive=false};
-  },[album,kind,options.account]);
+  },[album,kind,options.account,request]);
   return <form onSubmit={e=>{
     e.preventDefault();
     void send({action:"create",kind,title,guests,...(places?{place}:{}),...(kind==="event"?{dates:[instant(date)]}:kind==="poll"?{dates}:{}),
@@ -306,9 +319,9 @@ function RoomView({room:r,detail:d,send,options}:{room:Room;detail:Detail;send:S
         <h3>Снимки · {d.photos.length}</h3>
         {r.owner&&r.future&&<button onClick={()=>void send({action:"freeze"})}>Не включать новые фото</button>}
         <div className={s.pictures}>{d.photos.map(p=><button key={p.id} onClick={()=>setView(p.id)}>
-          <Image unoptimized src={api+"?image="+p.id} alt="Открыть снимок" width={140} height={140}/></button>)}</div>
+          <Picture unoptimized src={api+"?image="+p.id} alt="Открыть снимок" width={140} height={140}/></button>)}</div>
         {photo&&<AppDialog title="Снимок" onClose={()=>setView("")}>
-          <Image unoptimized src={api+"?image="+photo.id+"&full=1"} width={1000} height={1000} alt="Общий снимок" style={{width:"100%",height:"auto"}}/>
+          <Picture unoptimized src={api+"?image="+photo.id+"&full=1"} width={1000} height={1000} alt="Общий снимок" style={{width:"100%",height:"auto"}}/>
           {(r.owner||photo.author===r.seat)&&<button className={s.warn} onClick={()=>void send({action:"unshare",target:photo.id},"Закрыть доступ к этому снимку?")}>Закрыть доступ к снимку</button>}
         </AppDialog>}
         {(r.owner||r.additions)&&<details><summary>Добавить свои снимки</summary>

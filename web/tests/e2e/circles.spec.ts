@@ -59,9 +59,19 @@ test("Встреча двух друзей, личное сообщение, п�
     await view.getByRole("button",{name:"Вступить в чат"}).click();
     await expect(view.getByRole("button",{name:"Выйти из чата"})).toBeVisible({timeout:15000});
     const audience=(await c.read(room)).detail.members.map(m=>m.id);
+    // Real network loss, not a stubbed write. No manual refresh on reconnect.
+    await context.setOffline(true);
+    try{
+      await view.getByRole("textbox",{name:"Сообщение",exact:true}).fill("Из офлайна");
+      await view.getByRole("button",{name:"Отправить",exact:true}).click();
+      await expect(view.getByText("Из офлайна",{exact:false})).toBeVisible();
+      await expect(view.getByText(/Сохранено на устройстве/)).toBeVisible();
+      expect((await c.read(room)).detail.notes).toHaveLength(0);
+    }finally{await context.setOffline(false)}
+    await expect.poll(async()=>(await c.read(room)).detail.notes.map(n=>n.text),{timeout:45000}).toEqual(["Из офлайна"]);
     const msg={room,version:2,audience,type:"message",body:"До встречи!",request:randomUUID()};
     await a.post("post",msg);
-    expect((await a.post("post",msg)).detail.notes).toHaveLength(1);
+    expect((await a.post("post",msg)).detail.notes.map(n=>n.text)).toEqual(["Из офлайна","До встречи!"]);
     await b.post("post",msg,400);
     const later=await b.post("answer",{room,version:2,answer:"yes"});
     expect(later.detail.notes).toHaveLength(0);

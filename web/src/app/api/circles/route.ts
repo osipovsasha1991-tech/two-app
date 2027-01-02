@@ -1,3 +1,4 @@
+import {socialReceipt} from "@/lib/social-receipts";
 import {db} from "@/lib/db";
 import {getCurrentUser} from "@/lib/session";
 import {isSameOriginRequest,consumeRateLimit} from "@/lib/security";
@@ -44,11 +45,13 @@ async function handler(req:Request){
     await client.query("BEGIN");
     if(!(await client.query("SELECT 1 WHERE current_setting('app.user_id',true)=$1",[user.id])).rowCount)
       throw new ContactError("Войдите заново.",401);
+    const receipt=await socialReceipt(client,req,user.id,data);
     let result;
     if(!write&&params.has("options"))result=await options(client,user.id,params.get("album")||undefined);
     else{
-      const current=data?await change(client,user.id,data):params.get("room")||undefined;
-      result={...await circles(client,user.id,current),current};
+      const current=receipt?.duplicate?receipt.room??undefined:data?await change(client,user.id,data):params.get("room")||undefined;
+      await receipt?.save(current);
+      result={...await circles(client,user.id,current),current,...(receipt?{confirmed:data?.request}:{})};
     }
     await client.query("COMMIT");
     return reply(result);

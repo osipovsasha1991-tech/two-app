@@ -1,3 +1,4 @@
+import {ackSocial,canShow,circles,contacts,enqueueSocial,isSocial,rememberSocial,roomKey,socialView,sources} from "@/lib/social-offline";
 import {ChatOutbox} from "./chat-outbox";
 import type {ChatSnapshot} from "@/lib/messaging/offline";
 import {
@@ -19,7 +20,7 @@ const labels:Record<string,string>={photos:"Фото",albums:"Альбом",atta
   tasks:"Задача",itinerary:"Маршрут",bookings:"Бронь",packing:"Вещи"};
 
 export type OfflineState={
-  chat?:ChatSnapshot;chatLoading?:boolean;
+  socialPending?:boolean;chat?:ChatSnapshot;chatLoading?:boolean;
   scope?:string;members:Space["members"];pending:number;problem?:Operation;
   filesEnabled?:boolean;mediaRevision:number;progress?:TransferProgress;uploads:string[];
   message?:string;disconnected:boolean;locked:boolean;
@@ -77,7 +78,7 @@ export class OfflineClient {
   private render() {
     if(this.stopped) return;
     const space=this.locked?undefined:this.space;
-    this.publish?.({chatLoading:space?.chatEnabled&&!this.chat?.snapshot&&!this.message,
+    this.publish?.({socialPending:space?.pending.some(p=>isSocial(p.path)),chatLoading:space?.chatEnabled&&!this.chat?.snapshot&&!this.message,
       chat:space?this.chat?.snapshot:undefined,mediaRevision:this.mediaRevision,filesEnabled:!!space?.filesEnabled,progress:space?this.progressValue:undefined,
       uploads:space?.pending.filter(p=>p.upload).map(p=>p.id)??[],scope:space?.scope,members:space?.members??[],pending:space?.pending.length??0,
       problem:space?.pending.find(o=>o.error),disconnected:this.disconnected,message:this.message,locked:this.locked});
@@ -235,6 +236,7 @@ export class OfflineClient {
       await this.sync();
       if(!this.disconnected&&!this.locked) {
         this.refresh?.();
+        window.dispatchEvent(new Event("two:social-refresh"));
         if(!this.resumeOnly) void this.prepare();
       }
     })().catch(this.failure);
@@ -275,6 +277,10 @@ export class OfflineClient {
     return ()=>{ this.stopped=true; this.chat?.stop();this.chat=undefined;this.ready=undefined;this.clearFileRetries(); this.controller.abort(); events.abort(); this.channel?.close(); clearTimeout(this.timer); };
   }
   private async prepare() {
+    for(const key of [contacts,circles,sources]){
+      if(this.stopped||this.locked||this.disconnected||!this.space)return;
+      if(key===circles||Date.now()-(this.space.social?.[key]?.saved??0)>900000)await this.request(key);
+    }
     const paths=[calendarPath()];
     if(this.space?.scope.split(":")[1]) paths.push(entries+"?kind=collection",entries+"?kind=note",
       entries+"?kind=goal",entries+"?kind=habit",lists,trips,finance+"?period=all",finance+"?period=month");
@@ -392,36 +398,39 @@ export class OfflineClient {
   private async loadAsset(path:string) {
     await this.init();
     const s=this.check();
-    const full=path.split("?")[0];
+    const guest=path.startsWith(circles+"?image=");
+    if(guest&&!canShow(s,path))return;
+    const full=guest?path.split("&")[0]:path.split("?")[0];
     const pending=s.pending.find(p=>p.upload&&mediaPath(p)===full);
     if(pending?.upload) return readFileBlob(this.selector,pending.upload);
     const cached=s.media?.[path]??s.media?.[full];
     if(this.disconnected) return cached?readFileBlob(this.selector,cached):undefined;
-    if(cached&&!cached.source) {
+    if(!guest&&cached&&!cached.source) {
       const existing=await readFileBlob(this.selector,cached);
       if(existing) return existing;
     }
     let reply:Response;
     try {
-      reply=await fetch(endpoint+"?path="+encodeURIComponent(path),{headers:this.headers(),cache:"no-store",
+      reply=await fetch(guest?path:endpoint+"?path="+encodeURIComponent(path),{headers:this.headers(),cache:"no-store",
         signal:AbortSignal.any([this.controller.signal,AbortSignal.timeout(60000)]),redirect:"error"});
     } catch {
       return cached?readFileBlob(this.selector,cached):undefined;
     }
     if(reply.status===401||reply.status===403) { this.lock(); return; }
     if(reply.status===404) {
-      await this.update(old=>cacheFile(old,full));
+      await this.update(old=>guest?cacheFile(cacheFile(old,full),full+"&full=1"):cacheFile(old,full));
       return;
     }
     if(!reply.ok) return cached?readFileBlob(this.selector,cached):undefined;
     const blob=await reply.blob();
-    const photo=path.startsWith(photos+"/");
+    const photo=guest||path.startsWith(photos+"/");
     if(!blob.size||blob.size>(photo?40:20)*1024*1024||
       !(imageContentType(blob)||!photo&&blob.type==="application/pdf")) return;
     this.check();
+    if(guest&&!canShow(this.check(),path))return;
     try {
       const sealed=await sealFile(this.selector,blob,blob.type);
-      await this.update(old=>old.revision===s.revision?cacheFile(old,path,sealed.file):old,sealed);
+      await this.update(old=>old.revision===s.revision&&(!guest||canShow(old,path))?cacheFile(old,path,sealed.file):old,sealed);
     } catch {
       this.check();
       this.message="Не удалось сохранить копию файла для просмотра без сети.";
@@ -446,6 +455,69 @@ export class OfflineClient {
     this.fileRetries.set(key,{delay,timer});
   }
 
+  private async socialNetwork(path:string,op?:Operation){
+    const reply=await fetch(path,{cache:"no-store",headers:{...this.headers(),...(op?{"X-Two-Operation":op.key}:{})},
+      signal:AbortSignal.any([this.controller.signal,AbortSignal.timeout(op?15000:7000)]),
+      ...(op?{method:"POST",body:JSON.stringify(op.body)}:{})});
+    if(reply.status>=500||reply.status===408||reply.status===429)throw Error("retry");
+    const data=await reply.json();
+    if(reply.ok){
+      const arrays=path===contacts?["contacts","blocked"]:path.startsWith(sources)?["friends","images","lists","albums","wishes"]:["rooms"];
+      if(!data||arrays.some(k=>!Array.isArray(data[k]))||op&&data.confirmed!==op.key)throw Error("retry");
+      if(data.account!==this.check().scope.split(":")[0]){this.lock();throw Error(closed)}
+    }
+    return {body:data,status:reply.status,ok:reply.ok};
+  }
+
+  private async social(path:string,method:string,body:Body,init?:RequestInit){
+    const space=this.check(),account=space.scope.split(":")[0];
+    if(method==="GET"){
+      const id=new URLSearchParams(path.split("?")[1]).get("room");
+      if(id)path=roomKey(this.resolveId(id));
+      if(!this.disconnected&&!space.pending.some(p=>p.key===id&&p.body.action==="create")){
+        const started=Date.now();
+        const reply=await this.socialNetwork(path).catch(()=>{this.retry();return undefined});
+        if(reply){
+          const {body:data,status,ok}=reply;
+          if(status===401||status===403){this.lock();return fail(closed,403)}
+          if(!ok){
+            if(status===404&&id)await this.update(old=>rememberSocial(old,path));
+            return response(data,status);
+          }
+          await this.update(old=>{
+            const key=id?circles:path;
+            if(old.revision!==space.revision||(old.social?.[key]?.saved??0)>started&&!id)return old;
+            return rememberSocial(old,path,data);
+          });
+        }
+      }
+      const cached=socialView(this.check(),path);
+      return cached?response(cached):fail("Сначала откройте этот раздел с интернетом.",404);
+    }
+    if(body.account!==account)return fail(closed,403);
+    if(body.action==="lookup"){
+      if(this.disconnected)return fail("Чтобы проверить получателя, подключитесь к интернету.");
+      try{return await fetch(path,init)}catch{this.retry();return fail("Не удалось проверить получателя без сети.")}
+    }
+    const key=typeof body.request==="string"?body.request:crypto.randomUUID();
+    const op:Operation={id:key,key,path,method:"POST",body:{...body,request:key},at:new Date().toISOString(),
+      label:path===contacts?"Друзья и контакты":body.type==="message"?"Сообщение друзьям":"В кругу друзей"};
+    try{
+      await this.update(old=>enqueueSocial(old,resolveIds(old,op)));
+    }catch(error){
+      return fail(error instanceof Error&&/^(Проверьте|Сначала|План изменился)/.test(error.message)?error.message:unavailable);
+    }
+    this.channel?.postMessage("space:"+this.selector);
+    if(!this.disconnected){
+      const result=await this.sync(key);
+      if(result)return result;
+    }
+    const next=this.check();
+    const room=body.action==="create"?key:body.action==="cancel"?null:body.room;
+    const view=socialView(next,room?roomKey(String(room)):path);
+    return view?response({...view,queued:next.pending.some(p=>p.key===key)}):fail("Откройте раздел заново.");
+  }
+
   private async sync(waiting?:string) {
     if(this.disconnected||this.locked||!this.space) return;
     return navigator.locks.request("two-space:sync:"+this.selector,async()=>{
@@ -456,8 +528,10 @@ export class OfflineClient {
           const space=await this.update();
           const blocked=new Set<string>();
           const op=space.pending.find(o=>{
-            if(o.error||this.fileRetries.get(o.key)?.timer!==undefined||references(o).some(r=>blocked.has(String(r)))) {
+            if(o.error||o.path===contacts&&blocked.has(contacts)||this.fileRetries.get(o.key)?.timer!==undefined||references(o).some(r=>blocked.has(String(r)))) {
               blocked.add(o.id);
+              if(o.path===circles&&o.body.room)blocked.add(String(o.body.room));
+              if(o.path===contacts)blocked.add(contacts);
               if(o.localAlbumId) blocked.add(o.localAlbumId);
               return false;
             }
@@ -473,7 +547,8 @@ export class OfflineClient {
               const current=marked.pending.find(p=>p.key===op.key);
               if(!current) continue;
               reply=await transfer(this.selector,current,this.headers(),this.progress,this.controller.signal);
-            } else reply=await server("",this.headers(),op);
+            } else if(isSocial(op.path)) reply=await this.socialNetwork(op.path,op);
+            else reply=await server("",this.headers(),op);
           }
           catch {
             if(this.stopped||this.locked) break;
@@ -487,10 +562,17 @@ export class OfflineClient {
           this.check();
           modified=true;
           if(!ok) {
-            const immediate=waiting===op.key&&status===400;
+            const immediate=waiting===op.key&&(status===400||isSocial(op.path));
             await this.update(old=>({...old,pending:old.pending.flatMap(p=>p.key!==op.key?[p]:immediate?[]:
               [{...p,error:body.error||"Проверьте запись.",conflict:body.conflict}])}));
             if(immediate) result=response(body,status);
+            continue;
+          }
+          if(isSocial(op.path)){
+            await this.update(old=>ackSocial(old,op,body));
+            if(waiting===op.key)result=response(body);
+            if(op.body.action==="copy")window.dispatchEvent(new Event("two:shopping-refresh"));
+            this.connected();
             continue;
           }
           const next=await this.update(old=>acknowledge(old,op,body.id,body.version,body.albumId));
@@ -540,12 +622,13 @@ export class OfflineClient {
       const legacy=method==="GET"?trips+"/bookings/"+params.get("bookingId")+"/attachments":attachments+"/"+id;
       return fetch(legacy,init);
     };
-    if(!resources.includes(resource)&&resource!=="/api/couples/shopping-lists") return direct();
+    if(!isSocial(resource)&&!resources.includes(resource)&&resource!=="/api/couples/shopping-lists") return direct();
     if(kind==="memory"||params.get("kind")==="memory") return direct();
     try {
       await this.init();
       if(this.locked||this.stopped) return fail(closed,403);
       if(!this.space) return !this.disconnected?direct():fail("Сначала откройте раздел с интернетом.");
+      if(isSocial(resource))return await this.social(path,method,body,init);
       if((method==="POST"&&resource===photos)||!this.space.filesEnabled&&[photos,albums,attachments].includes(resource)) return direct();
       if(resource==="/api/couples/shopping-lists") {
         if(!this.disconnected) return direct();

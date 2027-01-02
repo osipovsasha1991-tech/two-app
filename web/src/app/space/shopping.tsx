@@ -27,8 +27,8 @@ function Icon({name}:{name:keyof typeof paths}){
 }
 function Progress({list,compact}:{list:List;compact?:boolean}){
   return <>
-    <span className={styles.meta}>Осталось {list.itemCount-list.purchasedCount}{!compact && " · Куплено "+list.purchasedCount}</span>
     <progress aria-label="Куплено" max={list.itemCount||1} value={list.purchasedCount}/>
+    <span className={styles.meta}>Осталось {list.itemCount-list.purchasedCount}{!compact && " · Куплено "+list.purchasedCount+" из "+list.itemCount}</span>
   </>;
 }
 
@@ -44,6 +44,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
   const sync=useShopping();
   const id=home||typeof window==="undefined"?null:new URLSearchParams(location.search).get("shopping");
   const [editor,open]=useState<Editor>();
+  const [managing,manage]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,warn]=useState("");
   useUpdateBlocker(busy);
@@ -83,7 +84,7 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
         }});
       }
       if (form) open(undefined);
-      if(change.kind==="list"&&change.remove)location.replace(all);
+      if(id&&change.kind==="list"&&change.remove)location.replace(all);
     }catch(e){warn(e instanceof Error&&e.name==="Error"?e.message:"Не удалось сохранить. Проверьте сеть и свободное место на устройстве.");}
     finally{lock.current=false;setBusy(false);}
   }
@@ -152,11 +153,25 @@ export function Shopping({home=false,onBack}:{home?:boolean;onBack?:()=>void}){
   }
   if (!sync) return <p>Загружаем покупки…</p>;
   return <section className={styles.panel} data-shopping-panel="">
-    {id?<a href={all}>← Все списки</a>:onBack?<button onClick={onBack}>← Вся коллекция</button>:null}
+    {id?<a href={all}>← Все списки</a>:<div className="two-bar">
+      {onBack?<button type="button" onClick={onBack} aria-label="← Вся коллекция">‹</button>:<span/>}
+      <h1>Покупки</h1>
+      <button type="button" aria-label="+ Новый список" onClick={()=>show({kind:"list"})}>＋</button>
+    </div>}
     {status}{review}
     {error}
     {!editor&&message&&<p role="alert">{message}</p>}
-    {!lists?(!failure&&"Загружаем…"):!id?<><header><h1>Покупки</h1><button className={styles.primary} onClick={()=>show({kind:"list"})}>+ Новый список</button></header>
+    {!lists?(!failure&&"Загружаем…"):!id?<><button className={styles.manage} type="button" aria-expanded={managing} onClick={()=>manage(!managing)}>
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2"><path d="M4 6h.1M4 12h.1M4 18h.1M9 6h12M9 12h12M9 18h12"/></svg>
+        Управление списками
+      </button>
+      {managing&&<div className={styles.management}>
+        <button className={styles.primary} onClick={()=>show({kind:"list"})}>Создать список</button>
+        {lists.map(l=><header key={l.id}><strong>{l.name}</strong>
+          {action("edit","Переименовать список "+l.name,()=>show({kind:"list",rename:true,list:l}))}
+          {action("remove","Удалить список "+l.name,()=>show({kind:"list",remove:true,list:l}))}
+        </header>)}
+      </div>}
       {cards}{!lists.length&&<p>Создайте первый список покупок.</p>}</>:!list?<p>Список недоступен</p>:<>
       <header><h1>{list.name}</h1>
         {action("edit","Переименовать список",()=>show({kind:"list",rename:true,list}))}

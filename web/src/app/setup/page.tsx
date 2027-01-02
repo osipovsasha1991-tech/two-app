@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { useUpdateBlocker } from "../pwa-activity";
 import { useRouter } from "next/navigation";
+import { OfflineProvider,OfflineStatus } from "../space/offline-provider";
 import { FriendsButton, FriendsDialog } from "../space/friends";
 
 type ApiResponse = {
@@ -16,6 +17,7 @@ type ApiResponse = {
 export default function SetupPage() {
   const router = useRouter();
 
+  const [actor,setActor]=useState<string>();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [mode, setMode] = useState<"create" | "join">("create");
   const [coupleName, setCoupleName] = useState("Наш TWO");
@@ -41,6 +43,7 @@ export default function SetupPage() {
           return;
         }
 
+        const auth=await authResponse.json();
         const coupleResponse = await fetch("/api/couples/mine", {
           cache: "no-store",
         });
@@ -58,6 +61,7 @@ export default function SetupPage() {
           return;
         }
 
+        setActor(auth.user?.id);
         setCheckingAuth(false);
       } catch {
         if (!active) return;
@@ -252,7 +256,7 @@ export default function SetupPage() {
             Создайте пространство для двоих или присоединитесь к пространству партнёра.
           </p>
           <FriendsButton/>
-          <FriendsDialog/>
+          {actor?<OfflineProvider scope={actor+":"}><OfflineStatus/><FriendsDialog account={actor}/></OfflineProvider>:<FriendsDialog/>}
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">

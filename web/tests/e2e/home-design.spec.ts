@@ -332,6 +332,7 @@ test("Поля дат помещаются в форму, событие на в
   await page.goto("/space");
   const nav = page.locator(".bottom-nav");
   await page.getByRole("button", { name: "Открыть профиль" }).click();
+  await page.getByText("Изменить профиль",{exact:true}).click();
   const birthday = page.locator(".profile-basic-form input[type=date]");
   await birthday.fill("1990-09-10");
   const checkWidth = async (container: string, reference: string, count: number) => {

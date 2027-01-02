@@ -66,6 +66,12 @@ async function resolve(db:PoolClient,actor:string,input:unknown) {
 async function settings(db:PoolClient,actor:string,input:Input) {
   if(input.action==="save"){
     const card=contactProfile(input.profile);
+    if("previous" in input){
+      const known=(await directory(db,actor)).profile;
+      const prior=contactProfile(input.previous);
+      if(known?!prior||known.name!==prior.name||known.inbox!==prior.inbox||known.handle!==prior.handle||known.avatar!==prior.avatar:input.previous!==null)
+        throw new ContactError("Настройки изменены на другом устройстве. Сверьте их перед сохранением.",409);
+    }
     if (!card || unsafeText(card.name)) throw new ContactError("Проверьте имя, значок и @username из 3–24 латинских букв, цифр или знаков _.",400);
     await db.query(`INSERT INTO contact_cards(user_id,name,avatar,handle,inbox) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(user_id) DO UPDATE SET name=excluded.name,avatar=excluded.avatar,handle=excluded.handle,inbox=excluded.inbox`,
@@ -76,7 +82,7 @@ async function settings(db:PoolClient,actor:string,input:Input) {
     }
   }
   if(input.action==="issue"){
-    const code=randomBytes(32).toString("hex");
+    const code=typeof input.localCode==="string"&&/^[a-f0-9]{64}$/.test(input.localCode)?input.localCode:randomBytes(32).toString("hex");
     check((await db.query(`INSERT INTO contact_invitations(owner_id,digest,expires_at)
       SELECT user_id,$2,now()+interval '24 hours' FROM contact_cards WHERE user_id=$1 AND inbox<>'closed'
       ON CONFLICT(owner_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at`,[actor,digest(code)])).rowCount);

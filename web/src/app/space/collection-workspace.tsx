@@ -10,7 +10,7 @@ import FinanceWorkspace from "@/app/space/finance-workspace";
 import { Shopping } from "./shopping";
 import VehiclesPanel from "./vehicles-panel";
 
-type EntryKind = "collection" | "note" | "goal" | "habit" | "trips" | "finance";
+type EntryKind = "plan" | "memory" | "collection" | "note" | "goal" | "habit" | "trips" | "finance";
 type Module = {
   id: string;
   title: string;
@@ -22,6 +22,12 @@ type Module = {
 type SummaryEntry = { id: string; kind: string; collectionCategory?: string | null };
 
 const modules: Module[] = [
+  {id:"plan",title:"В планах",description:"Что хочется сделать вместе",kind:"plan",icon:"M4 4h16v16H4z M8 12l3 3 6-7"},
+  {id:"memory",title:"Воспоминания",description:"Истории вашей пары",kind:"memory",icon:"M3 4h18v16H3z M3 16l5-5 4 4 4-6 5 7"},
+  {id:"custom",title:"Свои категории",description:"Подборки по вашим темам",kind:"collection",category:"custom",icon:"M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M17 14v6 M14 17h6"},
+  {id:"other",title:"Разное",description:"Остальные записи",kind:"collection",category:"other",icon:"M3 5h7l2 3h9v12H3Z"},
+  {id:"travel",title:"Идеи поездок",description:"Ранние записи о путешествиях",kind:"collection",category:"travel",icon:"M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"},
+  {id:"legacyGoal",title:"Архив целей",description:"Ранние записи о целях",kind:"collection",category:"goal",icon:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Z"},
   { id: "recipe", title: "Рецепты", description: "Вкусы, которые хочется разделить", kind: "collection", category: "recipe", icon: "M6 14a5 5 0 0 1 1-10 6 6 0 0 1 10 0 5 5 0 0 1 1 10v7H6z M6 17h12" },
   { id: "shopping", title: "Покупки", description: "Общие списки для повседневных дел", kind: "collection", category: "shopping", icon: "M3 7h18l-2 14H5z M8 10V6a4 4 0 0 1 8 0v4" },
   { id: "task", title: "Планы и задачи", description: "Договорённости, сроки и маленькие шаги", kind: "collection", category: "task", icon: "M5 3h14v18H5z M8 8l2 2 5-4 M8 15h8" },
@@ -40,8 +46,9 @@ const modules: Module[] = [
 
 const groups = [
   {title:"На каждый день",ids:["recipe","shopping","task","finance"]},
-  {title:"Открывать вместе",ids:["trips","place","date_idea","goal","habit"]},
-  {title:"Сохранённое",ids:["note","link","media"]},
+  {title:"Открывать вместе",ids:["trips","place","date_idea","plan","memory"]},
+  {title:"Личное и общее",ids:["note","link","goal","habit","media","custom","other"]},
+  {title:"Ранние записи",ids:["travel","legacyGoal"]},
 ];
 
 function readRecent(key: string) {
@@ -179,7 +186,7 @@ export default function CollectionWorkspace({
     return <section className="collection-workspace two-module">
       <header className="two-bar">
         <button type="button" onClick={returnToCollection} aria-label="← Вся коллекция">‹</button>
-        <h1>{selected.title}</h1>
+        <h1>{selected.id==="task"?"Задачи":selected.title}</h1>
         <span aria-label={count+" "+russianEntryNoun(count)}>{count||""}</span>
       </header>
       <CoupleEntries key={selected.id} kind={selected.kind} title={selected.title} fixedCategory={selected.category} focusEntryId={focusEntryId} onFocused={handleFocused} currentUserId={currentUserId} members={members} />
@@ -189,7 +196,7 @@ export default function CollectionWorkspace({
   return <section className="collection-workspace two-catalog">
     <header>
       <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Дела</h1>
-        <input type="search" aria-label="Поиск по разделам" placeholder="Найти раздел" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
+        <input type="search" aria-label="Поиск по разделам" placeholder="Поиск по разделам" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
         {!matches.length && !vehiclesMatch && !("желания сюрпризы".includes(term)&&onWishlist) && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>
@@ -210,7 +217,7 @@ export default function CollectionWorkspace({
       <h2 className="mb-3 font-serif text-2xl">{group.title}</h2>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
       {matches.filter(item=>group.ids.includes(item.id)).sort((a,b)=>group.ids.indexOf(a.id)-group.ids.indexOf(b.id)).map((module) => {
-        const count = loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
+        const count = module.kind==="memory" || module.kind==="plan" || loadingSummary || summaryError || module.id === "shopping" || module.kind === "trips" || module.kind === "finance" ? null : summary.filter((entry) => entry.kind === module.kind && (module.kind !== "collection" || entry.collectionCategory === module.category)).length;
         return <button key={module.id} type="button" aria-label={count === null ? module.title : `${module.title}, ${count} ${russianEntryNoun(count)}`} onClick={() => navigateToModule(module.id)} className="module-card group min-h-[60px] rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--gold)] hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gold)]">
           <div className="flex items-start justify-between gap-4">
             <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--ivory)] font-serif text-lg text-[var(--forest)]"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={module.icon} /></svg></span>

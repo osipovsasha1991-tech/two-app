@@ -551,7 +551,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   </p>:error?<p role="alert">{error} <button onClick={()=>reset(n=>n+1)}>Повторить</button></p>:null;
   if(!active)return null;
   if(!id)return <section className="chat-list" data-space-tab="chats">
-    <p className="eyebrow">ВАШИ РАЗГОВОРЫ</p><h1>Чаты</h1>{alert}
+    <h1>Переписка</h1>{alert}
     <FriendsButton/><CircleButton/>
     {!list&&(offline?<p>Сначала откройте переписку с интернетом.</p>:!error&&<p>Загружаем…</p>)}
     {list && list.state!=="ready" && <div className="chat-empty"><h2>{list.state==="no_space"?"Создайте пространство":"Ждём партнёра"}</h2><button onClick={invite}>Перейти в «Мы»</button></div>}

@@ -5,7 +5,11 @@
 .actions[open] {display:flex;align-items:center;flex-wrap:wrap}
 .actions>div {display:flex;flex-wrap:wrap}
 
-.panel {margin:1rem auto;max-width:48rem}
+.panel {margin:0 auto;max-width:48rem}
+.panel .manage {display:flex;align-items:center;justify-content:center;gap:10px;min-height:48px;width:100%;border-radius:17px;background:var(--paper);color:var(--forest);font-weight:600;margin:14px 0 10px}
+.management {margin-bottom:14px;padding:14px;border-radius:17px;background:var(--paper)}
+.management strong {flex:1;min-width:0;overflow-wrap:anywhere}
+.panel :global(.two-bar) h1 {font:600 1.12rem/1.2 system-ui;text-align:center;color:var(--ink)}
 body:has([data-space-tab="collection"]:not([hidden]) .panel) [data-offline-banner] {display:none}
 .home,.card,.row {background:var(--paper);border:1px solid var(--line);border-radius:1.15rem}
 .home {padding:1rem}

@@ -435,7 +435,8 @@ test("narrow profile, memories, collection and calendar remain usable", async ({
   await page.getByRole("button",{name:"Добавить фото"}).click();
   await expect(page.locator("#couple-photo-file")).toBeInViewport();
   await page.locator(".nav-item").filter({hasText:"Дела"}).click();
-  await expect(page.locator(".module-card")).toHaveCount(12);
+  await expect(page.locator(".module-card")).toHaveCount(18);
+  await expect(page.getByRole("heading",{name:"Личное и общее"})).toBeVisible();
   const search = page.getByRole("searchbox", {name:"Поиск по разделам"});
   await search.fill("  ССЫЛК  ");
   await expect(page.locator(".module-card")).toHaveCount(1);

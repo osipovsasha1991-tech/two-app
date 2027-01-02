@@ -67,8 +67,9 @@ test("Правка партнёра не теряется и не блокиру
     await record.getByLabel("Название",{exact:true}).fill("Концерт");
     await record.getByRole("button",{name:"Сохранить",exact:true}).click();
     await expect(record.getByRole("heading",{name:"Концерт"})).toBeVisible();
-    await page.getByLabel("Название",{exact:true}).fill("Вторая заметка");
     await page.getByRole("button",{name:"Добавить заметку"}).click();
+    await page.getByRole("dialog").getByLabel("Название",{exact:true}).fill("Вторая заметка");
+    await page.getByRole("dialog").getByRole("button",{name:"Добавить заметку"}).click();
     await expect(page.locator("[data-space-sync]")).toContainText("Ожидают отправки · 2");
     await api(partner,"PATCH",entries,{...note,id,title:"Балет"});
     await context.setOffline(false);
@@ -101,8 +102,9 @@ test("Офлайн после перезапуска · событие, заме
   await page.reload();
   await expect(page.getByText("Вечер у моря",{exact:true}).first()).toBeVisible();
   await page.goto(collection+"note");
-  await page.getByLabel("Название",{exact:true}).fill("Билеты в музей");
   await page.getByRole("button",{name:"Добавить заметку"}).click();
+  await page.getByRole("dialog").getByLabel("Название",{exact:true}).fill("Билеты в музей");
+  await page.getByRole("dialog").getByRole("button",{name:"Добавить заметку"}).click();
   await queued(2);
   await expect(page.getByRole("heading",{name:"Билеты в музей"})).toBeVisible();
   await page.goto(collection+"trips");

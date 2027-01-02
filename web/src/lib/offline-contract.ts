@@ -24,6 +24,7 @@ export type Page = {payload:Body; versions:Record<string,string>; saved:number};
 export type Space = {
   scope:string; membership:string; members:Member[];
   pages:Record<string,Page>; pending:Operation[]; aliases:Record<string,string>; revision?:number;
+  social?:Record<string,{saved:number;data:Body}>;
   media?:Record<string,MediaFile>;
   filesEnabled?:boolean;chatEnabled?:boolean;
 };
@@ -82,6 +83,7 @@ export function references(operation:Operation) {
   const params=new URL(path,"https://local.invalid").searchParams;
   const details=body.details as Body | undefined;
   return [id,body.tripId,body.taskId,body.placeEntryId,details?.taskListId,params.get("tripId"),
+    ...(path==="/api/circles"?[body.room,body.target,body.album,body.list,...(Array.isArray(body.photos)?body.photos:[])]:[]),
     body.albumId,body.calendarEventId,body.entryId,body.coverPhotoId,params.get("bookingId")];
 }
 
@@ -92,6 +94,10 @@ export function remap(operation:Operation, from:string, to:string):Operation {
   for (const key of ["id","tripId","taskId","placeEntryId","bookingId","albumId","entryId","calendarEventId","coverPhotoId"]) {
     if (body[key]===from) body[key]=to;
     if (url.searchParams.get(key)===from) url.searchParams.set(key,to);
+  }
+  if(operation.path==="/api/circles"){
+    for(const field of ["room","target","album","list"])if(body[field]===from)body[field]=to;
+    if(Array.isArray(body.photos))body.photos=body.photos.map(id=>id===from?to:id);
   }
   const details=body.details as Body | undefined;
   if (details?.taskListId===from) body.details={...details,taskListId:to};
@@ -134,7 +140,7 @@ export function discard(space:Space,key:string) {
 // page must not resurrect a photo that was made private by the other member.
 export function mediaIds(space:Space) {
   const ids=new Set<string>();
-  for(const path of Object.keys(space.media??{})) ids.add(path.split("?")[0].split("/").at(-1)!);
+  for(const path of Object.keys(space.media??{})) if(!path.startsWith("/api/circles?image="))ids.add(path.split("?")[0].split("/").at(-1)!);
   for(const page of Object.values(space.pages)) {
     for(const rows of [page.payload.photos,page.payload.attachments])
       if(Array.isArray(rows)) for(const row of rows) ids.add(row.id);

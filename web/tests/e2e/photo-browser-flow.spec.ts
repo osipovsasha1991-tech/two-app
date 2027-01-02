@@ -191,6 +191,8 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
     }
 
     await page.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
+    await expect(page.getByRole("heading",{name:"Фотолента"})).toBeVisible();
+    await expect(page.getByRole("group",{name:"Альбомы",exact:true})).toContainText("TWO browser photo album");
     const galleryImage = page.locator('[data-space-tab="memories"] img[alt="two-photo-jpeg.jpg"]');
     await expect(galleryImage).toBeVisible();
     await galleryImage.scrollIntoViewIfNeeded();
@@ -297,7 +299,7 @@ test("private same-origin photo storage uploads and decodes JPEG, PNG, WebP, HEI
       });
       await fresh.goto(`${appOrigin}/space`);
       await fresh.locator('nav[aria-label="Основная навигация"] button').filter({ hasText: "Фото" }).click();
-      const failingPhotoCard = fresh.locator("article").filter({ hasText: "two-photo-jpeg.jpg" }).first();
+      const failingPhotoCard = fresh.getByRole("article",{name:"two-photo-jpeg.jpg",exact:true});
       await expect(failingPhotoCard).toBeVisible();
       await failingPhotoCard.scrollIntoViewIfNeeded();
       await expect.poll(() => intentionalPhotoFailureCount).toBe(1);

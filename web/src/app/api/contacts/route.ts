@@ -1,3 +1,4 @@
+import {socialReceipt} from "@/lib/social-receipts";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { isSameOriginRequest,consumeRateLimit } from "@/lib/security";
@@ -26,10 +27,12 @@ async function contacts(request:Request){
     await client.query("BEGIN");
     if(!(await client.query("SELECT 1 WHERE current_setting('app.user_id',true)=$1",[user.id])).rowCount)
       throw new ContactError("Аккаунт изменился. Войдите заново.",401);
-    const extra=input?await changeContacts(client,user.id,input):{};
+    const receipt=await socialReceipt(client,request,user.id,input);
+    const extra=input&&!receipt?.duplicate?await changeContacts(client,user.id,input):{};
+    await receipt?.save();
     const result=await directory(client,user.id);
     await client.query("COMMIT");
-    return reply({...result,...extra});
+    return reply({...result,...extra,...(receipt?{confirmed:input?.request}:{})});
   }catch(error){
     try{await client.query("ROLLBACK")}catch{destroy=true}
     if(error instanceof ContactError)return reply({error:error.message},error.status);

@@ -8,6 +8,8 @@ import CouplePhotos from "../space/couple-photos";
 import CalendarView from "../space/calendar-view";
 import {FinanceVisibility} from "../space/plan-preview";
 import CollectionWorkspace from "../space/collection-workspace";
+import {FriendsButton,FriendsDialog} from "../space/friends";
+import {CircleButton} from "../space/circles";
 import {OfflineProvider,OfflineStatus,useOfflineState} from "../space/offline-provider";
 import {Shopping} from "../space/shopping";
 import {ShoppingProvider} from "../space/shopping-provider";
@@ -53,6 +55,7 @@ function Sections() {
       {state?.chat&&<a href="/space?tab=chats" className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-4 py-3 text-sm text-[var(--forest)]">Чаты</a>}
     </nav>}
     <OfflineStatus/>
+    {user&&<><FriendsDialog account={user}/><div className="my-3 grid gap-2"><FriendsButton/><CircleButton/></div></>}
     {user&&tab==="profile"&&(state?.disconnected?
       <p className="py-4 text-sm">Для профиля и настроек нужен интернет. Пока можно открыть сохранённые разделы.</p>:
       <a href="/space?tab=profile" className="block py-4 underline">Открыть профиль</a>)}

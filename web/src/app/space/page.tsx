@@ -87,7 +87,6 @@ export type HomeSummary = {
 export default function Home() {
   const router = useRouter();
 
-  const photoUploader = useRef<{ open: () => void }>(null);
   const [activeTab, setActiveTab] = useState("home");
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -852,7 +851,7 @@ export default function Home() {
                 <p>Создайте пространство, чтобы собирать общие идеи и планы.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("memories") && <div data-space-tab="memories" hidden={activeTab !== "memories"}>
-          {couple ? <><CoupleEntries kind="memory" title="Истории" onAddPhoto={() => photoUploader.current?.open()} /><CouplePhotos focusPhotoId={focusPhotoId} uploaderRef={photoUploader} canManageCoupleCover={couple.role === "owner"} /></> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
+          {couple ? <CouplePhotos focusPhotoId={focusPhotoId} canManageCoupleCover={couple.role === "owner"} /> : <section className="placeholder"><h1>Воспоминания вдвоём</h1><p>Создайте общее пространство, чтобы собирать ваши фотографии и истории.</p><button className="back-button" onClick={() => router.push("/setup")}>Создать или присоединиться</button></section>}
         </div>}
         {visitedTabs.includes("profile") && <div data-space-tab="profile" hidden={activeTab !== "profile"}>
           <section className="couple-page">
@@ -912,6 +911,13 @@ export default function Home() {
               </div>
 
               {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
+                <details className="two-profile-card">
+                  <summary>
+                    {profileAvatar?<Image src={profileAvatar} alt="" width={60} height={60} unoptimized/>:<i aria-hidden="true">{profileName.slice(0,1).toUpperCase()||"♡"}</i>}
+                    <span><strong>{profileName||"Мой профиль"}</strong>
+                      {profileCity&&<small>{profileCity}</small>}<span>Изменить профиль</span>
+                    </span><span aria-hidden="true">›</span>
+                  </summary>
                 <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
                   <p className="eyebrow">ОСНОВНОЕ</p>
                   {avatarPreview || profileAvatar ? <Image unoptimized width={76} height={76} src={avatarPreview || profileAvatar || ""} alt="Предварительный просмотр фото профиля" className="member-avatar" /> : <div className="member-avatar" aria-hidden="true">{(profileName || "?").trim().slice(0, 1).toLocaleUpperCase("ru-RU")}</div>}
@@ -929,6 +935,7 @@ export default function Home() {
                   {avatarMessage && <p role="status" className="text-sm text-[var(--forest)]">{avatarMessage}</p>}
                   <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
                 </form>
+                </details>
               </div>}
 
               {(profileSection === "preferences" || profileSection === "wishlist") && <ProfilePanels key={profileSection} hasCouple={Boolean(couple)} gender={profileGender} initialTab={profileSection} showTabs={false} panelId={`profile-panel-${profileSection}`} labelId={`profile-tab-${profileSection}`} focusWishlistItemId={profileSection === "wishlist" ? focusWishlistItemId : null} />}

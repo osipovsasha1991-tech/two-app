@@ -155,7 +155,7 @@ const labels: Record<EntryKind, string> = {
   habit: "привычку",
 };
 
-export default function CoupleEntries({ kind, title, onAddPhoto, compact = false, fixedCategory, focusEntryId, onFocused, currentUserId, members = [] }: { kind: EntryKind; title: string; onAddPhoto?: () => void; compact?: boolean; fixedCategory?: CollectionCategory; focusEntryId?: string | null; onFocused?: () => void; currentUserId?: string; members?: Array<{ user_id: string; display_name: string | null }> }) {
+export default function CoupleEntries({ kind, title, shortcuts=false, onAddPhoto, compact = false, fixedCategory, focusEntryId, onFocused, currentUserId, members = [] }: { kind: EntryKind; title: string; shortcuts?:boolean; onAddPhoto?: () => void; compact?: boolean; fixedCategory?: CollectionCategory; focusEntryId?: string | null; onFocused?: () => void; currentUserId?: string; members?: Array<{ user_id: string; display_name: string | null }> }) {
   const fetch=useOfflineFetch();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [shoppingLists, setShoppingLists] = useState<ShoppingList[]>([]);
@@ -195,6 +195,7 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
   const [calendarDateTime, setCalendarDateTime] = useState("");
   const [message, setMessage] = useState("");
   const compactPlans = compact && kind === "plan";
+  const [stories,setStories]=useState(false);
   const [creatingEntry, setCreatingEntry] = useState(false);
   const [busy, setBusy] = useState(false);
   useUpdateBlocker(busy || !!editing || creatingEntry);
@@ -783,6 +784,15 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
     </>
   );
 
+  if(shortcuts)return <div className="flex items-center gap-1 text-[var(--forest)]">
+    <button type="button" className="min-h-11 px-1 font-medium" onClick={()=>setStories(true)}>Истории</button>
+    <button type="button" aria-label="Записать историю" className="grid size-11 place-items-center" onClick={()=>{setMessage("");setCreatingEntry(true)}}>
+      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4 9-9 3 3-9 9Z"/></svg>
+    </button>
+    {stories&&<AppDialog title="Истории" onClose={()=>setStories(false)}><CoupleEntries kind="memory" title="Воспоминания"/></AppDialog>}
+    {creatingEntry&&<AppDialog title="Записать историю" onClose={()=>setCreatingEntry(false)} closeDisabled={busy} showCloseButton>{creationForm}</AppDialog>}
+    {message&&!creatingEntry&&<p role="status" className="text-sm">{message}</p>}
+  </div>;
   return (
     <>
       <section className={`rounded-2xl border border-[#e4dfd4] bg-white/70 p-5 ${compact ? "mt-5" : "mt-8"}`}>
@@ -837,7 +847,14 @@ export default function CoupleEntries({ kind, title, onAddPhoto, compact = false
               </AppDialog>
             ) : message && <p role="status" className="mt-2 text-sm">{message}</p>}
           </>
-        ) : creationForm}
+        ) : <>
+          <button type="button" aria-haspopup="dialog" className="two-entry-add" onClick={()=>{setMessage("");setCreatingEntry(true)}}>
+            <span aria-hidden="true">＋</span> Добавить {labels[kind]}
+          </button>
+          {creatingEntry?<AppDialog title={"Добавить "+labels[kind]} onClose={()=>setCreatingEntry(false)} closeDisabled={busy} showCloseButton>
+            {creationForm}
+          </AppDialog>:message&&<p role="status" className="mt-2 text-sm">{message}</p>}
+        </>}
         <ul className={compactPlans ? "mt-3 grid grid-cols-1 gap-2 empty:hidden" : "mt-5 grid gap-3"}>
           {visibleEntries.map((entry) => {
             const categoryLabel = categories.find((category) => category.id === entry.collectionCategory)?.label;

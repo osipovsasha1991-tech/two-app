@@ -26,6 +26,9 @@ const rooms=`SELECT r.id,CASE WHEN r.kind='direct' THEN CASE WHEN r.host=$1 THEN
     (SELECT label FROM circle_seats g WHERE g.room=r.id AND g.member<>g.host) ELSE r.organizer END ELSE r.title END AS title,r.organizer,r.kind,r.place,r.dates,r.version,r.additions,
   (r.future_album IS NOT NULL) AS future,s.answer,s.id AS seat,s.host=s.member AS owner,
   s.joined IS NOT NULL AS chatting,s.votes,
+  CASE WHEN s.answer='yes' THEN md5(concat_ws(':',s.joined,
+    (SELECT string_agg(p.seat::text,',' ORDER BY p.seat) FROM circle_people p WHERE p.room=r.id),
+    (SELECT string_agg(m.id::text,',' ORDER BY m.id) FROM circle_media m WHERE m.room=r.id))) END AS access,
   EXISTS(SELECT FROM circle_notes n WHERE n.room=r.id AND n.kind='message' AND n.author<>s.id
     AND n.created_at>coalesce(s.seen,s.joined)) AS unread
   FROM circle_rooms r JOIN circle_seats s ON s.room=r.id WHERE s.member=$1`;
@@ -85,12 +88,18 @@ async function publish(db:PoolClient,actor:string,r:Room,i:Data){
   const selected=ids(i.photos??[],500);
   if(i.album)requireValue(uuid(i.album));
   requireValue(all?r.owner&&i.album&&r.kind==="album":selected.length>0,"Выберите свои фотографии.");
+  if(all&&i.albumSnapshot!==undefined){
+    const captured=ids(i.albumSnapshot,500);
+    const current=await db.query(`SELECT p.id FROM couple_photos p JOIN couple_album_photos a ON a.photo_id=p.id
+      WHERE p.owner_user_id=$1 AND a.album_id=$2 ORDER BY p.id LIMIT 501`,[actor,i.album]);
+    requireValue(captured.sort().join()===current.rows.map(p=>p.id).join(),"Альбом изменился. Выберите снимки ещё раз.",409);
+  }
   const result=await db.query(`INSERT INTO circle_media(room,author,membership,source,album,photo,object_key,thumb)
     SELECT $1,$2,m.membership_id,p.couple_id,$3,p.id,p.object_key,p.thumbnail_key
     FROM couple_photos p JOIN couple_members m ON m.couple_id=p.couple_id AND m.user_id=p.owner_user_id
-    WHERE p.owner_user_id=$4 AND ($5 OR p.id=ANY($6::uuid[])) AND ($3::uuid IS NULL OR EXISTS(
+    WHERE p.owner_user_id=$4 AND ($5 OR p.id=ANY($6::uuid[])) AND ($7::uuid[] IS NULL OR p.id=ANY($7::uuid[])) AND ($3::uuid IS NULL OR EXISTS(
       SELECT FROM couple_album_photos a WHERE a.album_id=$3 AND a.photo_id=p.id))
-    ON CONFLICT DO NOTHING`,[r.id,r.seat,i.album||null,actor,all,selected]);
+    ON CONFLICT DO NOTHING`,[r.id,r.seat,i.album||null,actor,all,selected,all?i.albumSnapshot??null:null]);
   requireValue(result.rowCount||all&&i.future===true,"Нет новых доступных снимков вашего авторства.");
 }
 async function presence(db:PoolClient,seat:string){
@@ -167,7 +176,7 @@ async function post(db:PoolClient,r:Room,i:Data){
     const actual=(await people(db,r.id)).filter(p=>p.chatting).map(p=>p.id).sort();
     requireValue(actual.length>1&&actual.join()===ids(i.audience,33).sort().join(),"Состав чата изменился. Проверьте участников.",409);
   }
-  const id=randomUUID();
+  const id=uuid(i.request)?i.request:randomUUID();
   await db.query("INSERT INTO circle_notes(id,room,author,kind,body) VALUES($1,$2,$3,$4,$5)",
     [id,r.id,r.seat,type,encrypt(key(r),r.id,id,r.seat,1,JSON.stringify(content))]);
 }
@@ -186,6 +195,12 @@ async function shopping(db:PoolClient,r:Room,i:Data){
 async function edit(db:PoolClient,actor:string,i:Data,id:string){
   const r=await access(db,actor,id);
   requireValue(i.version===r.version,"Встреча изменилась. Обновите приглашение и подтвердите ещё раз.",409);
+  if(i.seat!==undefined)requireValue(i.seat===r.seat,"Состав участников изменился. Проверьте приглашение.",409);
+  if(i.before!==undefined)requireValue(i.before===r.answer,"Ваш ответ изменился на другом устройстве.",409);
+  if(i.participants!==undefined){
+    const current=(await people(db,id)).map(p=>p.id).sort();
+    requireValue(ids(i.participants,33).sort().join()===current.join(),"Состав участников изменился. Проверьте получателей.",409);
+  }
   if(i.action==="cancel"||i.action==="revoke"||i.action==="move"||i.action==="freeze"){
     requireValue(r.owner);
     if(i.action==="cancel"){await db.query("DELETE FROM circle_rooms WHERE id=$1",[id]);return}

@@ -19,11 +19,53 @@ const {project,validate,acknowledge}=await import(await moduleUrl("offline-view"
     return [file,new URL(file,root).href];
   }))
 }));
+const social=await import(await moduleUrl("social-offline",{
+  "offline-contract":contract,"circle-math.mjs":new URL("circle-math.mjs",root).href,
+  "contact-input.mjs":new URL("contact-input.mjs",root).href
+}));
 const user=randomUUID(),partner=randomUUID();
 const space=(...pending)=>({scope:user+":"+randomUUID(),membership:"active",
   members:[{user_id:user},{user_id:partner}],aliases:{},pages:{},pending});
 const op=(path,body,method="POST",id=randomUUID())=>({path,body,method,id,key:randomUUID(),at:"2026-03-01T10:00:00Z"});
 const page=(payload)=>({payload,versions:{},saved:Date.now()});
+
+test("guest room rights and media expire together, account-bound actions retain their recipients",()=>{
+  const {circles,roomKey,rememberSocial,enqueueSocial,canShow,socialView}=social;
+  const room=randomUUID(),seat=randomUUID(),p=randomUUID();
+  const row={id:room,seat,answer:"yes",version:3,access:"a"};
+  const detail={photos:[{id:p}],members:[{id:seat},{id:partner}],notes:[],guests:[],debts:[]};
+  const img=circles+"?image="+p;
+  const initial=cacheFile(rememberSocial(space(),roomKey(room),{account:user,rooms:[row],current:room,detail}),img,{saved:Date.now(),size:42});
+  assert.ok(canShow(initial,img));
+  const post=op(circles,{room,version:3,action:"post",type:"message",body:"Где встречаемся?"});
+  const queued=enqueueSocial(initial,post);
+  assert.deepEqual(queued.pending[0].body.participants,[seat,partner]);
+  assert.equal(socialView(queued,roomKey(room)).detail.notes[0].text,"Где встречаемся?");
+  assert.equal(socialView(initial,roomKey(room)).detail.notes.length,0);
+  const revoked=rememberSocial(queued,circles,{account:user,rooms:[]});
+  assert.equal(revoked.media[img],undefined);
+  assert.equal(socialView(revoked,roomKey(room)),undefined);
+  const expired=structuredClone(initial);
+  expired.social[roomKey(room)].saved-=13*3600000;
+  assert.equal(socialView(expired,roomKey(room)),undefined);
+  assert.ok(!canShow(expired,img));
+});
+
+test("local invitations and dependent tasks survive replay without duplicating the room",()=>{
+  const {circles,roomKey,rememberSocial,enqueueSocial,socialView,ackSocial}=social;
+  const first=op(circles,{action:"create",kind:"list",title:"Пикник"});
+  first.id=first.key;
+  const second=op(circles,{action:"post",type:"item",body:"Плед",room:first.key,version:1});
+  const local=enqueueSocial(enqueueSocial(rememberSocial(space(),circles,{account:user,rooms:[]}),first),second);
+  assert.equal(socialView(local,roomKey(first.key)).detail.notes.length,1);
+  const id=randomUUID();
+  const accepted=ackSocial(local,first,{account:user,rooms:[{id,version:1,seat:user}],current:id,
+    detail:{photos:[],members:[],notes:[],guests:[],debts:[]}});
+  assert.equal(accepted.pending[0].body.room,id);
+  assert.equal(socialView(accepted,roomKey(first.key)).detail.notes[0].text,"Плед");
+  assert.equal(socialView(accepted,circles).rooms.length,1);
+  assert.equal(discard(local,first.key).pending.length,0);
+});
 
 test("offline finance keeps decimal splits, trip filters and budget usage through edits and acknowledgements",()=>{
   const journey=op(trips,{title:"Сочи",cities:[],startsOn:"2026-03-01",endsOn:"2026-03-06"});

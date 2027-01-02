@@ -8,7 +8,9 @@ import {calendarPath} from "@/lib/offline-contract";
 import type {ComponentProps} from "react";
 import {ShareButton} from "./smart-cards";
 
-import { Fragment, useImperativeHandle, type Ref, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import g from "./gallery.module.css";
+import CoupleEntries from "./couple-entries";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import RetryablePhotoImage from "@/components/retryable-photo-image";
@@ -21,6 +23,20 @@ type Photo = { id: string; entryId: string | null; albumId: string | null; album
 type Album = { id: string; title: string; description: string; startsOn: string | null; endsOn: string | null; coverPhotoId: string | null; coverUrl: string | null; photoCount: number; visibility: "shared" | "private"; isMine: boolean; tripId: string | null; tripTitle?: string | null };
 type EventOption = { id: string; title: string; startsAt: string; seriesOccurrenceStart?: string; recurrence?: { frequency: string } };
 type RecipeOption = { id: string; title: string; category: "recipe" | "place" };
+const paths={
+  back:"m15 5-7 7 7 7",close:"m5 5 14 14M19 5 5 19",plus:"M12 3v18M3 12h18",
+  sort:"M3 5h11m4 0h3M3 12h3m4 0h11M3 19h9m4 0h5M14 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+  heart:"M12 21C10 19 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-8 11-10 13Z",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
+  album:"M21 15v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h2M2 9h11M19 3v8m-4-4h8",
+  photo:"M7 3h10M5 6h14M4 9h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm-1 9 5-4 4 3 4-5 6 6",
+  lock:"M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5Z",
+  people:"M9 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm12 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM1 19a5 5 0 0 1 10 0Zm12 0a5 5 0 0 1 10 0Z",
+  more:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7 12h.1m4.9 0h.1m4.9 0h.1"
+};
+function Glyph({name,filled=false}:{name:keyof typeof paths;filled?:boolean}){
+  return <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill={filled?"currentColor":"none"} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>;
+}
 const MAX_BYTES = 40 * 1024 * 1024;
 type UploadProgress = {
   batchIndex: number; fileIndex: number; fileName: string; filePercent: number;
@@ -41,7 +57,7 @@ function SavedImage(props:ComponentProps<typeof RetryablePhotoImage>) {
   return <RetryablePhotoImage key={url} {...props} src={url}/>;
 }
 
-export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { uploaderRef?: Ref<{ open: () => void }>; focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
+export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover = false, initialAlbumId = null, tripScoped = false }: { focusPhotoId?: string | null; canManageCoupleCover?: boolean; initialAlbumId?: string | null; tripScoped?: boolean }) {
   const ask = useConfirmation();
   const client=useOfflineClient();
   const fetch=useOfflineFetch();
@@ -72,6 +88,10 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const [occurrenceStart, setOccurrenceStart] = useState("");
   const [visibility, setVisibility] = useState<"private" | "shared">("shared");
   const [recipeEntryId, setRecipeEntryId] = useState("");
+  const [sorting,setSorting]=useState(false);
+  const [choosing,setChoosing]=useState(false);
+  const [albumMenu,setAlbumMenu]=useState(false);
+  const [order,setOrder]=useState("original");
   const [filter, setFilter] = useState<"all" | "favorites" | "chronology">("all");
   const [galleryTab, setGalleryTab] = useState<"all" | "shared" | "personal" | "albums" | "trips">("all");
   const [search, setSearch] = useState("");
@@ -117,6 +137,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   }, [initialAlbumId]);
 
   function openAlbum(album: Album) {
+    setChoosing(false);setAlbumMenu(false);setSearch("");
     setSelectedAlbumId(album.id);
     setAlbumId(album.id);
     setVisibility(album.visibility);
@@ -128,6 +149,7 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   }
 
   function returnToAlbums() {
+    setChoosing(false);setAlbumMenu(false);
     const state = window.history.state;
     if (!tripScoped && state && typeof state === "object" && (state as Record<string, unknown>).twoPhotoAlbumId === selectedAlbumId) {
       window.history.back();
@@ -145,9 +167,9 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);
     if (selectedAlbumId) params.set("albumId", selectedAlbumId);
-    if (galleryTab === "shared") params.set("scope", "shared");
-    if (galleryTab === "personal") params.set("scope", "private");
-    if (galleryTab === "trips") params.set("tripOnly", "1");
+    if (!selectedAlbumId&&galleryTab === "shared") params.set("scope", "shared");
+    if (!selectedAlbumId&&galleryTab === "personal") params.set("scope", "private");
+    if (!selectedAlbumId&&galleryTab === "trips") params.set("tripOnly", "1");
     if (monthFilter) params.set("month", monthFilter);
     if (search.trim()) params.set("q", search.trim());
     if (filter === "favorites") params.set("favorite", "1");
@@ -216,19 +238,15 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   }
 
   const uploadForm = useRef<HTMLFormElement>(null);
-  useImperativeHandle(uploaderRef, () => ({
-    open() {
-      if (!selectedAlbumId && galleryTab !== "all") switchGalleryTab("all");
-      if (!showUploader) {
-        openUploader();
-        if (!selectedAlbumId && galleryTab === "personal") setVisibility("private");
-      }
-      requestAnimationFrame(() => {
-        uploadForm.current?.scrollIntoView({ block: "start" });
-        uploadForm.current?.focus({ preventScroll: true });
-      });
-    },
-  }));
+  function startUpload(){
+    openUploader();
+    if(!selectedAlbumId&&galleryTab==="personal")setVisibility("private");
+    requestAnimationFrame(()=>{
+      uploadForm.current?.scrollIntoView({block:"start"});
+      uploadForm.current?.focus({preventScroll:true});
+    });
+  }
+
 
   function closeUploader() {
     if (busy) return;
@@ -472,17 +490,18 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     finally { setBusy(false); }
   }
 
-  async function setAlbumCover(photo: Photo) {
-    const targetAlbumId = photoAlbumId || photo.albumId;
+  async function setAlbumCover(photo: Photo|null,albumKey?:string) {
+    const targetAlbumId = albumKey || photoAlbumId || photo?.albumId;
     const album = albums.find((item) => item.id === targetAlbumId);
     if (!album) return;
     setBusy(true);
     try {
-      const response = await fetch("/api/couples/albums", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: album.id, coverPhotoId: photo.id }) });
+      const response = await fetch("/api/couples/albums", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: album.id, coverPhotoId: photo?.id??null }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Не удалось установить обложку альбома.");
       await load();
-      setSelectedPhoto((current) => current?.id === photo.id ? { ...current, albumId: targetAlbumId } : current);
+      setChoosing(false);setAlbumMenu(false);
+      if(photo)setSelectedPhoto((current) => current?.id === photo.id ? { ...current, albumId: album.id } : current);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось установить обложку."); }
     finally { setBusy(false); }
   }
@@ -581,23 +600,20 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
     const inMonth = !monthFilter || `${dated.getFullYear()}-${String(dated.getMonth() + 1).padStart(2, "0")}` === monthFilter;
     const belongsToTrip = photo.tripIds.length > 0;
     return (!selectedAlbumId || photo.albumIds.includes(selectedAlbumId) || photo.albumId === selectedAlbumId)
-      && (galleryTab !== "shared" || photo.visibility === "shared")
-      && (galleryTab !== "personal" || (photo.visibility === "private" && photo.isMine))
-      && (galleryTab !== "trips" || belongsToTrip)
+      && (selectedAlbumId || galleryTab !== "shared" || photo.visibility === "shared")
+      && (selectedAlbumId || galleryTab !== "personal" || (photo.visibility === "private" && photo.isMine))
+      && (selectedAlbumId || galleryTab !== "trips" || belongsToTrip)
       && (filter !== "favorites" || photo.isFavorite)
       && (!search.trim() || searchable.includes(search.trim().toLocaleLowerCase("ru-RU")))
       && inMonth;
-  }).slice().sort((left, right) => selectedAlbumId
+  }).slice().sort((left, right) => selectedAlbumId&&order==="original"
     ? (left.albumSortOrder ?? left.sortOrder) - (right.albumSortOrder ?? right.sortOrder) || new Date(right.takenAt || right.createdAt).getTime() - new Date(left.takenAt || left.createdAt).getTime()
-    : new Date(right.takenAt || right.createdAt).getTime() - new Date(left.takenAt || left.createdAt).getTime()), [photos, selectedAlbumId, filter, galleryTab, albums, search, monthFilter]);
+    : (order==="old"?-1:1)*(new Date(right.takenAt || right.createdAt).getTime() - new Date(left.takenAt || left.createdAt).getTime())), [order,photos, selectedAlbumId, filter, galleryTab, albums, search, monthFilter]);
 
   const visibleAlbums = useMemo(() => albums.filter((album) => {
-    if (galleryTab === "shared" && (album.visibility !== "shared" || album.tripId)) return false;
-    if (galleryTab === "personal" && (album.visibility !== "private" || !album.isMine)) return false;
-    if (galleryTab === "trips" && !album.tripId) return false;
     const needle = search.trim().toLocaleLowerCase("ru-RU");
     return !needle || `${album.title} ${album.description} ${album.tripTitle ?? ""}`.toLocaleLowerCase("ru-RU").includes(needle);
-  }), [albums, galleryTab, search]);
+  }), [albums, search]);
 
   const selectedAlbum = albums.find((album) => album.id === selectedAlbumId) ?? null;
   const editablePhotoAlbums = selectedPhoto ? albums.filter((album) => album.visibility === selectedPhoto.visibility && (selectedPhoto.visibility === "shared" || album.isMine)) : [];
@@ -647,8 +663,8 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   }, [selectedPhoto, stepPhoto]);
 
   const tabOptions: Array<{ id: typeof galleryTab; label: string }> = [
-    { id: "all", label: "Все фотографии" }, { id: "shared", label: "Общие альбомы" },
-    { id: "personal", label: "Личные альбомы" }, { id: "trips", label: "Путешествия" },
+    { id: "all", label: "Все фотографии" }, { id: "personal", label: "Личные альбомы" },
+    { id: "shared", label: "Общие альбомы" }, { id: "trips", label: "Путешествия" },
   ];
   const selectedPhotoIndex = selectedPhoto ? visiblePhotos.findIndex((photo) => photo.id === selectedPhoto.id) : -1;
   const eventOptions = events.map((event) => ({ ...event, value: event.id + "|" + (event.seriesOccurrenceStart ?? "") }));
@@ -657,43 +673,62 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
   const uploadAlbums = albums.filter((album) => album.visibility === activeVisibility && (activeVisibility === "shared" || album.isMine));
 
   return <section className="memories-workspace mt-8 overflow-hidden rounded-[1.75rem] border border-[#e4dfd4] bg-white/75 shadow-[0_24px_70px_-52px_rgba(27,52,40,.35)]">
-    {tripScoped ? <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--line)] px-4 py-4 sm:px-6"><div><p className="eyebrow">ВОСПОМИНАНИЯ ПОЕЗДКИ</p><h3 className="mt-1 font-serif text-xl text-[var(--ink)]">{selectedAlbum?.title ?? "Фото путешествия"}</h3><p className="mt-1 text-sm text-[var(--muted)]">Снимки сохраняются в общем приватном альбоме этой поездки.</p></div><div className="flex flex-wrap items-center gap-2"><button type="button" data-button-variant="primary" onClick={() => showUploader ? closeUploader() : openUploader()} className="min-h-10 rounded-xl bg-[var(--forest)] px-3 py-2 text-sm font-medium text-white">{showUploader ? "Скрыть загрузку" : "Добавить фото"}</button><Link href="/space?tab=memories" className="min-h-10 rounded-xl border border-[var(--line)] px-3 py-2 text-sm text-[var(--forest)]">Все воспоминания</Link></div></div> : <div className="border-b border-[var(--line)] px-4 py-5 sm:px-7 sm:py-7">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div><h2 className="font-serif text-2xl text-[var(--ink)]">Фото и альбомы</h2></div>
-        <div className="flex w-full gap-2 sm:w-auto">
-          <button type="button" onClick={() => beginAlbumEdit()} className="min-h-11 flex-1 rounded-xl border border-[var(--line)] px-4 py-2 text-sm text-[var(--forest)] sm:flex-none">Новый альбом</button>
-          {(!uploaderRef || showUploader || selectedAlbum) && <button type="button" data-button-variant="primary" onClick={() => showUploader ? closeUploader() : openUploader()} className="min-h-11 flex-1 rounded-xl bg-[var(--forest)] px-4 py-2 text-sm font-medium text-white sm:flex-none">{showUploader ? "Скрыть загрузку" : uploaderRef ? "Добавить в альбом" : "Добавить фото"}</button>}
+    {tripScoped ? <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--line)] px-4 py-4 sm:px-6"><div><p className="eyebrow">ВОСПОМИНАНИЯ ПОЕЗДКИ</p><h3 className="mt-1 font-serif text-xl text-[var(--ink)]">{selectedAlbum?.title ?? "Фото путешествия"}</h3><p className="mt-1 text-sm text-[var(--muted)]">Снимки сохраняются в общем приватном альбоме этой поездки.</p></div><div className="flex flex-wrap items-center gap-2"><button type="button" data-button-variant="primary" onClick={() => showUploader ? closeUploader() : openUploader()} className="min-h-10 rounded-xl bg-[var(--forest)] px-3 py-2 text-sm font-medium text-white">{showUploader ? "Скрыть загрузку" : "Добавить фото"}</button><Link href="/space?tab=memories" className="min-h-10 rounded-xl border border-[var(--line)] px-3 py-2 text-sm text-[var(--forest)]">Все воспоминания</Link></div></div> : <header className={g.header}>
+      <div className={g.row}>
+        {selectedAlbumId?<button type="button" onClick={returnToAlbums} aria-label="← Назад к альбомам" className={g.back}><Glyph name="back"/>Альбомы</button>:<h1>Истории</h1>}
+        <div className={g.tools}>
+          <button type="button" aria-label="Сортировка и месяц" aria-expanded={sorting} aria-pressed={!!monthFilter||order!=="original"} onClick={()=>setSorting(!sorting)}><Glyph name="sort"/></button>
+          <button type="button" aria-label={filter==="favorites"?"Все снимки":"Избранное"} aria-pressed={filter==="favorites"} onClick={()=>setFilter(filter==="favorites"?"all":"favorites")}><Glyph name="heart" filled={filter==="favorites"}/></button>
+          <button type="button" aria-label={showUploader?"Скрыть загрузку":"Добавить фото"} disabled={busy} onClick={()=>showUploader?closeUploader():startUpload()}><Glyph name={showUploader?"close":"plus"}/></button>
         </div>
       </div>
-      <div role="tablist" aria-label="Разделы воспоминаний" className="mt-6 grid grid-cols-2 gap-1 rounded-2xl bg-[#f2efe7] p-1 sm:grid-cols-4">
-        {tabOptions.map((tab) => <button key={tab.id} type="button" role="tab" aria-label={tab.label} aria-selected={galleryTab === tab.id} data-button-variant={galleryTab === tab.id ? "primary" : "secondary"} onClick={() => switchGalleryTab(tab.id)} className={galleryTab === tab.id ? "min-h-11 rounded-xl bg-[var(--forest)] px-2 text-xs font-medium text-white sm:text-sm" : "min-h-11 rounded-xl px-2 text-xs text-[var(--muted)] sm:text-sm"}>{tab.id==="all"?"Все":tab.id==="shared"?"Общие":tab.id==="personal"?"Личные":"Поездки"}</button>)}
-      </div>
-      <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-        <label className="sr-only" htmlFor="memories-search">Поиск по фотографиям и альбомам</label>
-        <input id="memories-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Найти фото или альбом" className="min-h-11 min-w-0 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-4 text-sm outline-none focus:border-[var(--gold)]" />
-        <label className="sr-only" htmlFor="memories-month">Перейти к месяцу</label>
-        <input id="memories-month" type="month" value={monthFilter} onChange={(event) => setMonthFilter(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 text-sm text-[var(--ink)]" />
-        <div role="group" aria-label="Фильтр фотографий" className="flex rounded-xl bg-[#f2efe7] p-1">
-          <button type="button" aria-pressed={filter !== "favorites"} onClick={() => setFilter("chronology")} className={filter !== "favorites" ? "min-h-9 rounded-lg bg-white px-3 text-xs text-[var(--forest)] shadow-sm" : "min-h-9 rounded-lg px-3 text-xs text-[var(--muted)]"}>Хронология</button>
-          <button type="button" aria-pressed={filter === "favorites"} onClick={() => setFilter(filter === "favorites" ? "chronology" : "favorites")} className={filter === "favorites" ? "min-h-9 rounded-lg bg-white px-3 text-xs text-[var(--forest)] shadow-sm" : "min-h-9 rounded-lg px-3 text-xs text-[var(--muted)]"}>Избранное</button>
+      {sorting&&<div className={g.options}>
+        <label>Порядок загруженных фото<select value={order} onChange={e=>setOrder(e.target.value)}>
+          <option value="original">Как в альбоме</option><option value="new">Сначала новые</option><option value="old">Сначала ранние</option>
+        </select></label>
+        <label>Месяц снимков<input type="month" id="memories-month" value={monthFilter} onChange={e=>setMonthFilter(e.target.value)}/></label>
+        <button type="button" onClick={()=>{setOrder("original");setMonthFilter("");setSorting(false)}}>Сбросить</button>
+      </div>}
+      <label className={g.search}><Glyph name="search"/><input id="memories-search" type="search" aria-label="Поиск по фотографиям и альбомам" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Подписи и альбомы"/></label>
+      {!selectedAlbumId&&<>
+        <div className={g.row}><h2>Альбомы</h2>
+          <button type="button" title="Создать альбом" aria-label="Новый альбом" onClick={()=>beginAlbumEdit()}><Glyph name="album"/></button>
         </div>
-      </div>
-    </div>}
-
-    {galleryTab !== "all" && !selectedAlbumId ? <div className="p-4 sm:p-7">
-      <div className="mb-4 flex items-center justify-between gap-3"><div><p className="eyebrow">{galleryTab === "shared" ? "ВМЕСТЕ" : galleryTab === "personal" ? "ТОЛЬКО ДЛЯ ВАС" : "МАРШРУТЫ"}</p><h3 className="mt-1 font-serif text-2xl">{galleryTab === "shared" ? "Общие альбомы" : galleryTab === "personal" ? "Личные альбомы" : "Альбомы путешествий"}</h3></div>{galleryTab !== "trips" && <button type="button" onClick={() => beginAlbumEdit()} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Создать</button>}</div>
-      {visibleAlbums.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {visibleAlbums.map((album) => <article key={album.id} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]">
-          <button type="button" onClick={() => openAlbum(album)} className="group block w-full text-left">
-            <div className="relative aspect-[1.45] overflow-hidden bg-[#e9e6dc]">{album.coverUrl ? <SavedImage src={album.coverUrl} alt="" width={900} height={620} containerClassName="h-full w-full" imageClassName="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#e7e2d5] to-[#d7dfd7]"><span className="font-serif text-5xl text-[var(--forest)]/40">T</span></div>}<span className="absolute bottom-3 left-3 rounded-full bg-[#1f3028]/75 px-3 py-1 text-[11px] text-white">{album.visibility === "shared" ? "Общий альбом" : "Личный альбом"}</span></div>
-            <div className="p-4"><div className="flex items-start justify-between gap-3"><h4 className="font-serif text-xl">{album.title}</h4><span className="shrink-0 rounded-full bg-[#efece3] px-3 py-1 text-xs text-[var(--forest)]">{album.photoCount} фото</span></div>{album.tripTitle && <p className="mt-1 text-xs uppercase tracking-wide text-[var(--gold)]">{album.tripTitle}</p>}{album.description && <p className="mt-2 line-clamp-2 text-sm leading-5 text-[var(--muted)]">{album.description}</p>}{(album.startsOn || album.endsOn) && <p className="mt-2 text-xs text-[var(--muted)]">{album.startsOn ? formatTripDate(album.startsOn) : "Без даты"}{album.endsOn ? " — " + formatTripDate(album.endsOn) : ""}</p>}</div>
-          </button>
-          {album.visibility==="shared"&&<ShareButton id={album.id} type="album"/>}
-        </article>)}
-      </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-10 text-center"><p className="font-serif text-xl">{search ? "Ничего не найдено" : galleryTab === "shared" ? "Общих альбомов пока нет" : galleryTab === "personal" ? "Личных альбомов пока нет" : "Фото из путешествий появятся здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search ? "Попробуйте изменить запрос." : galleryTab === "personal" ? "Личные фотографии видны только вам. Доступ партнёру можно дать отдельно для каждого снимка." : "Создайте альбом и добавьте в него фотографии, чтобы сохранить эту часть вашей истории."}</p></div>}
-    </div> : <div className="p-4 sm:p-7">      {selectedAlbum && !tripScoped && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--paper)] p-4">
-        <div className="min-w-0"><button type="button" onClick={returnToAlbums} className="min-h-11 rounded-full px-3 text-sm text-[var(--forest)] underline">← Назад к альбомам</button><h3 className="mt-1 truncate font-serif text-2xl">{selectedAlbum.title}</h3><CircleButton start={{kind:"album",title:selectedAlbum.title,album:selectedAlbum.id}}>Поделиться с друзьями</CircleButton>{selectedAlbum.visibility==="shared"&&<ShareButton id={selectedAlbum.id} type="album"/>}<p className="mt-1 text-xs text-[var(--muted)]">{selectedAlbum.visibility === "shared" ? "Общий доступ для участников пары" : "Видите только вы"} · {selectedAlbum.photoCount} фото{selectedAlbum.tripTitle ? " · " + selectedAlbum.tripTitle : ""}</p></div>
-        <div className="flex gap-2">{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => beginAlbumEdit(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--line)] px-3 text-sm text-[var(--forest)]">Изменить</button>}{(selectedAlbum.visibility === "shared" || selectedAlbum.isMine) && <button type="button" onClick={() => setPendingDeleteAlbum(selectedAlbum)} className="min-h-10 rounded-xl border border-[var(--color-error)]/30 px-3 text-sm text-[var(--color-error)]">Удалить</button>}</div>
+        {visibleAlbums.length?<div className={g.rail} role="group" aria-label="Альбомы">
+          {visibleAlbums.map(album=><button type="button" key={album.id} className={g.album} onClick={()=>openAlbum(album)}>
+            {album.coverUrl?<SavedImage src={album.coverUrl} alt="" width={440} height={300} containerClassName={g.cover} imageClassName={g.coverImage}/>:<span className={g.cover}><Glyph name="photo"/></span>}
+            <strong><Glyph name={album.visibility==="shared"?"people":"lock"}/><span>{album.title}</span></strong>
+            <small>Снимков · {album.photoCount??0}</small>
+          </button>)}
+        </div>:<p className="text-sm text-[var(--muted)]">{search?"Альбомов по запросу нет":"Здесь появятся ваши альбомы."}</p>}
+        <div className={g.row}><h2>Фотолента</h2><CoupleEntries kind="memory" title="Истории" shortcuts/></div>
+        <div role="tablist" aria-label="Разделы воспоминаний" className={g.segment}>
+          {tabOptions.map(tab=><button key={tab.id} type="button" role="tab" aria-label={tab.label} aria-selected={galleryTab===tab.id} onClick={()=>switchGalleryTab(tab.id)}>
+            {tab.id==="all"?"Все":tab.id==="shared"?"Общие":tab.id==="personal"?"Личные":"Поездки"}
+          </button>)}
+        </div>
+      </>}
+    </header>}
+    <div className={tripScoped?"p-4 sm:p-7":g.content}>
+      {selectedAlbum&&!tripScoped&&<div className={g.selected}>
+        <div className={g.row}><h2>{selectedAlbum.title}</h2>
+          <button type="button" aria-label="Действия с альбомом" aria-expanded={albumMenu} onClick={()=>setAlbumMenu(!albumMenu)}><Glyph name="more"/></button>
+        </div>
+        <small>{selectedAlbum.visibility==="shared"?"Общий альбом":"Личный альбом"} · Снимков · {selectedAlbum.photoCount??0}</small>
+        {selectedAlbum.description&&<p>{selectedAlbum.description}</p>}
+        {selectedAlbum.tripTitle&&<p>{selectedAlbum.tripTitle}</p>}
+        {(selectedAlbum.startsOn||selectedAlbum.endsOn)&&<p>{[selectedAlbum.startsOn,selectedAlbum.endsOn].filter(Boolean).map(v=>formatTripDate(v!)).join(" — ")}</p>}
+        {albumMenu&&<div className={g.actions}>
+          <CircleButton start={{kind:"album",title:selectedAlbum.title,album:selectedAlbum.id}}>Поделиться с друзьями</CircleButton>
+          {selectedAlbum.visibility==="shared"&&<ShareButton id={selectedAlbum.id} type="album"/>}
+          {(selectedAlbum.visibility==="shared"||selectedAlbum.isMine)&&<>
+            <button onClick={()=>beginAlbumEdit(selectedAlbum)}>Изменить альбом</button>
+            <button disabled={!visiblePhotos.length} onClick={()=>{setChoosing(true);setAlbumMenu(false)}}>Выбрать обложку</button>
+            <button disabled={busy} onClick={()=>void setAlbumCover(null,selectedAlbum.id)}>Случайная обложка</button>
+            <button className="text-[var(--color-error)]" onClick={()=>setPendingDeleteAlbum(selectedAlbum)}>Удалить альбом</button>
+          </>}
+        </div>}
+        {choosing&&<div className={g.row}><b>Выберите снимок для обложки</b><button onClick={()=>setChoosing(false)}>Отмена</button></div>}
       </div>}
 
       {showUploader && <form ref={uploadForm} tabIndex={-1} aria-label="Новая загрузка" onSubmit={submit} className="scroll-mt-20 mb-6 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 sm:p-5">
@@ -730,25 +765,20 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       </form>}
 
       {message && <p role="status" className="mb-4 rounded-xl bg-[#f4eee8] px-4 py-3 text-sm text-[var(--forest)]">{message}</p>}
-      {visiblePhotos.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        {visiblePhotos.map((photo, index) => {
-          const date = new Date(photo.takenAt || photo.createdAt);
-          const monthKey = String(date.getFullYear()) + "-" + String(date.getMonth() + 1).padStart(2, "0");
-          const previous = index > 0 ? visiblePhotos[index - 1] : null;
-          const previousDate = previous ? new Date(previous.takenAt || previous.createdAt) : null;
-          const previousMonth = previousDate ? String(previousDate.getFullYear()) + "-" + String(previousDate.getMonth() + 1).padStart(2, "0") : "";
-          const linkedAlbums = albums.filter((album) => photo.albumIds.includes(album.id));
-          return <Fragment key={photo.id}>
-            {monthKey !== previousMonth && <h3 className="col-span-full mt-4 border-b border-[var(--line)] pb-2 font-serif text-xl capitalize">{date.toLocaleDateString("ru-RU", { year: "numeric", month: "long" })}</h3>}
-            <article className="group overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--paper)]"><div className="relative">
-              <SavedImage src={photo.thumbnailUrl} alt={photo.caption || "Воспоминание"} width={640} height={640} onOpen={() => openPhoto(photo)} containerClassName="aspect-square w-full overflow-hidden bg-[#e9e6dc]" imageClassName="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" />
-              <span className="absolute left-2 top-2 rounded-full bg-[#19291f]/75 px-2 py-1 text-[10px] text-white">{photo.visibility === "shared" ? "Общее" : "Личное"}</span><button type="button" aria-label={photo.isFavorite ? "Убрать из избранного" : "Добавить в избранное"} aria-pressed={photo.isFavorite} onClick={() => void toggleFavorite(photo)} className="absolute right-2 top-2 flex size-9 items-center justify-center rounded-full bg-white/90 text-lg text-[var(--forest)] shadow">{photo.isFavorite ? "♥" : "♡"}</button>
-            </div><div className="p-3"><p className="line-clamp-2 min-h-10 text-sm">{photo.caption || "Без подписи"}</p>{offline?.uploads.includes(photo.id)?<span className="text-xs text-[var(--muted)]">Ожидает отправки</span>:photo.visibility==="shared"&&!offline?.disconnected&&<ShareButton id={photo.id} type="photo"/>}<p className="mt-1 text-[11px] text-[var(--muted)]">{date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</p><p className="mt-1 truncate text-[10px] uppercase tracking-wide text-[var(--gold)]">{linkedAlbums.map((album) => album.title).join(" · ") || (photo.tripIds.length ? "Путешествие" : "Архив")}</p><button type="button" onClick={() => openPhoto(photo)} className="mt-2 min-h-9 w-full rounded-lg border border-[var(--line)] text-xs text-[var(--forest)]">Открыть воспоминание</button></div></article>
-          </Fragment>;
-        })}
+      {visiblePhotos.length?<div className={g.grid}>
+        {visiblePhotos.map(photo=><article key={photo.id} aria-label={photo.caption||"Воспоминание"}>
+          <SavedImage src={photo.thumbnailUrl} alt={photo.caption||"Воспоминание"} width={640} height={640}
+            onOpen={()=>choosing&&selectedAlbum?void setAlbumCover(photo,selectedAlbum.id):openPhoto(photo)}
+            containerClassName={g.tile} imageClassName={g.coverImage}/>
+          {!choosing&&<button type="button" className={g.liked} aria-pressed={photo.isFavorite}
+            aria-label={photo.isFavorite?"Убрать из избранного":"Добавить в избранное"} onClick={()=>void toggleFavorite(photo)}>
+            <Glyph name="heart" filled={photo.isFavorite}/></button>}
+          {offline?.uploads.includes(photo.id)&&<small>Ожидает отправки</small>}
+        </article>)}
+
       </div> : <div className="rounded-2xl bg-[var(--paper)] px-5 py-12 text-center"><p className="font-serif text-2xl">{search || monthFilter || filter === "favorites" ? "Воспоминаний не найдено" : selectedAlbum ? "Этот альбом пока пуст" : galleryTab === "personal" ? "Личных фотографий пока нет" : galleryTab === "shared" ? "Общих фотографий пока нет" : "Ваша история начинается здесь"}</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[var(--muted)]">{search || monthFilter || filter === "favorites" ? "Измените фильтр или выберите другой месяц." : "Добавьте фотографии — снимки останутся в приватном хранилище, а доступ можно выбрать отдельно."}</p>{!showUploader && <button data-button-variant="primary" type="button" onClick={openUploader} className="mt-4 min-h-11 rounded-xl bg-[var(--forest)] px-4 text-sm font-medium text-white">Добавить первую фотографию</button>}</div>}
       {nextCursor && <button type="button" disabled={loadingMore} onClick={() => { if (!nextCursor) return; setLoadingMore(true); void load(nextCursor, true).catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Не удалось загрузить фотографии.")).finally(() => setLoadingMore(false)); }} className="mt-5 min-h-11 w-full rounded-xl border border-[var(--line)] px-4 py-3 text-sm text-[var(--forest)] disabled:opacity-60">{loadingMore ? "Загружаем…" : "Показать ещё воспоминания"}</button>}
-    </div>}    {showAlbumForm && <AppDialog title={editingAlbum ? "Изменить альбом" : "Новый альбом"} description="Соберите фотографии и сохраните важные даты вашей истории." onClose={() => setShowAlbumForm(false)} closeDisabled={busy}>
+    </div>    {showAlbumForm && <AppDialog title={editingAlbum ? "Изменить альбом" : "Новый альбом"} description="Соберите фотографии и сохраните важные даты вашей истории." onClose={() => setShowAlbumForm(false)} closeDisabled={busy}>
       <form onSubmit={(event) => void saveAlbum(event)} className="grid gap-3">
         <label className="grid gap-1 text-sm">Название<input required maxLength={120} value={albumTitle} onChange={(event) => setAlbumTitle(event.target.value)} className="min-h-11 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3" /></label>
         <label className="grid gap-1 text-sm">Описание<textarea maxLength={3000} value={albumDescription} onChange={(event) => setAlbumDescription(event.target.value)} className="min-h-24 rounded-xl border border-[var(--line)] bg-[var(--ivory)] px-3 py-3" /></label>
@@ -758,12 +788,13 @@ export default function CouplePhotos({ uploaderRef, focusPhotoId = null, canMana
       </form>
     </AppDialog>}
 
-    {selectedPhoto && <AppDialog fullScreen title="Воспоминание" description={selectedPhoto.visibility === "shared" ? "Общий снимок вашей пары." : "Личное воспоминание. Его видите только вы."} onClose={() => { setSelectedPhoto(null); setZoomed(false); }}>
+    {selectedPhoto && <AppDialog fullScreen title="Воспоминание" description={selectedPhoto.visibility === "shared" ? "Общий снимок вашей пары." : "Личное воспоминание. Доступ партнёру можно дать отдельно."} onClose={() => { setSelectedPhoto(null); setZoomed(false); }}>
       <div className="photo-viewer grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,.8fr)]">
         <div>
           <div className="relative flex min-h-[45dvh] items-center justify-center overflow-hidden rounded-2xl bg-[#111713] sm:min-h-[60dvh]" onTouchStart={(event) => { touchStartX.current = event.touches.length === 1 ? event.touches[0]?.clientX ?? null : null; if (event.touches.length === 2) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; pinchStartDistance.current = Math.hypot(dx, dy); } }} onTouchMove={(event) => { if (event.touches.length === 2 && pinchStartDistance.current !== null) { const dx = event.touches[0].clientX - event.touches[1].clientX; const dy = event.touches[0].clientY - event.touches[1].clientY; const distance = Math.hypot(dx, dy); if (Math.abs(distance - pinchStartDistance.current) > 24) setZoomed(distance > pinchStartDistance.current); } }} onTouchEnd={(event) => { pinchStartDistance.current = null; const startX = touchStartX.current; const endX = event.changedTouches[0]?.clientX; touchStartX.current = null; if (startX !== null && endX !== undefined && Math.abs(endX - startX) > 55) stepPhoto(endX < startX ? 1 : -1); }}>
             {original.url?<RetryablePhotoImage key={original.url} src={original.url} alt={photoCaption || "Фотография"} width={1800} height={1800} onDoubleClick={() => setZoomed((current) => !current)} containerClassName="flex min-h-[45dvh] w-full items-center justify-center sm:min-h-[60dvh]" imageClassName={"max-h-[70dvh] w-full rounded-xl object-contain transition-transform duration-200 " + (zoomed ? "scale-150" : "scale-100")} />:original.loading?<p>Загрузка…</p>:<SavedImage src={selectedPhoto.thumbnailUrl} alt="Миниатюра" width={640} height={640} containerClassName="w-full" imageClassName="w-full object-contain"/>}
           </div>
+          <button type="button" className="my-2 min-h-11 rounded-xl bg-[var(--paper)] px-4" aria-pressed={selectedPhoto.isFavorite} onClick={()=>void toggleFavorite(selectedPhoto)}>{selectedPhoto.isFavorite?"♥ Убрать из избранного":"♡ Добавить в избранное"}</button>
           {!original.pending&&!offline?.disconnected&&selectedPhoto.visibility==="shared"&&<ShareButton id={selectedPhoto.id} type="photo"/>}
           <div className="photo-controls mt-3 flex justify-between gap-2"><button type="button" disabled={selectedPhotoIndex <= 0} onClick={() => stepPhoto(-1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">← Предыдущее</button><button type="button" onClick={() => setZoomed((current) => !current)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm">{zoomed ? "Уменьшить" : "Увеличить"}</button><button type="button" disabled={selectedPhotoIndex < 0 || selectedPhotoIndex >= visiblePhotos.length - 1} onClick={() => stepPhoto(1)} className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-sm disabled:opacity-40">Следующее →</button></div>
           <p className="mt-2 text-center text-xs text-[var(--muted)]">Свайпните для переключения · двойное касание или щипок для увеличения</p>

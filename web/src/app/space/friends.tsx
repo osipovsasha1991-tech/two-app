@@ -2,6 +2,8 @@
 
 import {useCallback,useEffect,useRef,useState, type FormEvent} from "react";
 import Image from "next/image";
+import {toDataURL} from "qrcode";
+import {useOfflineClient,useOfflineState} from "./offline-provider";
 import AppDialog from "@/components/app-dialog";
 import {avatars,contactLink,contactLookup,codePattern} from "@/lib/contact-input.mjs";
 import {CircleButton,CircleRoot} from "./circles";
@@ -9,7 +11,7 @@ import s from "./friends.module.css";
 
 type Profile={name:string;avatar:string;handle:string;inbox:"links"|"open"|"closed"};
 type Person={id:string;name:string;avatar:string;handle?:string;kind?:string;partnerId?:string;sharePair?:boolean};
-type Book={account:string;profile:Profile|null;hasLink:boolean;canPair:boolean;contacts:Person[];blocked:Person[];code?:string;preview?:Person};
+export type Book={account:string;profile:Profile|null;hasLink:boolean;canPair:boolean;contacts:Person[];blocked:Person[];code?:string;preview?:Person};
 type Action={action:string;id?:string;input?:string;profile?:Profile;enabled?:boolean};
 const empty:Profile={name:"",avatar:avatars[0],handle:"",inbox:"links"};
 const pendingKey="two.friend.pending";
@@ -70,6 +72,8 @@ function groups(rows:Person[]){
 }
 
 function Contacts({account,start,close}:{account?:string;start:string;close:()=>void}){
+  const send=useOfflineClient()?.request??fetch;
+  const state=useOfflineState();
   const [book,setBook]=useState<Book>();
   const [profile,setProfile]=useState(empty);
   const [tab,setTab]=useState(start?1:0);
@@ -95,11 +99,11 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
     pending.current=request;
     setBusy(true);setError("");setNote("");setConfirm(undefined);
     try{
-      const response=await fetch("/api/contacts",{
+      const response=await send("/api/contacts",{
         method:cmd?"POST":"GET",cache:"no-store",signal:request.signal,
         ...(cmd?{headers:{"Content-Type":"application/json"},body:JSON.stringify({...cmd,account:owner.current})}:{})
       });
-      const next=await response.json() as Book&{error?:string};
+      const next=await response.json() as Book&{error?:string;queued?:boolean};
       if(request.signal.aborted)return;
       if(response.status===401||response.ok&&owner.current&&next.account!==owner.current){
         setBook(undefined);setLink("");setQr("");throw Error("Аккаунт изменился. Перезагрузите страницу.");
@@ -114,7 +118,7 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
         const url=location.origin+"/space#friend="+next.code;
         setLink(url);setQr("");
         try{
-          const code=await (await import("qrcode")).toDataURL(url,{width:320,margin:4});
+          const code=await toDataURL(url,{width:320,margin:4});
           if(!request.signal.aborted)setQr(code);
         }catch{setNote("Не удалось показать QR-код. Скопируйте ссылку.")}
       }
@@ -125,12 +129,13 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
         case "revoke":setNote("Ссылка отозвана");break;
         case "block":setNote("Контакт заблокирован");break;
       }
+      if(next.queued)setNote("Сохранено на устройстве. Изменение вступит в силу после синхронизации.");
     }catch(e){
       if(!request.signal.aborted)setError(e instanceof Error&&!(e instanceof TypeError||e instanceof SyntaxError)?e.message:"Для работы с контактами нужно подключение к интернету.");
     }finally{
       if(pending.current===request){pending.current=null;setBusy(false)}
     }
-  },[input]);
+  },[input,send]);
   const initial=useRef(submit);
   useEffect(()=>{
     void initial.current();
@@ -139,9 +144,10 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
   useEffect(()=>{
     if(tab!==0||!book?.profile)return;
     function refresh(){if(!document.hidden&&!confirm)void submit()}
+    window.addEventListener("two:social-refresh",refresh);
     window.addEventListener("focus",refresh);
     window.addEventListener("online",refresh);
-    return ()=>{ window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh) };
+    return ()=>{ window.removeEventListener("two:social-refresh",refresh);window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh) };
   },[tab,book?.profile,confirm,submit]);
   function lookup(e:FormEvent){
     e.preventDefault();
@@ -171,6 +177,7 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
   const friends=groups(book?.contacts||[]);
   return <AppDialog title="Друзья и контакты" onClose={close}>
     <div className={s.panel} aria-busy={busy}>
+      {state?.socialPending?<p>Ожидает отправки · ссылки и доступ обновятся после синхронизации</p>:state?.disconnected&&<p>Без сети · сохранённые контакты</p>}
       {busy&&<p role="status">Обновляем контакты…</p>}
       {error&&<div role="alert" className={s.warn}>{error} <button disabled={busy} onClick={()=>void submit()}>Обновить</button></div>}
       {note&&<p role="status">{note}</p>}
