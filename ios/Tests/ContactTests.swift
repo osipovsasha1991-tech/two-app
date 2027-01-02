@@ -2,6 +2,19 @@ import XCTest
 @testable import TWOData
 
 final class ContactTests: XCTestCase {
+    func testMeetingTimeAndCalendarIsolation() throws {
+        let minute = "2027-01-03T18:34:00.000Z"
+        let date = try XCTUnwrap(Dates.parse(minute))
+        XCTAssertEqual(CircleRoom.time(date.addingTimeInterval(59)), minute)
+        for answer in ["waiting","no","maybe","yes"] {
+            let room = CircleRoom(id:"1",title:"Праздник",organizer:"Катя",seat:"2",answer:answer,
+                place:"",kind:.event,version:1,dates:[minute],votes:[],additions:false,future:false,
+                chatting:false,owner:false,unread:false)
+            XCTAssertEqual(room.occurs(on:date), answer == "yes")
+            XCTAssertFalse(room.occurs(on:date.addingTimeInterval(86400)))
+        }
+    }
+
     func testInvitationDoesNotJoinOrCrossHosts() throws {
         let key = String(repeating:"a",count:64)
         let origin = ServiceEnvironment.production.origin

@@ -23,6 +23,7 @@ struct Friends: View {
     @State private var book: ContactBook?
     @State private var settings = ContactSettings()
     @State private var section = 0
+    @State private var circles = false
     @State private var query = ""
     @State private var result: ContactCard?
     @State private var invitation: URL?
@@ -52,6 +53,7 @@ struct Friends: View {
                     Button("Обновить") { submit(nil) }
                 }
             }
+            .sheet(isPresented:$circles) { CirclePanel() }
             .disabled(busy)
             .scrollContentBackground(.hidden).background(Ink.paper)
             .navigationTitle("Друзья и контакты").navigationBarTitleDisplayMode(.inline)
@@ -122,6 +124,8 @@ struct Friends: View {
     }
 
     @ViewBuilder private func directory(_ data: ContactBook) -> some View {
+        Button("В кругу друзей",systemImage:"person.3") { circles = true }
+            .accessibilityIdentifier("circles.open")
         Button("Добавить друга",systemImage:"person.badge.plus") { section = 1 }
             .accessibilityIdentifier("friends.add")
         ForEach(["incoming","outgoing"],id:\.self) { kind in

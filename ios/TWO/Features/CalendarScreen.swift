@@ -10,6 +10,7 @@ struct CalendarScreen: View {
     @Environment(Store.self) var store
     @Environment(Navigator.self) var nav
     @State private var editing: Event?
+    @State private var inviting: Event?
     @State private var addingPhoto: Event?
     @State private var showApple = false
     @State private var clearing: Event?
@@ -45,6 +46,7 @@ struct CalendarScreen: View {
         }
         .sheet(isPresented: $showEditor) { EventEditor(event: nil, day: nav.date) }
         .sheet(item: $editing) { EventEditor(event: $0, day: $0.start ?? nav.date) }
+        .sheet(item:$inviting) { event in CirclePanel(start:.event,suggestion:event.title,date:event.start) }
         .sheet(item: $addingPhoto) { PhotoUploader(album:nil, targetEvent:$0) }
         .sheet(isPresented: $showApple) { AppleCalendarSettings() }
         .sheet(item: $clearing) { event in
@@ -65,6 +67,7 @@ struct CalendarScreen: View {
                 Page {
                     CachedLabel(saved: result.data?.saved)
                     MonthPicker(day: $router.date, month: month)
+                    CircleDay(day:nav.date)
                     Text(Dates.label(Dates.day(nav.date))).editorial(.title3)
                     let events = month.events[Dates.calendar().startOfDay(for: nav.date)] ?? []
                     if let mark = CivilDay.mark(Dates.day(nav.date)) {
@@ -186,6 +189,7 @@ struct CalendarScreen: View {
 
     private func eventMenu(_ event: Event) -> some View {
         Menu {
+            Button("Пригласить друзей") { inviting = event }.disabled(store.offline)
             if event.scope == "couple" {
                 Button("Добавить фото") { addingPhoto = event }
             }

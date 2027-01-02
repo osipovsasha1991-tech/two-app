@@ -393,6 +393,14 @@ final class SmokeTests: XCTestCase {
         app.buttons["Приватность"].firstMatch.tap()
         XCTAssertTrue(element(app,"friends.name").waitForExistence(timeout:6))
         capture("friends-privacy")
+        app.buttons["Друзья"].firstMatch.tap()
+        tap(app,"circles.open")
+        tap(app,"circles.room.party")
+        tap(app,"circle.answer.yes")
+        let accepted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == false AND label CONTAINS '✓'"),
+                                                 object:element(app,"circle.answer.yes"))
+        wait(for:[accepted],timeout:12)
+        capture("circle-event")
     }
 
     @MainActor func testSpaceLayout() {

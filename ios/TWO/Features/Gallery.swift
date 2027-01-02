@@ -132,6 +132,7 @@ struct Gallery: View {
     @State private var error: String?
     @State private var addAlbum = false
     @State private var upload = false
+    @State private var inviting: Album?
     @State private var editing: Album?
     @State private var choosingCover = false
     @State private var previews: [String:String] = [:]
@@ -202,6 +203,7 @@ struct Gallery: View {
                     if album.isMine {
                         Button("Изменить альбом",systemImage:"pencil") { editing = album }
                     }
+                    Button("Поделиться с друзьями",systemImage:"person.2") { inviting = album }.disabled(store.offline)
                     Button("Выбрать обложку",systemImage:"photo") {
                         choosingCover = true
                         favorites = false
@@ -243,6 +245,7 @@ struct Gallery: View {
             else if !loading { Task { await reload() } }
         }
         .sheet(isPresented: $addAlbum) { AlbumEditor(album: nil) }
+        .sheet(item:$inviting) { album in CirclePanel(start:.album,suggestion:album.title,albumID:album.id) }
         .sheet(item: $editing) { AlbumEditor(album: $0) }
         .sheet(isPresented: $upload) { PhotoUploader(album: album) }
         .fullScreenCover(item: $selected) { photo in

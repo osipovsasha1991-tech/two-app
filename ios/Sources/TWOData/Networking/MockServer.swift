@@ -381,6 +381,25 @@ actor MockServer: Transport {
             if let demoImage { return Reply(status: 200, data: demoImage, type: "image/jpeg") }
             return try answer([:], 404)
         }
+        if path == "/api/circles" {
+            guard signedIn && !isolatedGuest else { return try answer([:],401) }
+            if request.url?.query?.contains("options=") == true {
+                return try answer(["account":"me","ready":.flag(true),
+                    "friends":.list([.object(["id":"vera","name":"Вера"])]),
+                    "albums":.list([]),"images":.list([]),"wishes":.list([]),"lists":.list([])])
+            }
+            let room: Fields = ["id":"party","seat":"anna","title":"День рождения","kind":"event",
+                "organizer":"Вера","answer":"waiting","place":"Парк","version":.number(1),
+                "dates":.list(["2027-07-17T15:00:00.000Z"]),"votes":.list([]),"owner":.flag(false),
+                "additions":.flag(false),"future":.flag(false),"chatting":.flag(false),"unread":.flag(false)]
+            if action == "answer", let answer = body["answer"] { tables["circle"] = [room.merging(["answer":answer]) { _,new in new }] }
+            var result: Fields = ["account":"me","rooms":.list([.object(tables["circle"]?.first ?? room)])]
+            if body["room"] != nil || request.url?.query?.contains("room=") == true {
+                result["current"] = "party"
+                result["detail"] = .object(["guests":.list([]),"members":.list([]),"photos":.list([]),"notes":.list([]),"debts":.list([])])
+            }
+            return try answer(result)
+        }
         if path == "/api/contacts" {
             guard signedIn && !isolatedGuest else { return try answer([:],401) }
             let card: Fields = ["name":"Анна","handle":"anna","avatar":"🌿","inbox":"links"]
