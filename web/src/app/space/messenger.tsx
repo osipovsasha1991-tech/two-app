@@ -12,6 +12,7 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState,Fragment} from "re
 import {Attach,FileActions,Gallery,type Upload} from "./chat-media";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
+import { FriendsButton } from "./friends";
 import {chatApi, MessagingFailure, pollChat} from "@/lib/messaging/transport";
 
 type Props={push:boolean;account:string;active:boolean;badge:(n:number)=>void;invite:()=>void};
@@ -550,6 +551,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
   if(!active)return null;
   if(!id)return <section className="chat-list" data-space-tab="chats">
     <p className="eyebrow">ВАШИ РАЗГОВОРЫ</p><h1>Чаты</h1>{alert}
+    <FriendsButton/>
     {!list&&(offline?<p>Сначала откройте переписку с интернетом.</p>:!error&&<p>Загружаем…</p>)}
     {list && list.state!=="ready" && <div className="chat-empty"><h2>{list.state==="no_space"?"Создайте пространство":"Ждём партнёра"}</h2><button onClick={invite}>Перейти в «Мы»</button></div>}
     {list?.items.map((c,i)=><Fragment key={c.id}>
@@ -688,6 +690,7 @@ export default function Messenger({account,active,badge:notify,invite,push}:Prop
     </AppDialog>}
     {[...draft].length>8000&&<small>Максимум 8 000 символов</small>}
     {menu&&<AppDialog title="Переписка" onClose={()=>setMenu(false)}>
+      <FriendsButton onOpen={()=>setMenu(false)}/>
       <p className="my-3 text-sm">Сообщения зашифрованы на сервере TWO. После выхода оба участника сохраняют личный архив.</p>
       <button onClick={()=>void settings()}>{archived?"Скрыть из моего архива":chat.muted?"Включить уведомления":"Отключить уведомления"}</button>
       {!archived&&push&&<div className="mt-2 flex flex-wrap gap-2">{[1,8,24].map(h=><button key={h} className="min-h-11 rounded-full border border-[var(--line)] px-3 text-xs" onClick={()=>void settings(h)}>Без звука на {h} ч</button>)}</div>}

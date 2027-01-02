@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { useUpdateBlocker } from "../pwa-activity";
 import { useRouter } from "next/navigation";
+import { FriendsButton, FriendsDialog } from "../space/friends";
 
 type ApiResponse = {
   error?: string;
@@ -250,6 +251,8 @@ export default function SetupPage() {
           <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
             Создайте пространство для двоих или присоединитесь к пространству партнёра.
           </p>
+          <FriendsButton/>
+          <FriendsDialog/>
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">

@@ -211,7 +211,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
         assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
           ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql", "2026122002_vehicle_file_authorship.sql", "2026122003_account_erasure.sql", "2026122004_safety.sql",
-           "2026122601_finance_schedules.sql", "2026122901_offline_receipts.sql"]);
+           "2026122601_finance_schedules.sql", "2026122901_offline_receipts.sql", "2027010201_contacts.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
@@ -366,6 +366,34 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
     ]);
     assert.equal(joined.filter(Boolean).length, 1, "Two concurrent invite redemptions must not exceed the two-member limit.");
     const partnerIndex = joined[0] ? 1 : 2;
+    const contact=await runtimePool.connect();
+    try {
+      await contact.query("BEGIN");
+      const owner=fixtureUsers[0], outsider=fixtureUsers[3];
+      const card="INSERT INTO contact_cards(user_id,name,avatar,inbox) VALUES($1,'Friend','🌿','links')";
+      await setContext(contact,owner,firstCoupleId,{owner:true});
+      await contact.query(card,[owner]);
+      const digest=randomUUID();
+      await contact.query("INSERT INTO contact_invitations VALUES($1,$2,now()+interval '1 hour')",[owner,digest]);
+      await setContext(contact,outsider);
+      await contact.query(card,[outsider]);
+      const visible=()=>contact.query("SELECT id FROM contact_cards WHERE user_id=$1",[owner]);
+      assert.equal((await visible()).rowCount,0);
+      assert.equal((await contact.query("SELECT * FROM contact_invitations")).rowCount,0);
+      await contact.query("SELECT set_config('app.contact_digest',$1,true)",[digest]);
+      assert.equal((await visible()).rowCount,1);
+      assert.equal((await contact.query("DELETE FROM contact_invitations WHERE digest=$1",[digest])).rowCount,1);
+      assert.equal((await visible()).rowCount,0);
+      const {rows:[request]}=await contact.query("INSERT INTO contact_edges(sender,recipient,state,expires_at) VALUES($1,$2,'pending',now()+interval '7 days') RETURNING id",[outsider,owner]);
+      const accept=()=>contact.query("UPDATE contact_edges SET state='friend',expires_at=NULL WHERE id=$1",[request.id]);
+      assert.equal((await accept()).rowCount,0,"A sender cannot approve their own request");
+      await setContext(contact,owner,firstCoupleId,{owner:true});
+      assert.equal((await accept()).rowCount,1);
+      await setContext(contact,fixtureUsers[partnerIndex],firstCoupleId);
+      assert.equal((await contact.query("SELECT * FROM contact_edges WHERE id=$1",[request.id])).rowCount,0);
+      assert.equal((await contact.query("SELECT id FROM contact_cards WHERE user_id=$1",[outsider])).rowCount,0);
+      assert.equal((await contact.query("DELETE FROM contact_edges WHERE id=$1",[request.id])).rowCount,0);
+    } finally {await contact.query("ROLLBACK");contact.release();}
     const receipts=await runtimePool.connect();
     try {
       await receipts.query("BEGIN");

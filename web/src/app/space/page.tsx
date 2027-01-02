@@ -21,6 +21,7 @@ import CoupleEntries from "@/app/space/couple-entries";
 import CollectionWorkspace from "@/app/space/collection-workspace";
 import InvitePanel from "@/app/space/invite-panel";
 import Messenger from "./messenger";
+import { FriendsButton, FriendsDialog, rememberFriendInvitation } from "./friends";
 import CouplePhotos from "@/app/space/couple-photos";
 import CalendarView from "@/app/space/calendar-view";
 import ProfilePanels from "@/app/space/profile-panels";
@@ -441,6 +442,7 @@ export default function Home() {
   useEffect(() => {
     let active = true;
 
+    rememberFriendInvitation();
     async function checkAccess() {
       try {
         const authResponse = await fetch("/api/auth/me", {
@@ -750,6 +752,8 @@ export default function Home() {
         </header>
         <ShareProvider account={!signingOut&&members.length===2?chatAccount:""}><div className="content">
         <OfflineStatus/>
+        {profileId&&!signingOut&&<FriendsDialog key={profileId} account={profileId}/>}
+        {!chatAccount && activeTab==="chats" && <FriendsButton/>}
         {chatAccount && !signingOut && <Messenger push={chatPush} key={chatAccount} account={chatAccount} active={activeTab==="chats"} badge={setUnread}
           invite={()=>{if(!couple){router.push("/setup");return;}activateTab("profile");setProfileSection("we");}} />}
         {!chatAccount && activeTab==="chats" && <button onClick={()=>activateTab("home")}>Чаты недоступны · На главную</button>}
@@ -868,6 +872,7 @@ export default function Home() {
               </button>
             </header>
 
+            {!profileSettings && <FriendsButton/>}
             {profileSettings ? <section className="settings-panel mt-4 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
               <button type="button" onClick={() => {
                 const state = window.history.state;
