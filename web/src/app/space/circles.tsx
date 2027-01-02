@@ -32,6 +32,11 @@ async function get<T>(suffix:string,body?:Command):Promise<T>{
   const response=await fetch(api+suffix,{cache:"no-store",...(body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
   const data=await response.json();
   if(!response.ok)throw new Error(data?.error||"Не удалось обновить раздел.");
+  // Guest data is optional on the calendar. A partial or older response must
+  // never replace the user's own calendar, including when switching accounts.
+  const arrays: string[]=suffix.startsWith("?options=")?["friends","albums","images","lists","wishes"]:["rooms"];
+  if(!data||typeof data.account!=="string"||arrays.some(key=>!Array.isArray(data[key])))
+    throw Error("Раздел временно недоступен. Обновите страницу.");
   return data;
 }
 export function CircleButton({start={},children,onOpen}:{start?:Start;children?:ReactNode;onOpen?:()=>void}){
@@ -62,7 +67,7 @@ export function GuestEvents({day}:{day:string}){
     window.addEventListener("online",refresh);
     return ()=>{generation++;window.removeEventListener("two:circle-update",refresh);window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh)};
   },[]);
-  return rooms.filter(r=>r.kind==="event"&&r.answer==="yes"&&when(r.dates[0]).startsWith(day)).map(r=>
+  return rooms.filter(r=>r?.kind==="event"&&r.answer==="yes"&&Array.isArray(r.dates)&&typeof r.dates[0]==="string"&&when(r.dates[0]).startsWith(day)).map(r=>
     <div key={r.id} className={s.person}><b>{r.title}</b><p>{label(r.dates[0])} · {r.organizer}</p>
       <CircleButton start={{room:r.id}}>Открыть встречу</CircleButton></div>);
 }
