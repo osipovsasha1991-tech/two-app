@@ -1,4 +1,5 @@
 "use client";
+import {CircleButton,GuestEvents} from "./circles";
 import {useOfflineFetch} from "./offline-provider";
 import { NotificationHint } from "./notification-device";
 import { PartnerReminderButton } from "./partner-reminder-button";
@@ -467,6 +468,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
         className={`mt-2 text-sm font-medium ${selectedInfo.kind==="working" ? "text-[var(--forest)]" : "text-[var(--color-error)]"}`}>
         {selectedInfo.label}
       </p>}
+      <GuestEvents day={selectedDay}/>
       <div className="mt-4 grid gap-3">{selectedEvents.map((event) => <article id={"calendar-instance-"+event.occurrenceId}
         key={event.occurrenceId} className="calendar-event-card relative rounded-2xl bg-[var(--paper)] pb-1 pl-4 pr-1.5 pt-3">
         {event.canEdit && !event.tripId && <EventActions busy={busy} edit={() => editEvent(event)} remove={() => askDelete(event)}/>}
@@ -496,6 +498,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
             {!event.automatic&&event.visibility==="partner"&&<ShareButton compact id={event.id} type="event" anchor={event.recurrence.frequency==="none"?undefined:event.seriesOccurrenceStart??event.occurrenceStart}/>}
           </div>
         </div>
+        {event.canEdit&&<CircleButton start={{kind:"event",title:event.title,date:event.occurrenceStart}}>Пригласить друзей</CircleButton>}
         {event.description && <p className="whitespace-pre-wrap pb-2 pr-2 text-sm text-[var(--muted)]">{event.description}</p>}
         {event.url && <a href={event.url} target="_blank" rel="noopener noreferrer" className="block break-all pb-2 text-sm text-[var(--forest)] underline">Открыть ссылку</a>}
         {event.tripId && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("two:navigate", { detail: { tab: "collection", tripId: event.tripId } }))} className="mt-3 min-h-11 text-sm text-[var(--forest)] underline">Открыть путешествие</button>}

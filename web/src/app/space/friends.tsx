@@ -4,6 +4,7 @@ import {useCallback,useEffect,useRef,useState, type FormEvent} from "react";
 import Image from "next/image";
 import AppDialog from "@/components/app-dialog";
 import {avatars,contactLink,contactLookup,codePattern} from "@/lib/contact-input.mjs";
+import {CircleButton,CircleRoot} from "./circles";
 import s from "./friends.module.css";
 
 type Profile={name:string;avatar:string;handle:string;inbox:"links"|"open"|"closed"};
@@ -49,7 +50,8 @@ export function FriendsDialog({account}:{account?:string}){
     window.addEventListener("hashchange",restore);
     return ()=>{window.removeEventListener(eventName,open);window.removeEventListener("hashchange",restore)};
   },[]);
-  return start===null?null:<Contacts key={start} account={account} start={start} close={()=>setStart(null)}/>;
+  return <>{start!==null&&<Contacts key={start} account={account} start={start} close={()=>setStart(null)}/>}
+    <CircleRoot account={account}/></>;
 }
 function Card({person}:{person:Person}){
   return <div className={s.card}><span aria-hidden="true">{person.avatar}</span><div><strong>{person.name}</strong>
@@ -79,6 +81,12 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
   const [error,setError]=useState("");
   const [note,setNote]=useState("");
   const [confirm,setConfirm]=useState<{text:string;cmd:Action}>();
+  const cancelButton=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{
+    if(!confirm)return;
+    cancelButton.current?.closest('[role="alert"]')?.scrollIntoView({block:"nearest"});
+    cancelButton.current?.focus({preventScroll:true});
+  },[confirm]);
   const pending=useRef<AbortController|null>(null);
   const owner=useRef(account);
   const submit=useCallback(async(cmd?:Action)=>{
@@ -168,7 +176,7 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
       {note&&<p role="status">{note}</p>}
       {confirm&&<div className={s.prompt} role="alert"><strong>{confirm.text}</strong><div className={s.actions}>
         <button className={s.warn} onClick={()=>void submit(confirm.cmd)}>Подтвердить</button>
-        <button onClick={()=>setConfirm(undefined)}>Отмена</button></div></div>}
+        <button ref={cancelButton} onClick={()=>setConfirm(undefined)}>Отмена</button></div></div>}
       {book&&<fieldset disabled={busy||!!confirm}>
         {book.profile&&<div className={s.tabs}>{["Друзья","Добавить","Приватность"].map((title,i)=>
           <button key={title} aria-pressed={tab===i} onClick={()=>{setTab(i);setNote("");setError("")}}>{title}</button>)}</div>}
@@ -213,6 +221,7 @@ function Contacts({account,start,close}:{account?:string;start:string;close:()=>
             <small>После закрытия окна вместо старой ссылки можно создать новую.</small>
           </>}
         </>:<>
+          <CircleButton/>
           <div className={s.actions}><button className={s.main} onClick={()=>setTab(1)}>Добавить друга</button>
           <button onClick={()=>void submit()}>Обновить</button></div>
           {["incoming","outgoing"].map(kind=>book.contacts.some(p=>p.kind===kind)&&<section key={kind}>

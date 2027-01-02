@@ -43,7 +43,8 @@ test("Личные контакты, QR, раздельное подтвержд
     const guestPage=await guest.newPage();
     await guestPage.goto(invite);
     const view=guestPage.getByRole("dialog",{name:"Друзья и контакты"});
-    await expect(view).toBeVisible();
+    // A signed-in guest without a partner is redirected from /space to /setup.
+    await expect(view).toBeVisible({timeout:45_000});
     await expect(view.getByLabel("Ссылка TWO или точное @username")).toHaveValue(invite);
     await view.getByRole("button",{name:"Найти",exact:true}).click();
     await expect(view.getByText("Лена",{exact:true})).toBeVisible();

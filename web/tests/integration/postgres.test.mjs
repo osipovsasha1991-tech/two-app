@@ -211,7 +211,7 @@ test("PostgreSQL integration: migrations, RLS isolation, concurrent membership, 
         assert.deepEqual(vehicleUpgrade.map(item=>item.version),versions);
         assert.deepEqual(vehicleUpgrade.filter(item=>item.status==="applied").map(item=>item.version),
           ["2026121901_vehicles.sql", "2026121902_vehicle_files_and_reminders.sql", "2026121903_shared_space_name.sql", "2026122001_account_deletion_requests.sql", "2026122002_vehicle_file_authorship.sql", "2026122003_account_erasure.sql", "2026122004_safety.sql",
-           "2026122601_finance_schedules.sql", "2026122901_offline_receipts.sql", "2027010201_contacts.sql"]);
+           "2026122601_finance_schedules.sql", "2026122901_offline_receipts.sql", "2027010201_contacts.sql", "2027010202_circles.sql"]);
         const rerunOutcomes = await runMigrationQueueOnClient(client, migrations);
         assert.ok(rerunOutcomes.every((item) => item.status === "skipped"), "A repeated full queue must be idempotently skipped.");
       } catch (error) { if (error?.destroyClient) destroy = true; throw error; }
