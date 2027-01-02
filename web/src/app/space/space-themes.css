@@ -277,14 +277,23 @@ html:has(.app-shell[data-home-design="today"]) {
 
 .app-shell .calendar-workspace {
   & .two-calendar-title {display:flex;align-items:center;gap:0;grid-column:1/-1}
-  & .two-calendar-title h1 {font-weight:600;margin-right:auto;font-size:20px}
+  & .two-calendar-title::before {content:"";width:min(96px,25vw);margin-right:auto}
+  & .two-calendar-title h1 {font-weight:600;margin-right:auto;font-size:clamp(16px,4.5vw,19px)}
+  & .two-calendar-title button:first-of-type {display:grid;place-items:center;width:48px}
+  @media (max-width:379px) { & .two-calendar-title::before {display:none} }
   & .two-calendar-title button {height:44px;background:var(--paper);padding:0 12px;color:var(--gold);border-radius:22px 0 0 22px}
   & .two-calendar-title button:last-child {width:48px;font:24px/1 system-ui;border-radius:0 22px 22px 0}
   & > .two-month {background:var(--paper);border-radius:18px;padding:10px clamp(4px,2.1vw,16px)}
   & .two-month>div:first-child>div {order:-1;flex:1;text-align:left;padding-left:6px}
   & .two-month > div:first-child > button {border:none;background:none;min-width:44px}
   & .two-month .grid-cols-7 {margin-top:0;border-bottom:0;padding-block:2px}
-  & .two-month .grid-cols-7 button {min-height:44px;justify-content:center;line-height:1.2}
+  & .two-month .grid-cols-7 button {min-height:44px;justify-content:center;line-height:1.2;justify-self:center;width:100%;max-width:44px;border-radius:50%}
+  & .two-month .grid-cols-7 button[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--gold);font-weight:600}
+  & .two-month .grid-cols-7 button[data-adjacent]:not([aria-pressed=true]) {background:transparent;opacity:.65}
+  & .two-month .grid-cols-7 button[data-day-kind] > span:last-child {display:none}
+  & .two-month .grid-cols-7 button > span:first-child {font-size:1rem}
+  & .two-month .grid-cols-7 button > span:has(i):not(:empty) {margin-top:2px}
+  & .two-month .grid-cols-7 button > span:empty {display:none}
   & .calendar-selected-day>h2, & > div:last-of-type > h2 {margin-top:0;font:500 22px/1.2 Georgia,serif}
   & > div:last-of-type:not(.two-dialog-backdrop) {background:none;border:none;padding:0}
   & > div:last-of-type > p:first-child {display:none}
@@ -304,16 +313,39 @@ html:has(.app-shell[data-home-design="today"]) {
 .app-shell .couple-page [role=tablist] {margin-top:15px;padding:4px;background:var(--paper);border-radius:16px;gap:3px}
 .app-shell .couple-page [role=tab] {border:0;box-shadow:none;border-radius:13px}
 .app-shell .couple-page [role=tab][aria-selected=false] {background:transparent;color:var(--ink)}
-.two-profile-card>summary {display:flex;align-items:center;gap:14px;background:var(--paper);margin:16px 0;padding:18px;border-radius:22px;cursor:pointer}
+.app-shell .content :is(.two-group,.two-daily,.calendar-selected-day)>h2 {font-family:Georgia,serif}
+.two-profile-space,.two-profile-partner,.two-profile-card>summary {display:flex;align-items:center;gap:14px}
+.two-profile-space {margin:18px 0}
+.two-profile-space img {width:82px;height:92px;object-fit:cover;border-radius:20px}
+.two-profile-space strong {display:block;font:500 1.7rem/1.2 Georgia,serif;margin-top:5px;overflow-wrap:anywhere}
+.two-profile-space>div,.two-profile-partner>div {min-width:0;overflow-wrap:anywhere}
+.app-shell .couple-page {--profile-accent:var(--color-link,var(--forest))}
+.two-profile-friends>button {margin:0 0 10px;border:0;background:none;justify-content:flex-start;color:var(--profile-accent);padding-inline:0}
+#profile-panel-basic>.eyebrow {font:600 .72rem/1.4 system-ui;letter-spacing:.12em;text-transform:uppercase;color:var(--profile-accent);margin:0 0 8px}
+.two-profile-card,.two-profile-partner {background:var(--paper);border-radius:18px}
+.two-profile-card:has(+.two-profile-partner) {border-radius:18px 18px 0 0}
+.two-profile-partner,.two-profile-card>summary {padding:14px}
+.two-profile-card>summary {cursor:pointer}
+.two-profile-partner {border-top:1px solid var(--line);border-radius:0 0 18px 18px}
+.two-profile-partner strong {font:600 1.25rem/1.2 Georgia,serif}
+.two-profile-partner small {display:block;color:var(--muted);margin-top:5px}
+.app-shell .couple-page .two-profile-sections {display:grid;gap:0;padding:0 12px}
+.app-shell .two-profile-sections [role=tab]:not(.sr-only) {display:flex;align-items:center;gap:10px;text-align:left;padding:12px 0;min-height:56px;border-radius:0}
+.app-shell .two-profile-sections [role=tab]:not(.sr-only)+button {border-top:1px solid var(--line)}
+.app-shell .two-profile-sections [role=tab][aria-selected=true] {color:var(--profile-accent);background:transparent;font-weight:600}
+.two-profile-sections svg {border-radius:50%;height:32px;width:32px;flex-shrink:0;padding:6px;background:var(--color-surface-secondary);color:var(--profile-accent)}
+.two-profile-sections span {margin-left:auto;font-size:22px;color:var(--muted)}
+.two-profile-sections [role=tab][aria-selected=true] span {transform:rotate(90deg)}
 .two-profile-card>summary::-webkit-details-marker{display:none}
 .two-profile-card>summary>span:first-of-type {display:grid;gap:5px;min-width:0;flex:1;overflow-wrap:anywhere}
 .two-profile-card>summary strong {font:600 1.3rem/1.2 Georgia,serif}
-.two-profile-card>summary img,.two-profile-card>summary i {width:60px;height:60px;object-fit:cover;border-radius:50%;display:grid;place-items:center;background:var(--ivory);font:500 1.6rem Georgia,serif}
-.two-profile-card>summary span span {font-weight:500;color:var(--forest)}
+.two-profile-card>summary img,.two-profile-card>summary i,.two-profile-partner :is(img,i) {flex-shrink:0;width:56px;height:56px;object-fit:cover;border-radius:50%;display:grid;place-items:center;background:var(--ivory);font:500 1.6rem Georgia,serif}
+.two-profile-card>summary span span {font-weight:500;color:var(--profile-accent);margin-top:7px}
 .two-profile-card>summary>span:last-child {font-size:24px}
 .two-profile-card[open]>summary>span:last-child {transform:rotate(90deg)}
 .two-module .two-entry-add {display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:46px;border-radius:16px;margin-block:14px;background:var(--paper);font-weight:600;color:var(--forest)}
 .two-entry-add span {font-size:22px}
 .app-shell .content [data-space-tab=memories] {
   & > section {border:0;background:none;margin-top:0;padding:0;box-shadow:none;border-radius:0}
+  & > section h2 {font-family:Georgia,serif}
 }

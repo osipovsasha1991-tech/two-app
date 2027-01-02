@@ -967,9 +967,9 @@ test("two-user auth, pair data, media, travel, notifications, persistence and re
     await expect(page.getByRole("button", { name: "← Назад в профиль" })).toBeVisible();
     await page.getByRole("button", { name: "← Назад в профиль" }).click();
     await expect(page).toHaveURL(/\/space\?tab=profile$/);
-    await expect(page.getByRole("tab", { name: "Мы" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Наше пространство" })).toBeVisible();
     await checkLayout(page, "profile");
-    await page.getByRole("tab", { name: "Мы" }).click();
+    await page.getByRole("tab", { name: "Наше пространство" }).click();
     await expect(page.getByText("В паре уже два участника — приглашение недоступно.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Создать новое приглашение" })).toHaveCount(0);
   } finally {

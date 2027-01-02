@@ -196,7 +196,7 @@ export default function CollectionWorkspace({
   return <section className="collection-workspace two-catalog">
     <header>
       <h1 className="mt-2 font-serif text-3xl text-[var(--ink)]">Дела</h1>
-        <input type="search" aria-label="Поиск по разделам" placeholder="Поиск по разделам" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
+        <input type="search" aria-label="Поиск по разделам" placeholder="Найти раздел" className="mt-3 min-h-11 w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3" value={query} onChange={event => setQuery(event.target.value)} />
         {!matches.length && !vehiclesMatch && !("желания сюрпризы".includes(term)&&onWishlist) && <p role="status" className="mt-2">Раздел не найден. Попробуйте другое название.</p>}
       {summaryError && <p role="status" className="mt-3 text-sm text-[var(--muted)]">{summaryError}</p>}
     </header>

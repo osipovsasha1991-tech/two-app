@@ -2,7 +2,7 @@
 .header { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .row { display:flex; gap:8px; align-items:center; justify-content:space-between; }
 .row h1 { font:600 1.13rem/1.3 system-ui,sans-serif; margin:0; }
-.row h2 { font:600 clamp(1.45rem,5.8vw,1.9rem)/1.2 Georgia,serif; margin:0; letter-spacing:-.025em; overflow-wrap:anywhere; }
+.header .row h2 { font:600 clamp(1.45rem,5.8vw,1.9rem)/1.2 Georgia,serif; margin:0; letter-spacing:-.025em; overflow-wrap:anywhere; }
 .row>button,.tools button,.options button { display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; border:0; color:inherit; background:none; padding:0; }
 .tools { display:flex; gap:3px; padding:1px 6px; border:1px solid var(--line); border-radius:40px; background:color-mix(in srgb,var(--paper) 88%,var(--ink) 5%); }
 .tools button { border-radius:50%; }
@@ -23,6 +23,7 @@
 .segment { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-radius:15px; padding:3px; background:color-mix(in srgb,var(--ink) 9%,var(--paper)); }
 .segment [role=tab] { font-size:clamp(.76rem,3.4vw,.92rem); min-height:38px; padding:0; border-radius:12px; }
 .segment [role=tab][aria-selected=true] { font-weight:600; background:var(--paper); color:var(--ink); box-shadow:0 1px 5px #0002; }
+:global(.app-shell[data-home-design=night]) .segment [role=tab][aria-selected=true] { background:color-mix(in srgb, var(--ink) 28%,var(--paper)); }
 .content { margin-top:12px; }
 .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
 .grid article { min-width:0; position:relative; }
@@ -30,6 +31,10 @@
 .liked,.grid small { position:absolute; bottom:7px; left:7px; color:white; pointer-events:none; filter:drop-shadow(0 1px 3px #0009); }
 .grid .liked { inset:auto auto 0 0; pointer-events:auto; min-height:40px; min-width:40px; display:grid; place-items:center; color:white; border-radius:0 16px 0 0; background:radial-gradient(ellipse at 30% 75%,#0005,transparent 72%); }
 .liked svg { width:16px; height:16px; }
+.privateBadge,.grid .liked[aria-pressed=true] svg { color:#f6d28f; background:#102219e6; border-radius:50%; padding:6px; width:27px; height:27px; }
+.privateBadge { position:absolute; bottom:7px; right:7px; display:grid; place-items:center; pointer-events:none; }
+.privateBadge svg { width:14px; height:14px; }
+.grid .liked[aria-pressed=true] { background:none; filter:none; }
 @media (hover:hover) { .grid article:not(:hover) .liked[aria-pressed=false]:not(:focus-visible){opacity:0} }
 .grid small { background:#132619ce; padding:4px 6px; border-radius:8px; font-size:.7rem; right:7px; }
 .options,.actions { display:flex; flex-wrap:wrap; align-items:end; gap:10px; padding:12px; background:var(--paper); border-radius:18px; }

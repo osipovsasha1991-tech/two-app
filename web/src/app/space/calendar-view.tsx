@@ -407,7 +407,12 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
   return <section className="calendar-workspace grid min-w-0 grid-cols-1 gap-4">
     <header className="two-calendar-title">
       <h1>Календарь</h1>
-      <button type="button" onClick={goToday} className="text-sm">Сегодня</button>
+      <button type="button" onClick={goToday} aria-label="Сегодня" title="Сегодня">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M14 20H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M7 3v4m9-4v4M3 10h17M7 14h.2m3.8 0h.2M7 17h.2"/>
+          <circle cx="18" cy="17" r="4"/><path d="M18 15v2l1 1"/>
+        </svg>
+      </button>
       <button type="button" aria-label="Добавить событие" onClick={() => { resetForm(); setEventDate(selectedDay); setShowForm(true); }}>＋</button>
     </header>
     <div className="two-month">
@@ -463,7 +468,7 @@ export default function CalendarView({ accountKey,hasCouple, focusEventId, focus
     </div>
 
     <div className="calendar-selected-day">
-      <h2 className="mt-2 font-serif text-2xl">{new Date(`${selectedDay}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "long" })}</h2>
+      <h2 className="mt-2 font-serif text-2xl">{new Date(`${selectedDay}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }).replace(/\s*г\.$/u, "")}</h2>
       {selectedInfo && <p role="status" data-day-kind={selectedInfo.kind}
         className={`mt-2 text-sm font-medium ${selectedInfo.kind==="working" ? "text-[var(--forest)]" : "text-[var(--color-error)]"}`}>
         {selectedInfo.label}

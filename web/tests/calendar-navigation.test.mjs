@@ -62,7 +62,7 @@ test("calendar UI has independent selected month and year dropdowns plus working
   assert.match(calendarUi, /pointer-events-none absolute right-2/u);
   assert.match(calendarUi, /aria-label="Предыдущий месяц"[\s\S]*onClick=\{\(\) => moveMonth\(-1\)\}/u);
   assert.match(calendarUi, /aria-label="Следующий месяц"[\s\S]*onClick=\{\(\) => moveMonth\(1\)\}/u);
-  assert.match(calendarUi, /onClick=\{goToday\}[^>]*>Сегодня/u);
+  assert.match(calendarUi, /onClick=\{goToday\}[^>]*aria-label="Сегодня"/u);
   assert.match(calendarUi, /onClick=\{\(\) => selectDay\(day\)\}/u);
   assert.match(calendarUi, /setEvents\(expandCalendarEvents\(result\.events as CalendarEvent\[\], from, to\)\)/u);
 });

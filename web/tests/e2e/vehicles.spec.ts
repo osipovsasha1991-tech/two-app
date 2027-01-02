@@ -221,7 +221,8 @@ test("birthday shifts focus and accepts a 30-day lead", async ({page})=>{
   await vehicleFixture(page);
   await page.route("**/api/couples/birthdays",route=>route.fulfill({json:{people:[],members:[],viewer:"me"}}));
   await page.goto("/space?tab=profile");
-  await page.getByRole("tab",{name:"Мы",exact:true}).click();
+  await expect(page.getByRole("tabpanel", {name:"Участники"})).toBeVisible();
+  await page.getByRole("tab",{name:"Памятные даты",exact:true}).click();
   await page.getByRole("region",{name:"Дни рождения"}).getByRole("button",{name:"Добавить"}).click();
   const dialog=page.getByRole("dialog");
   await dialog.getByLabel("Кем приходится").selectOption("mother");

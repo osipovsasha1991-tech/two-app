@@ -770,6 +770,7 @@ export default function CouplePhotos({ focusPhotoId = null, canManageCoupleCover
           <SavedImage src={photo.thumbnailUrl} alt={photo.caption||"Воспоминание"} width={640} height={640}
             onOpen={()=>choosing&&selectedAlbum?void setAlbumCover(photo,selectedAlbum.id):openPhoto(photo)}
             containerClassName={g.tile} imageClassName={g.coverImage}/>
+          {!choosing && photo.visibility === "private" && <span className={g.privateBadge} role="img" aria-label="Личный снимок"><Glyph name="lock"/></span>}
           {!choosing&&<button type="button" className={g.liked} aria-pressed={photo.isFavorite}
             aria-label={photo.isFavorite?"Убрать из избранного":"Добавить в избранное"} onClick={()=>void toggleFavorite(photo)}>
             <Glyph name="heart" filled={photo.isFavorite}/></button>}

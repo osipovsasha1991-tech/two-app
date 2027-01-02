@@ -102,20 +102,21 @@ test("semantic text, status, focus and control-border tokens meet their contrast
   assert.ok(contrast(parseToken(css, "color-warning"), secondarySurface) >= 4.5);
 });
 
-test("profile exposes four content tabs and keeps account security in the settings view", async () => {
+test("profile exposes the five iOS sections and keeps account security in the settings view", async () => {
   const page = await readFile(path.join(sourceRoot, "app/space/page.tsx"), "utf8");
   const panels = await readFile(path.join(sourceRoot, "app/space/profile-panels.tsx"), "utf8");
-  for (const [id, label] of [["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]]) {
-    assert.ok(page.includes(`["${id}", "${label}"]`), `missing ${label} tab`);
+  for (const [id, label] of [["basic", "Участники"], ["preferences", "Предпочтения"], ["wishlist", "Желания и сюрпризы"], ["dates", "Памятные даты"], ["we", "Наше пространство"]]) {
+    assert.ok(page.includes(`["${id}", "${label}",`), `missing ${label} tab`);
     assert.ok(page.includes(`profileSection === "${id}"`), `missing content switch for ${label}`);
   }
   assert.match(page, /profile-panel-\$\{profileSection\}/u);
   assert.match(page, /id="profile-panel-basic" role="tabpanel"/u);
+  assert.match(page, /initialTab="shared" showTabs=\{false\} panelId="profile-panel-dates"/u);
   assert.match(page, /id="profile-panel-we" role="tabpanel"/u);
   assert.match(page, /aria-label="Настройки аккаунта"/u);
   assert.match(page, /profileSettings \? <section/u);
   assert.match(page, /handlePasswordChange/u);
-  assert.match(panels, /sectionHeading = tab === "preferences" \? "Предпочтения" : tab === "wishlist" \? "Желания" : "Мы"/u);
+  assert.match(panels, /sectionHeading = tab === "preferences" \? "Предпочтения" : tab === "wishlist" \? "Желания и сюрпризы" : "Памятные даты"/u);
   assert.match(panels, /key !== "flowers" \|\| gender === "woman"/u);
   assert.match(panels, /first_sex: "Первая близость"/u);
   const entries = await readFile(path.join(sourceRoot, "app/space/couple-entries.tsx"), "utf8");

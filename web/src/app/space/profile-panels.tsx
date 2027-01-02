@@ -251,7 +251,7 @@ export default function ProfilePanels({ hasCouple, gender, initialTab = "prefere
     finally { setBusy(false); }
   }
 
-  const sectionHeading = tab === "preferences" ? "Предпочтения" : tab === "wishlist" ? "Желания" : "Мы";
+  const sectionHeading = tab === "preferences" ? "Предпочтения" : tab === "wishlist" ? "Желания и сюрпризы" : "Памятные даты";
   const sectionDescription = tab === "preferences"
     ? "Соберите здесь то, что помогает лучше понимать и радовать друг друга."
     : tab === "wishlist" ? "Ваши желания и идеи подарков, которыми можно поделиться с партнёром."

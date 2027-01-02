@@ -50,6 +50,13 @@ const tabIcons: Record<string, string> = {
   chats: "M21.5 11.6a9.3 8.8 0 0 1-9.5 8.8 11 11 0 0 1-4.4-.9L3 21l1.2-4.6a8.6 8.6 0 0 1-1.7-4.8 9.5 8.8 0 0 1 19 0ZM8 10h8m-8 4h5",
   profile: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 0 1 16 0",
 };
+const profileSections = [
+  ["basic", "Участники", tabIcons.profile],
+  ["preferences", "Предпочтения", "M5 3h14v18H5zM9 8h6M9 12h4"],
+  ["wishlist", "Желания и сюрпризы", "M3 9h18v4H3zM5 13v8h14v-8M12 9v12M12 9c-8 0-7-7-3-6 2 0 3 4 3 6s8-1 6-5c-3-4-6 1-6 5"],
+  ["dates", "Памятные даты", tabIcons.calendar],
+  ["we", "Наше пространство", "M12 20H2a5 5 0 0 1 10 0ZM10 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM14 20h8a5 5 0 0 0-8-4M20 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"]
+] as const;
 
 export type CoupleMember = {
   user_id: string;
@@ -91,7 +98,7 @@ export default function Home() {
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const [visitedTabs, setVisitedTabs] = useState<string[]>(["home"]);
-  const [profileSection, setProfileSection] = useState<"basic" | "preferences" | "wishlist" | "we">("basic");
+  const [profileSection, setProfileSection] = useState<(typeof profileSections)[number][0]>("basic");
   const [profileSettings, setProfileSettings] = useState(false);
   const [vehicleTarget, setVehicleTarget] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -558,7 +565,8 @@ export default function Home() {
       setFocusPhotoId(params.get("photo"));
       const wish=params.get("wish");
       const section=params.get("section");
-      if (tab==="profile" && (section==="basic" || section==="preferences" || section==="wishlist" || section==="we")) setProfileSection(section);
+      const profileTab = profileSections.find(([id]) => id === section);
+      if (tab === "profile" && profileTab) setProfileSection(profileTab[0]);
       if(tab==="profile"&&wish){setProfileSection("wishlist");setFocusWishlistItemId(wish);}
       // Legacy calendar links also include settings=1.
       setProfileSettings(!vehicle && (event?.state?.twoProfileSettings === true || params.get("settings") === "1"));
@@ -871,7 +879,13 @@ export default function Home() {
               </button>
             </header>
 
-            {!profileSettings && <FriendsButton/>}
+            {!profileSettings && profileSection === "basic" && <>
+              {couple && <div className="two-profile-space">
+                <Image src={homeSummary?.couple?.coverPhotoUrl || "/home/lake.webp"} width={82} height={92} unoptimized alt=""/>
+                <div><p className="eyebrow">Наше пространство</p><strong>{couple.name}</strong></div>
+              </div>}
+              <div className="two-profile-friends"><FriendsButton/></div>
+            </>}
             {profileSettings ? <section className="settings-panel mt-4 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
               <button type="button" onClick={() => {
                 const state = window.history.state;
@@ -906,16 +920,14 @@ export default function Home() {
               </div>
               <p className="mt-4 text-center text-xs text-[var(--muted)]">Версия приложения {APP_VERSION}</p>
             </section> : <>
-              <div role="tablist" aria-label="Разделы профиля" className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {([["basic", "Основное"], ["preferences", "Предпочтения"], ["wishlist", "Желания"], ["we", "Мы"]] as const).map(([id, label]) => <button key={id} id={`profile-tab-${id}`} role="tab" type="button" aria-selected={profileSection === id} aria-controls={`profile-panel-${id}`} data-button-variant={profileSection === id ? "primary" : "secondary"} onClick={() => setProfileSection(id)} className={`min-h-11 rounded-xl border px-3 py-2 text-sm transition ${profileSection === id ? "border-[var(--forest)] bg-[var(--forest)] text-white" : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:text-[var(--ink)]"}`}>{label}</button>)}
-              </div>
-
-              {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-labelledby="profile-tab-basic">
+              {profileSection === "basic" && <div id="profile-panel-basic" role="tabpanel" aria-label="Участники">
+                <h2 className="eyebrow">Участники</h2>
                 <details className="two-profile-card">
                   <summary>
                     {profileAvatar?<Image src={profileAvatar} alt="" width={60} height={60} unoptimized/>:<i aria-hidden="true">{profileName.slice(0,1).toUpperCase()||"♡"}</i>}
                     <span><strong>{profileName||"Мой профиль"}</strong>
-                      {profileCity&&<small>{profileCity}</small>}<span>Изменить профиль</span>
+                      {(profileCity || profileBirthday) && <small>{[profileCity, profileBirthday && new Date(profileBirthday + "T12:00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })].filter(Boolean).join(" · ")}</small>}
+                      <span>Изменить профиль</span>
                     </span><span aria-hidden="true">›</span>
                   </summary>
                 <form onSubmit={handleProfileChange} className="profile-basic-form mt-4 grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-sm">
@@ -936,7 +948,23 @@ export default function Home() {
                   <p className="text-xs text-[var(--muted)]">Файлы хранятся приватно и доступны участникам вашей пары.</p>
                 </form>
                 </details>
+                {members.filter(member => member.user_id !== profileId).map(member =>
+                  <div key={member.user_id} className="two-profile-partner">
+                    {member.avatar_url ? <Image src={member.avatar_url} alt="" width={60} height={60} unoptimized/> : <i aria-hidden="true">{member.display_name?.slice(0,1).toUpperCase() || "♡"}</i>}
+                    <div><strong>{member.display_name || "Участник TWO"}</strong><small>Партнёр</small></div>
+                  </div>)}
               </div>}
+
+              <div role="tablist" aria-label="Разделы профиля" aria-orientation="vertical" className="two-profile-sections">
+                {profileSections.map(([id, label, icon]) =>
+                  <button key={id} id={`profile-tab-${id}`} role="tab" type="button" className={profileSection === "basic" && id === "basic" ? "sr-only focus:not-sr-only" : undefined}
+                    aria-selected={profileSection === id} aria-controls={profileSection === id ? `profile-panel-${id}` : undefined}
+                    onClick={() => setProfileSection(id)}>
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"><path d={icon}/></svg>
+                    {label}<span aria-hidden="true">›</span>
+                  </button>)}
+              </div>
+              {profileSection === "dates" && <ProfilePanels hasCouple={Boolean(couple)} gender={profileGender} initialTab="shared" showTabs={false} panelId="profile-panel-dates" labelId="profile-tab-dates" />}
 
               {(profileSection === "preferences" || profileSection === "wishlist") && <ProfilePanels key={profileSection} hasCouple={Boolean(couple)} gender={profileGender} initialTab={profileSection} showTabs={false} panelId={`profile-panel-${profileSection}`} labelId={`profile-tab-${profileSection}`} focusWishlistItemId={profileSection === "wishlist" ? focusWishlistItemId : null} />}
               {profileSection === "we" && <div id="profile-panel-we" role="tabpanel" aria-labelledby="profile-tab-we" className="mt-5 grid gap-5">
