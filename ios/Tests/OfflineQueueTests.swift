@@ -35,6 +35,20 @@ private actor OfflineService: Transport {
         if path == Resource.mine.path {
             return try json(["members":identity["members"]!,"couple":.object(["id":"pair","name":"TWO","role":"owner"])])
         }
+        if path == Social.contacts {
+            var response:Fields = ["account":"user","profile":.null,"contacts":.list([]),"blocked":.list([]),
+                                   "canPair":.flag(false),"hasLink":.flag(false)]
+            if let data = request.httpBody {
+                let body = try JSONDecoder().decode(Fields.self,from:data)
+                writes.append(body)
+                guard request.value(forHTTPHeaderField:"X-Two-Operation") == body["request"]?.text,
+                      request.value(forHTTPHeaderField:"X-Two-Membership") == member else { throw Failure.invalid }
+                if lost { lost = false; throw URLError(.networkConnectionLost) }
+                response["profile"] = body["profile"]
+                response["confirmed"] = body["request"]
+            }
+            return try json(response)
+        }
         if path == "/api/offline" && request.httpMethod == "GET" && request.url?.query == nil {
             return try json(identity)
         }
@@ -85,6 +99,40 @@ final class OfflineQueueTests: XCTestCase {
         await store.restore()
         XCTAssertTrue(store.syncAvailable)
         return store
+    }
+
+    @MainActor func testSocialOfflineAndLostReply() async throws {
+        let server = OfflineService()
+        let store = await ready(server)
+        _ = try await store.contacts(nil)
+        await server.network(true)
+        await store.restore()
+        let profile = ContactSettings(name:"Лена")
+        let update = try await store.contacts(ContactCommand(action:"save",profile:profile,account:"user"))
+        XCTAssertEqual(update.profile,profile)
+        XCTAssertTrue(store.socialPending)
+        await server.network(false,drop:true)
+        await store.restore()
+        await store.restore()
+        let writes = await server.writes
+        XCTAssertEqual(writes.count,2)
+        XCTAssertEqual(writes.first,writes.last)
+        XCTAssertFalse(store.socialPending)
+    }
+
+    func testOfflineCircleAndDependentNote() throws {
+        let key = UUID().uuidString.lowercased()
+        let space = SyncSpace(scope:"user:pair",membership:String(repeating:"a",count:64))
+        let create = PendingWrite(space:space,key:key,path:Social.circles,method:"POST",
+            body:["action":"create","kind":"trip","title":"Алтай"],target:key)
+        var post = PendingWrite(space:space,key:"item",path:Social.circles,method:"POST",
+            body:["action":"post","type":"item","room":.s(key),"body":"Чай"],target:"item")
+        let result = Social.board(["account":"user","rooms":.list([])],detail:nil,selected:key,queue:[create,post],sources:[:])
+        let board = try JSONDecoder().decode(CircleBoard.self,from:JSONEncoder().encode(result))
+        XCTAssertEqual(board.selected?.title,"Алтай")
+        XCTAssertEqual(board.detail?.notes.first?.text,"Чай")
+        post.replace(key,with:"room",version:nil)
+        XCTAssertEqual(post.body["room"],"room")
     }
 
     @MainActor func testShoppingSurvivesDisconnectLostResponseAndRemapsDependentEdit() async throws {

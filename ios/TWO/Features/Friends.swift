@@ -35,9 +35,9 @@ struct Friends: View {
     var body: some View {
         NavigationStack {
             Form {
-                if store.offline {
-                    Text("Друзья и настройки доступа доступны при подключении к интернету.")
-                } else if let book {
+                if store.socialPending { Text("Изменения на устройстве. Доступ и ссылки обновятся после синхронизации.").foregroundStyle(Ink.detail) }
+                else if store.offline { Text("Без сети · сохранённые контакты").foregroundStyle(Ink.detail) }
+                if let book {
                     if book.profile != nil {
                         Picker("Раздел",selection:$section) {
                             Text("Друзья").tag(0)
@@ -61,12 +61,13 @@ struct Friends: View {
                 ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } }
                 ToolbarItem(placement:.primaryAction) {
                     if busy { ProgressView() }
-                    else { Button("Обновить",systemImage:"arrow.clockwise") { submit(nil) }.disabled(store.offline) }
+                    else { Button("Обновить",systemImage:"arrow.clockwise") { submit(nil) } }
                 }
             }
             .task(id:store.offline) {
-                if !store.offline { await perform(nil) }
+                await perform(nil)
             }
+            .onChange(of:store.socialPending) { _,pending in if !pending && section == 0 { submit(nil) } }
             .onChange(of:store.contactCode,initial:true) { _,value in
                 if let value { query = value; result = nil; section = 1 }
             }
@@ -237,7 +238,7 @@ struct Friends: View {
         Task { await perform(command) }
     }
     @MainActor private func perform(_ command: ContactCommand?) async {
-        guard !busy, !store.offline else { return }
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         let session = store.sessionID
@@ -246,7 +247,7 @@ struct Friends: View {
             var request = command
             if let input = command?.input { request?.input = try ContactCommand.input(input,environment:store.environment) }
             request?.account = book?.account
-            let next = try await store.client.contacts(request)
+            let next = try await store.contacts(request)
             guard session == store.sessionID, !Task.isCancelled else { return }
             if book == nil || request?.action == "save" || request == nil && section == 2 {
                 settings = next.profile ?? ContactSettings()
@@ -261,7 +262,7 @@ struct Friends: View {
             switch request?.action {
             case "request": query = ""; store.contactCode = nil; section = 0
             case "save": section = query.isEmpty ? 0 : 1
-            case "report": note = "Жалоба зарегистрирована"
+            case "report": note = store.socialPending ? "Жалоба ожидает отправки" : "Жалоба зарегистрирована"
             default: break
             }
         } catch {

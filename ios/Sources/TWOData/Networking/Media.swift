@@ -25,6 +25,13 @@ struct MediaFile: Identifiable {
            let id=UUID(uuidString:String(path.dropFirst("/api/vehicles/files?id=".count))) {
             return id.uuidString+".vehicle"
         }
+        if path.hasPrefix("/api/circles?image=") {
+            let value = path.dropFirst("/api/circles?image=".count)
+            guard let id = UUID(uuidString:String(value.prefix(36))) else { return nil }
+            let suffix = value.dropFirst(36)
+            guard suffix.isEmpty || suffix == "&full=1" else { return nil }
+            return id.uuidString + (suffix.isEmpty ? ".guest-preview" : ".guest")
+        }
         let docs = PendingWrite.documents + "/"
         if path.hasPrefix(docs), let id = UUID(uuidString:String(path.dropFirst(docs.count))) {
             return id.uuidString + ".document"

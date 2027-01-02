@@ -317,7 +317,7 @@ extension Resource {
 
 extension Repository {
     private func verifySpace(_ scope:Scope) async throws -> SyncSpace? {
-        guard client.environment == .production, scope.pair != nil else { return nil }
+        guard client.environment == .production else { return nil }
         struct Identity:Decodable {
             struct Person:Decodable { let user_id:String }
             let supported:Bool
@@ -381,6 +381,16 @@ extension Repository {
     }
 
     private func deliver(_ item:PendingWrite, scope:Scope) async throws -> Receipt {
+        if Social.includes(item.resource) {
+            let reply = try await client.raw(item.resource,method:.post,body:JSONEncoder().encode(item.body),
+                                             sync:item.space,operation:item.key)
+            let result = try JSONDecoder().decode(Fields.self,from:reply.data)
+            guard result["confirmed"]?.text == item.key, workspace?.scope == scope,
+                  await cache.binding(scope) == item.space else { throw Failure.conflict }
+            try await cache.rememberSocial(result,key:item.resource,scope:scope,operation:item)
+            let id = item.body["action"] == "create" ? result["current"]?.text : nil
+            return Receipt(id:id ?? item.key)
+        }
         if item.resource == Resource.shopping.path {
             let before = item.body["previousName"].map { Value.object(["id":.s(item.target),"name":$0]) }
             let after = item.body["name"].map { Value.object(["id":.s(item.target),"name":$0]) }

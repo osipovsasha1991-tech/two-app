@@ -520,7 +520,7 @@ extension Store {
 
     func submit(path:String, method:Method, body:Fields, key:UUID = UUID(),
                 uploads:[(String,MediaFile)] = [], refreshAfterSync:Bool = true) async throws {
-        guard access == .ready, let scope = workspace?.scope, syncAvailable else { throw Failure.offline }
+        guard access == .ready || (access == .setup && Social.includes(path)), let scope = workspace?.scope, syncAvailable else { throw Failure.offline }
         let current = epoch
         _ = try await repository.cache.enqueue(scope,path:path,method:method,body:body,key:key,uploads:uploads)
         guard current == epoch else { throw CancellationError() }
@@ -529,7 +529,7 @@ extension Store {
     }
 
     func synchronize(refresh:Bool = true) async {
-        guard access == .ready, !offline, !sendingQueue, !queued.isEmpty,
+        guard access == .ready || access == .setup, !offline, !sendingQueue, !queued.isEmpty,
               let scope = workspace?.scope, !routesSuspended else { return }
         let current = epoch
         sendingQueue = true
@@ -563,7 +563,7 @@ extension Store {
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds:15_000_000_000) } catch { return }
             guard !busy, !sendingQueue, !routesSuspended else { continue }
-            if offline && (access == .ready || access == .unavailable) { await restore() }
+            if offline && (access == .ready || access == .setup || access == .unavailable) { await restore() }
             else if syncIssue == nil { await synchronize() }
         }
     }

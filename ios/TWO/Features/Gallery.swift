@@ -203,7 +203,7 @@ struct Gallery: View {
                     if album.isMine {
                         Button("Изменить альбом",systemImage:"pencil") { editing = album }
                     }
-                    Button("Поделиться с друзьями",systemImage:"person.2") { inviting = album }.disabled(store.offline)
+                    Button("Поделиться с друзьями",systemImage:"person.2") { inviting = album }
                     Button("Выбрать обложку",systemImage:"photo") {
                         choosingCover = true
                         favorites = false

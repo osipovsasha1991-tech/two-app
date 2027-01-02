@@ -273,6 +273,12 @@ actor OfflineCache {
     func consent(_ value: Bool) { snapshot?.allowWidgets = value; persist() }
     func widgetsAllowed() -> Bool { snapshot?.allowWidgets == true && identity() != nil }
 
+    func forgetSocial(_ key:String, _ scope:Scope) {
+        guard identity()?.value.scope == scope else { return }
+        snapshot?.blocks[key] = nil
+        persist()
+    }
+
     func invalidate() {
         let pages = snapshot?.blocks.filter { $0.key.hasPrefix("/api/") } ?? [:]
         snapshot?.blocks = pages
@@ -350,6 +356,8 @@ struct PendingWrite: Codable, Identifiable {
     static let messages = "/api/messaging"
     var created: Bool { method == "POST" && target == key }
     var summary: String {
+        if resource == Social.contacts { return "Друзья и контакты" }
+        if resource == Social.circles { return body["type"] == "message" ? "Сообщение друзьям" : "В кругу друзей" }
         if resource == Self.messages { return "Сообщение" }
         if let title = body["title"]?.text, !title.isEmpty { return title }
         if let name = body["name"]?.text, !name.isEmpty { return name }
@@ -377,9 +385,12 @@ struct PendingWrite: Codable, Identifiable {
         if target == old { target = new; version = token }
         guard old != new else { return }
         var params = query
-        for field in ["id","tripId","taskId","bookingId","placeEntryId","calendarEventId","entryId","albumId","coverPhotoId"] {
+        for field in ["id","tripId","taskId","bookingId","placeEntryId","calendarEventId","entryId","albumId","coverPhotoId","room","target","album","list"] {
             if params[field] == old { params[field] = new }
             if body[field] == .s(old) { body[field] = .s(new) }
+        }
+        if resource == Social.circles, let photos = body["photos"]?.items {
+            body["photos"] = .list(photos.map { $0 == .s(old) ? .s(new) : $0 })
         }
         if var details = body["details"]?.fields, details["taskListId"] == .s(old) {
             details["taskListId"] = .s(new)
@@ -536,8 +547,8 @@ extension OfflineCache {
         let keep = outbox.filter { op in
             guard op.space == item.space else { return true }
             let refs = [op.target,op.body["details"]?.fields["taskListId"]?.text,op.body["details"]?.fields["shoppingListId"]?.text] +
-                ["tripId","taskId","albumId","placeEntryId","bookingId","entryId","calendarEventId","coverPhotoId"].map { op.body[$0]?.text ?? op.query[$0] }
-            if op.key == item.key || !skipped.isDisjoint(with:refs.compactMap { $0 }) {
+                ["tripId","taskId","albumId","placeEntryId","bookingId","entryId","calendarEventId","coverPhotoId","room","target","album","list"].map { op.body[$0]?.text ?? op.query[$0] }
+            if op.key == item.key || !skipped.isDisjoint(with:refs.compactMap { $0 }) || !skipped.isDisjoint(with:op.body["photos"]?.items.map(\.text) ?? []) {
                 skipped.insert(op.target)
                 files += op.files
                 return false

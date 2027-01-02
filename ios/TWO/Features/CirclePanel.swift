@@ -24,9 +24,8 @@ struct CircleDay: View {
             }
         }
         .task(id:refresh) {
-            guard !store.offline else { rooms = []; return }
             let session = store.sessionID
-            let value = try? await store.client.circles()
+            let value = try? await store.circles()
             if store.sessionID == session && !Task.isCancelled { rooms = value?.rooms ?? [] }
         }
         .onChange(of:store.offline) { _,_ in refresh = UUID() }
@@ -57,8 +56,9 @@ struct CirclePanel: View {
     var body: some View {
         NavigationStack {
             Form {
-                if store.offline { Text("Для доступа к общим материалам нужно подключение к интернету.") }
-                else if let board {
+                if store.socialPending { Text("Ожидает синхронизации · доступ и расчёты обновятся после отправки").foregroundStyle(Ink.detail) }
+                else if store.offline { Text("Без сети · сохранённые планы").foregroundStyle(Ink.detail) }
+                if let board {
                     if !notice.isEmpty { Text(notice).foregroundStyle(Ink.detail) }
                     if making, let sources {
                         CircleForm(source:sources,start:start ?? .event,title:suggestion,
@@ -87,10 +87,13 @@ struct CirclePanel: View {
                 }
             }
             .task(id:store.offline) {
-                guard !store.offline else { board = nil; sources = nil; return }
+                if loaded && making { return }
                 await load(loaded ? board?.current : initial)
                 if !loaded && start != nil && sources != nil { making = true }
                 loaded = true
+            }
+            .onChange(of:store.socialPending) { _,pending in
+                if !pending && !making && !busy { open(board?.current) }
             }
             .task(id:board?.current) {
                 while !Task.isCancelled {
@@ -130,7 +133,7 @@ struct CirclePanel: View {
     private func open(_ id: String?) { Task { await load(id) } }
     private func send(_ fields: Fields) { Task { await load(nil,fields:fields) } }
     @MainActor private func load(_ id: String?, fields: Fields? = nil, quiet: Bool = false) async {
-        guard !busy && !store.offline else { return }
+        guard !busy else { return }
         let session = store.sessionID
         let before = board?.current
         if !quiet { busy = true; notice = "" }
@@ -145,19 +148,19 @@ struct CirclePanel: View {
                     action?["version"] = .number(Double(room.version))
                 }
             }
-            let value = try await store.client.circles(room:id,command:action)
+            let value = try await store.circles(room:id,command:action)
             if sources == nil || (id == nil && fields == nil && !quiet) {
-                let info = try await store.client.circleSources(album:"")
+                let info = try await store.circleSources(album:"")
                 guard session == store.sessionID, info.account == value.account, !Task.isCancelled else { return }
                 sources = info
             }
-            guard session == store.sessionID, !Task.isCancelled, !store.offline else { return }
+            guard session == store.sessionID, !Task.isCancelled else { return }
             if quiet && (before != board?.current || making || busy) { return }
             if let previous = board, previous.account != value.account { board = nil; throw Failure.blocked }
             board = value
             making = false
             if let fields {
-                if fields["action"] == "copy" { notice = "Добавлено в покупки" }
+                if fields["action"] == "copy" && !store.socialPending { notice = "Добавлено в покупки" }
                 NotificationCenter.default.post(name:.circleUpdate,object:nil)
             }
         } catch {
@@ -184,7 +187,7 @@ private struct CirclePicture: View {
         }.clipped().clipShape(RoundedRectangle(cornerRadius:12))
         .task(id:id) {
             image = nil; failed = false
-            if let data = try? await store.client.circleImage(id,mine:mine,full:full), !Task.isCancelled { image = UIImage(data:data) }
+            if let data = try? await store.circleImage(id,mine:mine,full:full), !Task.isCancelled { image = UIImage(data:data) }
             failed = image == nil
         }
     }
@@ -304,7 +307,7 @@ private struct CircleForm: View {
         .task(id:albumID) {
             photos = []; images = []; failed = false; all = false; future = false
             do {
-                let result = try await store.client.circleSources(album:albumID)
+                let result = try await store.circleSources(album:albumID)
                 if !Task.isCancelled && result.account == source.account { images = result.images }
             } catch { if !Task.isCancelled { failed = true } }
         }

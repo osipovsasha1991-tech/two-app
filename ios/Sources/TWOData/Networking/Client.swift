@@ -547,6 +547,7 @@ actor Client {
                 guard try await vault.read() == item else { throw CancellationError() }
                 try await vault.clear()
             }
+            if operation != nil && reply.status == 429 { throw Failure.rateLimit }
             if ["/api/contacts","/api/circles"].contains(path), [400,403,404,409,429].contains(reply.status),
                let reason = (try? JSONDecoder().decode(Fields.self,from:reply.data))?["error"]?.text,
                !reason.isEmpty, reason.count < 220 { throw Failure.input(reason) }

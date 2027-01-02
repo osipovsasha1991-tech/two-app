@@ -189,7 +189,7 @@ struct CalendarScreen: View {
 
     private func eventMenu(_ event: Event) -> some View {
         Menu {
-            Button("Пригласить друзей") { inviting = event }.disabled(store.offline)
+            Button("Пригласить друзей") { inviting = event }
             if event.scope == "couple" {
                 Button("Добавить фото") { addingPhoto = event }
             }
