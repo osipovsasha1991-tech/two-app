@@ -75,6 +75,7 @@ struct Messenger: View {
             } else {
                 Page {
                     Text("Переписка").editorial(.largeTitle)
+                    FriendsButton().buttonStyle(TextAction())
                     if let issue {
                         Issue(message:issue)
                         Button("Обновить") { Task { await reload() } }
@@ -441,6 +442,7 @@ private struct ChatRoom: View {
             }
             #endif
             Button("Все чаты",systemImage:"bubble.left.and.bubble.right") { close() }
+            FriendsButton()
             Button("Поиск",systemImage:"magnifyingglass") { searching = true }
             if !history.pins.isEmpty {
                 Menu("Закреплённые") {

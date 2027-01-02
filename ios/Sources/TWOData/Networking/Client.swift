@@ -547,6 +547,9 @@ actor Client {
                 guard try await vault.read() == item else { throw CancellationError() }
                 try await vault.clear()
             }
+            if path == "/api/contacts", [400,403,404,409,429].contains(reply.status),
+               let reason = (try? JSONDecoder().decode(Fields.self,from:reply.data))?["error"]?.text,
+               !reason.isEmpty, reason.count < 220 { throw Failure.input(reason) }
             throw Failure.status(reply.status)
         }
         if resource == .deletion && method == .post && reply.status != 202 { throw Failure.invalid }

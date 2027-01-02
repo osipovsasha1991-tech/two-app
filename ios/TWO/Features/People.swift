@@ -21,6 +21,7 @@ struct People: View {
                         Text(store.membership.couple?.name ?? store.membership.display).editorial(.title)
                     }
                 }.padding(.vertical, 8)
+                FriendsButton().buttonStyle(TextAction())
                 Kicker("Участники")
                 VStack(alignment: .leading, spacing: 8) {
                 ForEach(store.membership.members) { member in

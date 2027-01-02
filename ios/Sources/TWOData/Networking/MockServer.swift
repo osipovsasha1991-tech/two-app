@@ -381,6 +381,18 @@ actor MockServer: Transport {
             if let demoImage { return Reply(status: 200, data: demoImage, type: "image/jpeg") }
             return try answer([:], 404)
         }
+        if path == "/api/contacts" {
+            guard signedIn && !isolatedGuest else { return try answer([:],401) }
+            let card: Fields = ["name":"Анна","handle":"anna","avatar":"🌿","inbox":"links"]
+            let friend: Fields = ["name":"Вера","avatar":"🌷","kind":"friend","id":"vera","sharePair":.flag(false)]
+            let person: Fields = ["name":"Олег","avatar":"🌊","kind":"incoming","id":"oleg"]
+            if action == "accept" { tables["friends"] = [friend,person.merging(["kind":"friend"]) { _,new in new }] }
+            if action == "save", let profile = body["profile"] { tables["card"] = [profile.fields] }
+            let contacts = tables["friends"] ?? [friend,person]
+            return try answer(["account":"me","profile":.object(tables["card"]?.first ?? card),
+                              "hasLink":.flag(false),"canPair":.flag(true),"blocked":.list([]),
+                              "contacts":.list(contacts.map(Value.object))])
+        }
         if path.hasPrefix("/api/messaging/") {
             guard signedIn && paired && !isolatedGuest && !solo, let chatFixture,
                   request.value(forHTTPHeaderField:"X-Two-Account") == "me" else { return try answer([:],403) }

@@ -345,6 +345,7 @@ struct Setup: View {
         NavigationStack {
             Page(spacing: 20) {
                 BrandHeader(title: "Ваш общий мир", subtitle: "Создайте пространство для двоих или примите приглашение.")
+                FriendsButton().buttonStyle(TextAction())
                 VStack(alignment: .leading, spacing: 16) {
                     FieldLabel(title: "Название пространства") {
                         TextField("Например, Наш дом", text: $name).accessibilityIdentifier("setup.name")

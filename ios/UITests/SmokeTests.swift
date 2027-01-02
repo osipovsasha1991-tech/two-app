@@ -377,6 +377,24 @@ final class SmokeTests: XCTestCase {
         capture("store-collection")
     }
 
+    @MainActor func testPersonalContacts() {
+        let app = launch(["--rich","--chat"])
+        signIn(app)
+        home(app)
+        tap(app,"space.tab.profile")
+        tap(app,"friends.open")
+        XCTAssertTrue(element(app,"friends.add").waitForExistence(timeout:12))
+        capture("friends-directory")
+        let accept = app.buttons["Принять"].firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout:5))
+        accept.tap()
+        let done = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:accept)
+        wait(for:[done],timeout:12)
+        app.buttons["Приватность"].firstMatch.tap()
+        XCTAssertTrue(element(app,"friends.name").waitForExistence(timeout:6))
+        capture("friends-privacy")
+    }
+
     @MainActor func testSpaceLayout() {
         let app = launch(["--rich","--chat","--light","--long-chat"])
         signIn(app)

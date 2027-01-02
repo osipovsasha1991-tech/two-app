@@ -133,7 +133,7 @@ struct SpaceRoute: Equatable {
 }
 
 enum Incoming: Equatable {
-    case space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
+    case friend(String), space(SpaceRoute), join(String), verify(String, invitation: String?), reset(String), setup
 
     #if TWO_STAGING || TWO_LIVE_BETA || SWIFT_PACKAGE
     // No Associated Domains entitlement is required. Users can paste the original
@@ -171,6 +171,7 @@ enum Incoming: Equatable {
     }
 
     static func parse(_ url: URL, environment: ServiceEnvironment) -> Incoming? {
+        if let key = ContactCommand.code(url,environment:environment) { return .friend(key) }
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.user == nil, c.password == nil, c.fragment == nil, c.port == nil else { return nil }
         let custom = c.scheme == environment.widgetIdentity.scheme && c.host == "space" && ["", "/"].contains(c.path)

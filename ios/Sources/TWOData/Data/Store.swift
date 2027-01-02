@@ -87,6 +87,8 @@ final class Store {
         guard let issuedInvite, issuedInvite.scope == soleOwner else { return nil }
         return issuedInvite.value
     }
+    var showContacts = false
+    var contactCode: String?
     var pendingLink: Incoming?
     var pendingSpace: SpaceRoute?
     var offline = false
@@ -384,6 +386,7 @@ final class Store {
         switch link {
         case .space(let route): pendingSpace = route
         case .setup: break
+        case .friend(let key): contactCode = key; showContacts = true
         case .join(let key): pendingInvite = key
         case .reset, .verify: pendingLink = link
         }
@@ -470,7 +473,7 @@ final class Store {
         offline = false
         biometric = false
         notice = nil
-        if !keepLink { pendingLink = nil; pendingSpace = nil; pendingInvite = nil }
+        if !keepLink { showContacts = false; contactCode = nil; pendingLink = nil; pendingSpace = nil; pendingInvite = nil }
         clearDevice()
         await repository.clear()
         do {

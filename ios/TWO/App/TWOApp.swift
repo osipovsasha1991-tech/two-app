@@ -219,6 +219,10 @@ struct Root: View {
         .onChange(of: store.pendingSpace, initial: true) { _, _ in navigate() }
         .onChange(of: store.access) { _, _ in navigate() }
         .onChange(of: store.canNavigate && phase == .active) { _,ready in if ready { navigate() } }
+        .sheet(isPresented: Binding(get: { store.showContacts && (store.access == .ready || store.access == .setup) && store.pendingLink == nil },
+                                    set: { if !$0 { store.showContacts = false; store.contactCode = nil } })) {
+            Friends().id(store.sessionID)
+        }
         .sheet(isPresented: Binding(get: { store.pendingLink != nil && store.access != .locked && store.access != .starting && store.access != .unavailable },
                                     set: { if !$0 { store.pendingLink = nil } })) {
             if let link = store.pendingLink { AccountLink(link: link) }
